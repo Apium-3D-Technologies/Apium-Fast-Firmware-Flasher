@@ -1,0 +1,951 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context as TaskContext, Poll, Waker},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures_core::Stream;
+use nusb::{
+    MaybeFuture,
+    hotplug::{HotplugEvent, HotplugWatch},
+};
+use serde::Serialize;
+
+use crate::boards::{self, Board, Protocol, Reset};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub vid: Option<u16>,
+    pub pid: Option<u16>,
+    pub serial: Option<String>,
+    pub ports: Vec<PathBuf>,
+    pub volume: Option<PathBuf>,
+    pub board_candidates: Vec<String>,
+    pub boot_protocol: Option<Protocol>,
+    #[serde(skip)]
+    pub(crate) attachment: String,
+    #[serde(skip)]
+    pub(crate) location: Option<String>,
+    #[serde(skip)]
+    pub(crate) interfaces: BTreeMap<PathBuf, u8>,
+}
+
+impl Device {
+    pub fn boot_ready(&self, protocol: Protocol) -> bool {
+        self.boot_protocol == Some(protocol) && (protocol != Protocol::Uf2 || self.volume.is_some())
+    }
+
+    pub fn compatible(&self, board: &Board) -> bool {
+        if self.boot_protocol == Some(Protocol::Uf2) {
+            return self.board_candidates.iter().any(|id| id == &board.id);
+        }
+        match board.protocol {
+            Protocol::Stk500v1 | Protocol::Stk500v2 | Protocol::Esp | Protocol::Stm32Uart => {
+                self.boot_protocol.is_none()
+                    && (self.ports.len() == 1 || self.id.starts_with("explicit:"))
+                    && (self.board_candidates.is_empty()
+                        || self.board_candidates.iter().any(|id| id == &board.id))
+            }
+            Protocol::Jtag2Updi => {
+                self.boot_protocol.is_none()
+                    && self.ports.len() == 1
+                    && self.board_candidates.contains(&board.id)
+            }
+            Protocol::SamBa => {
+                self.ports.len() == 1
+                    && (self.board_candidates.iter().any(|id| id == &board.id)
+                        || (board.reset == Reset::DueNative
+                            && self.boot_protocol == Some(Protocol::SamBa)))
+            }
+            Protocol::Uf2 => {
+                self.boot_protocol.is_none()
+                    && self.location.is_some()
+                    && (self.board_candidates.is_empty()
+                        || self.board_candidates.contains(&board.id))
+            }
+            Protocol::Stm32Dfu => {
+                self.boot_protocol.is_none() && self.location.is_some()
+                    || self.boot_protocol == Some(board.protocol)
+            }
+        }
+    }
+
+    pub fn can_restart_into_uf2(&self, board: &Board) -> bool {
+        board.protocol == Protocol::Uf2
+            && board.reset == Reset::Touch1200
+            && self.boot_protocol.is_none()
+            && self.location.is_some()
+            && self.ports.len() == 1
+            && self.board_candidates.contains(&board.id)
+    }
+
+    pub fn serial_path(&self) -> Result<&Path> {
+        match self.ports.as_slice() {
+            [path] => Ok(path),
+            _ => bail!("Select an exact serial port for `{}`.", self.name),
+        }
+    }
+
+    pub fn explicit_port(path: &Path) -> Self {
+        Self {
+            id: format!("explicit:{}", path.display()),
+            attachment: path.to_string_lossy().into(),
+            name: path.to_string_lossy().into(),
+            ports: vec![path.to_owned()],
+            ..Self::default()
+        }
+    }
+
+    pub fn matches_port(&self, path: &Path) -> bool {
+        self.ports.iter().any(|port| {
+            port == path
+                || (cfg!(windows)
+                    && port
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&path.to_string_lossy()))
+                || (cfg!(unix)
+                    && fs::canonicalize(port)
+                        .ok()
+                        .zip(fs::canonicalize(path).ok())
+                        .is_some_and(|(port, path)| port == path))
+        })
+    }
+
+    pub fn same_attachment(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.attachment == other.attachment
+            && self.vid == other.vid
+            && self.pid == other.pid
+            && self.serial == other.serial
+    }
+}
+
+pub fn usb_location(info: &nusb::DeviceInfo) -> Option<String> {
+    if info.port_chain().is_empty() {
+        return None;
+    }
+    let chain: Vec<String> = info.port_chain().iter().map(u8::to_string).collect();
+    Some(format!("usb:{}:{}", info.bus_id(), chain.join(".")))
+}
+
+fn boot_profile(vid: u16, pid: u16, product: Option<&str>) -> Vec<&'static Board> {
+    boards::all()
+        .iter()
+        .filter(|board| {
+            board
+                .boot_usb
+                .iter()
+                .any(|id| id.matches(vid, pid, product))
+        })
+        .collect()
+}
+
+fn usb_profiles(
+    vid: u16,
+    pid: u16,
+    product: Option<&str>,
+) -> (Vec<&'static Board>, Option<Protocol>) {
+    let mut profiles = boards::matching(vid, pid, product);
+    let boot = boot_profile(vid, pid, product);
+    let protocol = boot.first().map(|board| board.protocol);
+    if matches!(protocol, Some(Protocol::Uf2 | Protocol::SamBa)) {
+        profiles.extend(boot);
+    }
+    (profiles, protocol)
+}
+
+pub fn scan() -> Result<Vec<Device>> {
+    let usb: Vec<_> = nusb::list_devices()
+        .wait()
+        .context("Could not enumerate USB devices")?
+        .filter(|info| info.class() != 9)
+        .collect();
+    let mut devices: Vec<_> = usb
+        .iter()
+        .map(|info| {
+            let location = usb_location(info);
+            let attachment = format!("{:?}", info.id());
+            let product = info.product_string();
+            let (profiles, boot_protocol) =
+                usb_profiles(info.vendor_id(), info.product_id(), product);
+            Device {
+                id: location
+                    .clone()
+                    .unwrap_or_else(|| format!("usb:{attachment}")),
+                attachment,
+                location,
+                name: info
+                    .product_string()
+                    .filter(|s| !s.is_empty())
+                    .map(clean_label)
+                    .unwrap_or_else(|| {
+                        format!("USB {:04x}:{:04x}", info.vendor_id(), info.product_id())
+                    }),
+                vid: Some(info.vendor_id()),
+                pid: Some(info.product_id()),
+                serial: info
+                    .serial_number()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned),
+                board_candidates: profiles.into_iter().map(|board| board.id.clone()).collect(),
+                boot_protocol,
+                ..Device::default()
+            }
+        })
+        .collect();
+
+    #[cfg(target_os = "windows")]
+    let serial_instances = windows_serial_instances();
+
+    for port in serialport::available_ports().context("Could not enumerate serial ports")? {
+        let path = PathBuf::from(&port.port_name);
+        let serialport::SerialPortType::UsbPort(ref meta) = port.port_type else {
+            // Built-in and virtual ports can still be selected explicitly.
+            #[cfg(target_os = "linux")]
+            if let Some(physical) = linux_usb_parent(&path, "tty")
+                && let Some(index) = usb.iter().position(|info| same_linux_usb(&physical, info))
+            {
+                add_port(&mut devices[index], path);
+            }
+            continue;
+        };
+        #[cfg(target_os = "linux")]
+        let physical = linux_usb_parent(&path, "tty");
+        let matches: Vec<_> = usb
+            .iter()
+            .enumerate()
+            .filter(|(_, info)| {
+                #[cfg(target_os = "linux")]
+                if let Some(parent) = &physical {
+                    return same_linux_usb(parent.as_ref(), info);
+                }
+                #[cfg(target_os = "windows")]
+                if let Some(instances) = serial_instances.get(&port.port_name.to_ascii_uppercase())
+                {
+                    return instances.iter().any(|instance| {
+                        info.instance_id()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case(instance)
+                    });
+                }
+                if let Some(location) = &meta.location {
+                    return matches_serial_location(info, location);
+                }
+                info.vendor_id() == meta.vid
+                    && info.product_id() == meta.pid
+                    && meta.serial_number.as_deref().is_none_or(|serial| {
+                        info.serial_number().is_none_or(|value| serial == value)
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if let [index] = matches.as_slice() {
+            if let Some(interface) = meta.interface {
+                devices[*index].interfaces.insert(path.clone(), interface);
+            }
+            add_port(&mut devices[*index], path);
+        } else {
+            devices.push(Device {
+                id: format!("serial:{}", path.display()),
+                attachment: path.to_string_lossy().into(),
+                name: meta
+                    .product
+                    .as_deref()
+                    .map_or_else(|| port.port_name.clone(), clean_label),
+                vid: Some(meta.vid),
+                pid: Some(meta.pid),
+                ports: vec![path],
+                board_candidates: boards::matching(meta.vid, meta.pid, meta.product.as_deref())
+                    .into_iter()
+                    .map(|board| board.id.clone())
+                    .collect(),
+                ..Device::default()
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    add_linux_serial_links(&usb, &mut devices);
+    let volumes: Vec<_> = mounts()
+        .into_iter()
+        .filter_map(|(path, source)| volume_mcu(&path).map(|mcu| (path, source, mcu)))
+        .collect();
+    for (path, source, mcu) in &volumes {
+        let profiles: Vec<_> = boards::all()
+            .iter()
+            .filter(|board| board.protocol == Protocol::Uf2 && board.mcu == *mcu)
+            .collect();
+        if !usb.iter().any(|info| {
+            boot_profile(info.vendor_id(), info.product_id(), info.product_string())
+                .iter()
+                .any(|profile| profile.protocol == Protocol::Uf2 && profile.mcu == *mcu)
+        }) {
+            continue;
+        }
+        let matches: Vec<_> = usb
+            .iter()
+            .enumerate()
+            .filter(|(index, info)| {
+                let device = &devices[*index];
+                if device.boot_protocol != Some(Protocol::Uf2)
+                    || !profiles
+                        .iter()
+                        .any(|board| device.board_candidates.contains(&board.id))
+                {
+                    return false;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(parent) = linux_usb_parent(source, "block") {
+                    return same_linux_usb(parent.as_ref(), info);
+                }
+                let _ = (source, info);
+                volumes
+                    .iter()
+                    .filter(|(_, _, candidate)| candidate == mcu)
+                    .count()
+                    == 1
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if let [index] = matches.as_slice() {
+            if devices[*index].volume.is_none() {
+                devices[*index].volume = Some(path.clone());
+            }
+        } else {
+            let name = if let [board] = profiles.as_slice() {
+                board.name.clone()
+            } else {
+                format!("{} BOOTSEL drive", mcu.to_ascii_uppercase())
+            };
+            devices.push(Device {
+                id: format!("volume:{}", path.display()),
+                attachment: format!("{}:{mcu}", source.display()),
+                name,
+                volume: Some(path.clone()),
+                board_candidates: profiles.iter().map(|board| board.id.clone()).collect(),
+                boot_protocol: Some(Protocol::Uf2),
+                ..Device::default()
+            });
+        }
+    }
+
+    for device in &mut devices {
+        device.ports.sort();
+        device.ports.dedup();
+    }
+    devices.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(devices)
+}
+
+fn clean_label(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
+fn add_port(device: &mut Device, path: PathBuf) {
+    #[cfg(target_os = "linux")]
+    if let Some(interface) = linux_interface(&path) {
+        device.interfaces.insert(path.clone(), interface);
+    }
+    #[cfg(target_os = "macos")]
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("tty."))
+    {
+        let callout = path.with_file_name(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replacen("tty.", "cu.", 1),
+        );
+        if callout.exists() {
+            device.ports.push(callout);
+            return;
+        }
+    }
+    device.ports.push(path);
+}
+
+fn matches_serial_location(info: &nusb::DeviceInfo, location: &serialport::Location) -> bool {
+    #[cfg(target_os = "macos")]
+    let same_bus = location.bus_id().parse::<u8>().ok() == Some((info.location_id() >> 24) as u8);
+    #[cfg(not(target_os = "macos"))]
+    let same_bus =
+        info.bus_id().trim_start_matches('0') == location.bus_id().trim_start_matches('0');
+    same_bus && info.port_chain() == location.port_chain()
+}
+
+#[cfg(target_os = "linux")]
+fn same_linux_usb(parent: &Path, info: &nusb::DeviceInfo) -> bool {
+    parent == info.sysfs_path()
+        || fs::canonicalize(info.sysfs_path()).is_ok_and(|usb| usb == parent)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_serial_instances() -> BTreeMap<String, Vec<String>> {
+    use std::{mem::size_of, ptr};
+    use windows_sys::Win32::{
+        Devices::DeviceAndDriverInstallation::{
+            CM_Get_Device_ID_Size, CM_Get_Device_IDW, CM_Get_Parent, CR_SUCCESS, DICS_FLAG_GLOBAL,
+            DIGCF_PRESENT, DIREG_DEV, GUID_DEVCLASS_PORTS, HDEVINFO, SP_DEVINFO_DATA,
+            SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+            SetupDiOpenDevRegKey,
+        },
+        Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE},
+        System::Registry::{KEY_READ, REG_SZ, RegCloseKey, RegQueryValueExW},
+    };
+
+    struct InfoSet(HDEVINFO);
+
+    impl Drop for InfoSet {
+        fn drop(&mut self) {
+            // The handle was returned by SetupDiGetClassDevsW.
+            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+        }
+    }
+
+    fn instance_id(device: u32) -> Option<String> {
+        let mut length = 0;
+        if unsafe { CM_Get_Device_ID_Size(&mut length, device, 0) } != CR_SUCCESS || length > 4096 {
+            return None;
+        }
+        let mut id = vec![0u16; length as usize + 1];
+        if unsafe { CM_Get_Device_IDW(device, id.as_mut_ptr(), id.len() as u32, 0) } != CR_SUCCESS {
+            return None;
+        }
+        let end = id.iter().position(|&value| value == 0)?;
+        String::from_utf16(&id[..end]).ok()
+    }
+
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &GUID_DEVCLASS_PORTS,
+            ptr::null(),
+            ptr::null_mut(),
+            DIGCF_PRESENT,
+        )
+    };
+    if set == INVALID_HANDLE_VALUE as HDEVINFO {
+        return BTreeMap::new();
+    }
+    let set = InfoSet(set);
+    let mut result = BTreeMap::new();
+    let port_name: Vec<u16> = "PortName\0".encode_utf16().collect();
+    for index in 0.. {
+        let mut data = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &mut data) } == 0 {
+            break;
+        }
+        let key =
+            unsafe { SetupDiOpenDevRegKey(set.0, &data, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ) };
+        if key == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut value = [0u16; 64];
+        let mut length = size_of::<[u16; 64]>() as u32;
+        let mut kind = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                port_name.as_ptr(),
+                ptr::null(),
+                &mut kind,
+                value.as_mut_ptr().cast(),
+                &mut length,
+            )
+        };
+        unsafe { RegCloseKey(key) };
+        if status != ERROR_SUCCESS || kind != REG_SZ {
+            continue;
+        }
+        let end = value
+            .iter()
+            .position(|&character| character == 0)
+            .unwrap_or(value.len());
+        let port = String::from_utf16_lossy(&value[..end]).to_ascii_uppercase();
+        let mut instance = data.DevInst;
+        let mut ancestors = Vec::new();
+        for _ in 0..16 {
+            if let Some(id) = instance_id(instance) {
+                ancestors.push(id);
+            }
+            let mut parent = 0;
+            if unsafe { CM_Get_Parent(&mut parent, instance, 0) } != CR_SUCCESS {
+                break;
+            }
+            instance = parent;
+        }
+        if !ancestors.is_empty() {
+            result.insert(port, ancestors);
+        }
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn linux_class_path(path: &Path, class: &str) -> Option<PathBuf> {
+    let node = fs::canonicalize(path).ok()?;
+    fs::canonicalize(Path::new("/sys/class").join(class).join(node.file_name()?)).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_usb_parent(path: &Path, class: &str) -> Option<PathBuf> {
+    linux_class_path(path, class)?
+        .ancestors()
+        .find(|parent| parent.join("idVendor").is_file() && parent.join("idProduct").is_file())
+        .map(Path::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_interface(path: &Path) -> Option<u8> {
+    for parent in linux_class_path(path, "tty")?.ancestors() {
+        if let Ok(value) = fs::read_to_string(parent.join("bInterfaceNumber")) {
+            return u8::from_str_radix(value.trim(), 16).ok();
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn add_linux_serial_links(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
+    let Ok(links) = fs::read_dir("/dev/serial/by-id") else {
+        return;
+    };
+    for link in links.flatten() {
+        let path = link.path();
+        let Some(index) = linux_usb_parent(&path, "tty").and_then(|parent| {
+            usb.iter()
+                .position(|info| same_linux_usb(parent.as_ref(), info))
+        }) else {
+            continue;
+        };
+        if !devices[index].matches_port(&path) {
+            add_port(&mut devices[index], path);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mounts() -> Vec<(PathBuf, PathBuf)> {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    fn decode(value: &[u8]) -> PathBuf {
+        let mut bytes = Vec::new();
+        let mut index = 0;
+        while index < value.len() {
+            if value[index] == b'\\'
+                && index + 3 < value.len()
+                && let Ok(octal) = std::str::from_utf8(&value[index + 1..index + 4])
+                && let Ok(byte) = u8::from_str_radix(octal, 8)
+            {
+                bytes.push(byte);
+                index += 4;
+            } else {
+                bytes.push(value[index]);
+                index += 1;
+            }
+        }
+        PathBuf::from(OsString::from_vec(bytes))
+    }
+
+    fs::read("/proc/self/mountinfo")
+        .unwrap_or_default()
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split(|byte| *byte == b' ').collect();
+            let separator = fields.iter().position(|field| *field == b"-")?;
+            let source = decode(fields.get(separator + 2)?);
+            source
+                .starts_with("/dev/")
+                .then(|| (decode(fields[4]), source))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn mounts() -> Vec<(PathBuf, PathBuf)> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt, ptr};
+    static MOUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_lock) = MOUNTS.lock() else {
+        return Vec::new();
+    };
+    let mut entries = ptr::null_mut();
+    // getmntinfo keeps the array valid until the next call in this process.
+    let count = unsafe { libc::getmntinfo(&mut entries, libc::MNT_NOWAIT) };
+    if count <= 0 || entries.is_null() {
+        return Vec::new();
+    }
+    unsafe { std::slice::from_raw_parts(entries, count as usize) }
+        .iter()
+        .filter_map(|entry| {
+            let mount = unsafe { CStr::from_ptr(entry.f_mntonname.as_ptr()) };
+            let source = unsafe { CStr::from_ptr(entry.f_mntfromname.as_ptr()) };
+            let path = Path::new(std::ffi::OsStr::from_bytes(mount.to_bytes()));
+            path.starts_with("/Volumes").then(|| {
+                (
+                    path.to_owned(),
+                    PathBuf::from(std::ffi::OsStr::from_bytes(source.to_bytes())),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn mounts() -> Vec<(PathBuf, PathBuf)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let drives = unsafe { GetLogicalDrives() };
+    (0..26)
+        .filter(|index| drives & (1 << index) != 0)
+        .filter_map(|index| {
+            let letter = b'A' + index;
+            let name = [letter as u16, b':' as u16, b'\\' as u16, 0];
+            let drive_type = unsafe { GetDriveTypeW(name.as_ptr()) };
+            let removable = drive_type == 2 || drive_type == 3;
+            let path = PathBuf::from(format!("{}:\\", char::from(letter)));
+            removable.then(|| (path.clone(), path))
+        })
+        .collect()
+}
+
+pub fn volume_mcu(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open(path.join("INFO_UF2.TXT"))
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut text)
+        .ok()?;
+    let text = text.to_ascii_lowercase();
+    if text.contains("rp2350") || text.contains("pico 2") {
+        Some("rp2350")
+    } else if text.contains("rpi-rp2")
+        || text.contains("rp2040")
+        || text.contains("raspberry pi pico")
+    {
+        Some("rp2040")
+    } else {
+        None
+    }
+}
+
+pub fn by_id<'a>(devices: &'a [Device], id: &str) -> Result<&'a Device> {
+    let mut matches = devices.iter().filter(|device| device.id == id);
+    let device = matches
+        .next()
+        .ok_or_else(|| anyhow!("Device `{id}` is unavailable."))?;
+    if matches.next().is_some() {
+        bail!("Device ID `{id}` is ambiguous. Select the target again.");
+    }
+    Ok(device)
+}
+
+pub const POLL_INTERVAL: Duration = Duration::from_millis(220);
+pub const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(30);
+const SETTLE: Duration = Duration::from_millis(900);
+
+pub enum Identification<'a> {
+    Pending,
+    Selected(&'a Device),
+    Repeat(BTreeSet<String>),
+    TimedOut,
+}
+
+pub struct Round {
+    started: Instant,
+    baseline: BTreeMap<String, Device>,
+    candidates: BTreeSet<String>,
+    removed: BTreeSet<String>,
+    returned: BTreeSet<String>,
+    changed: Instant,
+}
+
+impl Round {
+    pub fn new(devices: &[Device], candidates: BTreeSet<String>, now: Instant) -> Self {
+        Self {
+            started: now,
+            baseline: devices
+                .iter()
+                .cloned()
+                .map(|device| (device.id.clone(), device))
+                .collect(),
+            candidates,
+            removed: BTreeSet::new(),
+            returned: BTreeSet::new(),
+            changed: now,
+        }
+    }
+
+    pub fn note_removals(&mut self, attachments: &[String], now: Instant) {
+        for (id, before) in &self.baseline {
+            if attachments.contains(&before.attachment) {
+                let newly_removed = self.removed.insert(id.clone());
+                let removed_again = self.returned.remove(id);
+                if newly_removed || removed_again {
+                    self.changed = now;
+                }
+            }
+        }
+    }
+
+    pub fn observe<'a>(&mut self, devices: &'a [Device], now: Instant) -> Identification<'a> {
+        let attached: BTreeMap<_, _> = devices.iter().map(|device| (&device.id, device)).collect();
+        for (id, before) in &self.baseline {
+            match attached.get(id) {
+                None => {
+                    let newly_removed = self.removed.insert(id.clone());
+                    let removed_again = self.returned.remove(id);
+                    if newly_removed || removed_again {
+                        self.changed = now;
+                    }
+                }
+                Some(after) => {
+                    let instance_changed = !before.same_attachment(after);
+                    if instance_changed && self.removed.insert(id.clone()) {
+                        self.changed = now;
+                    }
+                    if self.removed.contains(id)
+                        && before.vid == after.vid
+                        && before.pid == after.pid
+                        && (before.serial.is_none() || before.serial == after.serial)
+                        && self.returned.insert(id.clone())
+                    {
+                        self.changed = now;
+                    }
+                }
+            }
+        }
+        if !self.removed.is_empty()
+            && self.removed == self.returned
+            && now.duration_since(self.changed) >= SETTLE
+        {
+            if self.removed.len() == 1
+                && let Some(id) = self.returned.first()
+                && (self.candidates.is_empty() || self.candidates.contains(id))
+                && let Some(selected) = attached.get(id)
+            {
+                return Identification::Selected(selected);
+            }
+            let candidates = if self.candidates.is_empty() {
+                self.returned.clone()
+            } else {
+                self.candidates
+                    .intersection(&self.returned)
+                    .cloned()
+                    .collect()
+            };
+            return Identification::Repeat(candidates);
+        }
+        if now.duration_since(self.started) >= IDENTIFY_TIMEOUT {
+            if self.removed.len() > 1 {
+                let candidates = if self.candidates.is_empty() {
+                    self.removed.clone()
+                } else {
+                    self.candidates
+                        .intersection(&self.removed)
+                        .cloned()
+                        .collect()
+                };
+                return Identification::Repeat(candidates);
+            }
+            return Identification::TimedOut;
+        }
+        Identification::Pending
+    }
+}
+
+#[derive(Default)]
+pub struct Hotplug {
+    watch: Option<HotplugWatch>,
+}
+
+impl Hotplug {
+    pub fn start() -> Self {
+        Self {
+            watch: nusb::watch_devices().ok(),
+        }
+    }
+
+    pub fn removals(&mut self) -> Vec<String> {
+        let Some(watch) = self.watch.as_mut() else {
+            return Vec::new();
+        };
+        let mut context = TaskContext::from_waker(Waker::noop());
+        let mut detached = Vec::new();
+        while let Poll::Ready(Some(event)) = Pin::new(&mut *watch).poll_next(&mut context) {
+            if let HotplugEvent::Disconnected(id) = event {
+                detached.push(format!("{id:?}"));
+            }
+        }
+        detached
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn due_application_and_rom_bootloader_resolve_to_the_same_native_profile() {
+        let (application, protocol) = usb_profiles(0x1209, 0x0001, Some("AFK Arduino Due Blink"));
+        assert_eq!(protocol, None);
+        assert_eq!(application.len(), 1);
+        let (boot, protocol) = usb_profiles(0x03eb, 0x6124, None);
+        assert_eq!(protocol, Some(Protocol::SamBa));
+        assert_eq!(boot.len(), 1);
+        assert_eq!(boot[0].id, application[0].id);
+        assert_eq!(boot[0].id, "arduino-due-native");
+    }
+
+    fn attached(id: &str, connection: &str) -> Device {
+        Device {
+            id: id.into(),
+            attachment: connection.into(),
+            vid: Some(0x2341),
+            pid: Some(0x0043),
+            ..Device::default()
+        }
+    }
+
+    #[test]
+    fn shared_rp2040_bootsel_id_preserves_every_compatible_profile() -> Result<()> {
+        let volume = tempfile::tempdir()?;
+        fs::write(
+            volume.path().join("INFO_UF2.TXT"),
+            "UF2 Bootloader v3.0\nModel: Raspberry Pi RP2\nBoard-ID: RPI-RP2\n",
+        )?;
+        assert_eq!(volume_mcu(volume.path()), Some("rp2040"));
+        let profiles = boot_profile(0x2e8a, 0x0003, None);
+        let device = Device {
+            boot_protocol: Some(Protocol::Uf2),
+            volume: Some(volume.path().to_owned()),
+            board_candidates: profiles.iter().map(|board| board.id.clone()).collect(),
+            ..Device::default()
+        };
+        for id in [
+            "pico",
+            "pico-w",
+            "arduino-nano-rp2040-connect",
+            "btt-skr-pico-v1.0",
+        ] {
+            let board = boards::get(id)?;
+            assert!(device.compatible(board));
+            assert!(!device.can_restart_into_uf2(board));
+        }
+        assert!(!device.compatible(boards::get("pico-2")?));
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_uf2_entry_requires_a_matching_board_and_usb_location() -> Result<()> {
+        let nano = boards::get("arduino-nano-rp2040-connect")?;
+        let mut device = Device {
+            ports: vec![PathBuf::from("port")],
+            board_candidates: vec![nano.id.clone()],
+            ..Device::default()
+        };
+        assert!(!device.can_restart_into_uf2(nano));
+        device.location = Some("usb:1:2".into());
+        assert!(device.can_restart_into_uf2(nano));
+        assert!(!device.compatible(boards::get("pico")?));
+        device.board_candidates.clear();
+        assert!(device.compatible(nano));
+        assert!(!device.can_restart_into_uf2(nano));
+        Ok(())
+    }
+
+    #[test]
+    fn one_reconnect_selects_the_physical_board() {
+        let now = Instant::now();
+        let other = attached("port2", "other");
+        let mut round = Round::new(
+            &[attached("port1", "original"), other.clone()],
+            BTreeSet::new(),
+            now,
+        );
+        assert!(matches!(
+            round.observe(std::slice::from_ref(&other), now),
+            Identification::Pending
+        ));
+        let snapshot = [attached("port1", "new-attachment"), other];
+        assert!(matches!(
+            round.observe(&snapshot, now),
+            Identification::Pending
+        ));
+        match round.observe(&snapshot, now + SETTLE) {
+            Identification::Selected(board) => assert_eq!(board.id, "port1"),
+            _ => panic!("expected one identified board"),
+        }
+    }
+
+    #[test]
+    fn two_unplugs_narrow_then_repeat() {
+        let now = Instant::now();
+        let before = [
+            attached("port1", "one"),
+            attached("port2", "two"),
+            attached("port3", "three"),
+        ];
+        let mut round = Round::new(&before, BTreeSet::new(), now);
+        round.observe(&[before[2].clone()], now);
+        let after = [
+            attached("port1", "one-b"),
+            attached("port2", "two-b"),
+            before[2].clone(),
+        ];
+        round.observe(&after, now);
+        let Identification::Repeat(candidates) = round.observe(&after, now + SETTLE) else {
+            panic!("expected a narrowing round");
+        };
+        assert_eq!(candidates, BTreeSet::from(["port1".into(), "port2".into()]));
+        let later = now + SETTLE;
+        let mut round = Round::new(&after, candidates, later);
+        let after = [
+            after[0].clone(),
+            attached("port2", "two-c"),
+            after[2].clone(),
+        ];
+        round.observe(&after, later);
+        assert!(
+            matches!(round.observe(&after, later + SETTLE), Identification::Selected(board) if board.id == "port2")
+        );
+    }
+
+    #[test]
+    fn usb_disconnect_event_can_resolve_reused_instance_ids() {
+        let now = Instant::now();
+        let snapshot = [attached("port1", "same-id")];
+        let mut round = Round::new(&snapshot, BTreeSet::new(), now);
+        round.note_removals(&["same-id".into()], now);
+        round.observe(&snapshot, now);
+        assert!(matches!(
+            round.observe(&snapshot, now + SETTLE),
+            Identification::Selected(_)
+        ));
+    }
+
+    #[test]
+    fn a_replacement_with_a_different_serial_is_not_selected() {
+        let now = Instant::now();
+        let mut device = attached("port1", "original");
+        device.serial = Some("unit-one".into());
+        let mut round = Round::new(&[device.clone()], BTreeSet::new(), now);
+        round.observe(&[], now);
+        device.serial = Some("unit-two".into());
+        device.attachment = "replacement".into();
+        assert!(matches!(
+            round.observe(&[device], now + IDENTIFY_TIMEOUT),
+            Identification::TimedOut
+        ));
+    }
+}

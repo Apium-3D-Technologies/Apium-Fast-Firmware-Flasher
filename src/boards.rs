@@ -1,0 +1,180 @@
+use std::sync::LazyLock;
+
+use anyhow::{Result, bail};
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    Stk500v1,
+    Stk500v2,
+    #[serde(rename = "jtag2updi")]
+    #[value(name = "jtag2updi")]
+    Jtag2Updi,
+    Stm32Dfu,
+    Stm32Uart,
+    SamBa,
+    Esp,
+    Uf2,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stk500v1 => "stk500v1",
+            Self::Stk500v2 => "stk500v2",
+            Self::Jtag2Updi => "jtag2updi",
+            Self::Stm32Dfu => "stm32-dfu",
+            Self::Stm32Uart => "stm32-uart",
+            Self::SamBa => "sam-ba",
+            Self::Esp => "esp",
+            Self::Uf2 => "uf2",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reset {
+    Avr,
+    Esp,
+    DueProgramming,
+    DueNative,
+    Touch1200,
+    Manual,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UsbId {
+    pub vid: u16,
+    pub pid: u16,
+    pub product: Option<String>,
+}
+
+impl UsbId {
+    pub fn matches(&self, vid: u16, pid: u16, product: Option<&str>) -> bool {
+        self.vid == vid
+            && self.pid == pid
+            && self.product.as_deref().is_none_or(|expected| {
+                product.is_some_and(|actual| expected.eq_ignore_ascii_case(actual))
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Board {
+    pub id: String,
+    pub name: String,
+    pub mcu: String,
+    pub protocol: Protocol,
+    pub reset: Reset,
+    pub instructions: String,
+    #[serde(default)]
+    pub usb: Vec<UsbId>,
+    #[serde(default)]
+    pub boot_usb: Vec<UsbId>,
+    #[serde(default)]
+    pub baud: Vec<u32>,
+    pub offset: Option<u32>,
+    pub flash_start: u32,
+    pub flash_end: u32,
+    pub family: Option<u32>,
+    pub chip_id: Option<u16>,
+    pub elf_machine: Option<u16>,
+    #[serde(default)]
+    pub chip_erase: bool,
+    pub reference: String,
+}
+
+#[derive(Deserialize)]
+struct Database {
+    board: Vec<Board>,
+}
+
+static DATABASE: LazyLock<Database> = LazyLock::new(|| {
+    let database: Database = toml::from_str(include_str!("../resources/boards.toml"))
+        .expect("valid embedded board profiles");
+    for (index, board) in database.board.iter().enumerate() {
+        assert!(
+            board.flash_start < board.flash_end,
+            "invalid board flash range"
+        );
+        assert!(
+            !database.board[..index]
+                .iter()
+                .any(|other| other.id == board.id),
+            "duplicate board ID"
+        );
+        assert!(
+            board
+                .offset
+                .is_none_or(|offset| (board.flash_start..board.flash_end).contains(&offset)),
+            "board offset outside writable flash"
+        );
+    }
+    database
+});
+
+pub fn all() -> &'static [Board] {
+    &DATABASE.board
+}
+
+pub fn get(id: &str) -> Result<&'static Board> {
+    match all().iter().find(|board| board.id == id) {
+        Some(board) => Ok(board),
+        None => bail!("Unknown board profile `{id}`. Run `afk boards` to list profiles."),
+    }
+}
+
+pub fn matching(vid: u16, pid: u16, product: Option<&str>) -> Vec<&'static Board> {
+    all()
+        .iter()
+        .filter(|board| board.usb.iter().any(|id| id.matches(vid, pid, product)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn due_detection_distinguishes_usb_ports_and_shared_klipper_ids() {
+        let ids = |vid, pid, product| {
+            matching(vid, pid, product)
+                .into_iter()
+                .map(|board| board.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(0x2341, 0x003d, None), ["arduino-due-programming"]);
+        assert_eq!(ids(0x2341, 0x003e, None), ["arduino-due-native"]);
+        assert_eq!(ids(0x1d50, 0x614e, Some("sam3x8e")), ["arduino-due-native"]);
+        assert!(ids(0x1d50, 0x614e, Some("stm32f446xx")).is_empty());
+        assert_eq!(
+            ids(0x1209, 0x0001, Some("AFK Arduino Due Blink")),
+            ["arduino-due-native"]
+        );
+        assert!(ids(0x1209, 0x0001, None).is_empty());
+        assert!(ids(0x1209, 0x0001, Some("Other test device")).is_empty());
+    }
+
+    #[test]
+    fn nano_usb_detection_distinguishes_nano_every_and_rp2040_connect() {
+        let every = matching(0x2341, 0x0058, None);
+        let [every] = every.as_slice() else {
+            panic!("expected only Nano Every")
+        };
+        assert_eq!(every.id, "arduino-nano-every");
+        assert_eq!(every.protocol, Protocol::Jtag2Updi);
+        for pid in [0x005e, 0x805e, 0x015e, 0x025e] {
+            let connect = matching(0x2341, pid, None);
+            let [connect] = connect.as_slice() else {
+                panic!("expected only Nano RP2040 Connect")
+            };
+            assert_eq!(connect.id, "arduino-nano-rp2040-connect");
+        }
+        assert!(matching(0x0403, 0x6001, None).is_empty());
+        assert!(matching(0x1a86, 0x7523, None).is_empty());
+    }
+}

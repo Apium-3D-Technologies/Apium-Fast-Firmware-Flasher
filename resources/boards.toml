@@ -1,0 +1,284 @@
+[[board]]
+id = "arduino-uno-r3"
+name = "Arduino Uno R3"
+mcu = "atmega328p"
+protocol = "stk500v1"
+reset = "avr"
+instructions = "Press RESET just as the upload starts."
+usb = [{ vid = 0x2341, pid = 0x0043 }, { vid = 0x2a03, pid = 0x0043 }, { vid = 0x2341, pid = 0x0001 }]
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 0x7e00
+elf_machine = 83
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-nano-atmega328p"
+name = "Arduino Nano (ATmega328P)"
+mcu = "atmega328p"
+protocol = "stk500v1"
+reset = "avr"
+instructions = "Press RESET just as the upload starts. Choose 57600 baud for the old bootloader if automatic sync fails."
+baud = [115200, 57600]
+offset = 0
+flash_start = 0
+flash_end = 0x7800
+elf_machine = 83
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-nano-atmega168"
+name = "Arduino Nano (ATmega168)"
+mcu = "atmega168"
+protocol = "stk500v1"
+reset = "avr"
+instructions = "Use the classic ATmega168 Nano at 19200 baud. If automatic sync fails, press RESET just as the upload starts."
+baud = [19200]
+offset = 0
+flash_start = 0
+flash_end = 0x3800
+elf_machine = 83
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-nano-every"
+name = "Arduino Nano Every (ATmega4809)"
+mcu = "atmega4809"
+protocol = "jtag2updi"
+reset = "touch1200"
+instructions = "Close serial monitors and use the onboard USB port. A 1200-baud touch switches the onboard bridge into UPDI programmer mode."
+usb = [{ vid = 0x2341, pid = 0x0058 }]
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 0xc000
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/arduino/ArduinoCore-megaavr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-mega-2560"
+name = "Arduino Mega 2560"
+mcu = "atmega2560"
+protocol = "stk500v2"
+reset = "avr"
+instructions = "Press RESET just as the upload starts."
+usb = [{ vid = 0x2341, pid = 0x0010 }, { vid = 0x2341, pid = 0x0042 }, { vid = 0x2a03, pid = 0x0010 }, { vid = 0x2a03, pid = 0x0042 }]
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 0x3e000
+elf_machine = 83
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-due-programming"
+name = "Arduino Due (Programming Port)"
+mcu = "sam3x8e"
+protocol = "sam-ba"
+reset = "due-programming"
+instructions = "Connect the Programming USB port. If needed, hold ERASE briefly, release it, then press RESET."
+usb = [{ vid = 0x2341, pid = 0x003d }, { vid = 0x2a03, pid = 0x003d }]
+offset = 0x00080000
+flash_start = 0x00080000
+flash_end = 0x00100000
+elf_machine = 40
+chip_erase = true
+reference = "https://github.com/arduino/ArduinoCore-sam/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-due-native"
+name = "Arduino Due (Native USB Port)"
+mcu = "sam3x8e"
+protocol = "sam-ba"
+reset = "due-native"
+instructions = "Waiting for the Due bootloader. If needed, connect the Programming USB port, or hold ERASE briefly, release it, then press RESET."
+# pid.codes private-test PID, qualified by product to avoid matching unrelated test devices.
+usb = [{ vid = 0x2341, pid = 0x003e }, { vid = 0x2a03, pid = 0x003e }, { vid = 0x1d50, pid = 0x614e, product = "sam3x8e" }, { vid = 0x1209, pid = 0x0001, product = "AFK Arduino Due Blink" }]
+boot_usb = [{ vid = 0x03eb, pid = 0x6124 }]
+offset = 0x00080000
+flash_start = 0x00080000
+flash_end = 0x00100000
+elf_machine = 40
+chip_erase = true
+reference = "https://github.com/arduino/ArduinoCore-sam/blob/master/boards.txt"
+
+[[board]]
+id = "btt-octopus-v1.1-f446"
+name = "BTT Octopus v1.1 (STM32F446, 32 KiB bootloader)"
+mcu = "stm32f446"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Select BOOT0, reset the board, then clear BOOT0 before the app restart."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08008000
+flash_start = 0x08008000
+flash_end = 0x08080000
+elf_machine = 40
+reference = "https://github.com/Klipper3d/klipper/blob/master/config/generic-bigtreetech-octopus-v1.1.cfg"
+
+[[board]]
+id = "nucleo-f446re"
+name = "ST Nucleo-F446RE (ROM UART)"
+mcu = "stm32f446"
+protocol = "stm32-uart"
+reset = "manual"
+instructions = "Connect a 3.3 V serial interface to a ROM bootloader USART, assert BOOT0, then reset. Clear BOOT0 before the app restart."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 0x08080000
+elf_machine = 40
+chip_id = 0x0421
+chip_erase = true
+reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+
+[[board]]
+id = "esp32"
+name = "ESP32 (serial)"
+mcu = "esp32"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-s2"
+name = "ESP32-S2 (serial)"
+mcu = "esp32s2"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-s3"
+name = "ESP32-S3 (serial)"
+mcu = "esp32s3"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-c3"
+name = "ESP32-C3 (serial)"
+mcu = "esp32c3"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-c6"
+name = "ESP32-C6 (serial)"
+mcu = "esp32c6"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-h2"
+name = "ESP32-H2 (serial)"
+mcu = "esp32h2"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "pico"
+name = "Raspberry Pi Pico / Pico H (RP2040)"
+mcu = "rp2040"
+protocol = "uf2"
+reset = "manual"
+instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
+boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
+flash_start = 0x10000000
+flash_end = 0x10200000
+family = 0xe48bff56
+elf_machine = 40
+reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html"
+
+[[board]]
+id = "pico-w"
+name = "Raspberry Pi Pico W / Pico WH (RP2040)"
+mcu = "rp2040"
+protocol = "uf2"
+reset = "manual"
+instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears. Select a UF2 built for Pico W."
+boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
+flash_start = 0x10000000
+flash_end = 0x10200000
+family = 0xe48bff56
+elf_machine = 40
+reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html#pico-series-microcontrollers"
+
+[[board]]
+id = "arduino-nano-rp2040-connect"
+name = "Arduino Nano RP2040 Connect"
+mcu = "rp2040"
+protocol = "uf2"
+reset = "touch1200"
+instructions = "A 1200-baud touch requests the bootloader. If needed, double-tap RESET or briefly connect REC to GND and press RESET."
+usb = [{ vid = 0x2341, pid = 0x005e }, { vid = 0x2341, pid = 0x805e }, { vid = 0x2341, pid = 0x015e }, { vid = 0x2341, pid = 0x025e }]
+boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
+flash_start = 0x10000000
+flash_end = 0x11000000
+family = 0xe48bff56
+elf_machine = 40
+reference = "https://support.arduino.cc/hc/en-us/articles/4404168794514-Reset-the-firmware-on-Nano-RP2040-Connect"
+
+[[board]]
+id = "btt-skr-pico-v1.0"
+name = "BTT SKR Pico v1.0 (RP2040)"
+mcu = "rp2040"
+protocol = "uf2"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Set the BOOT jumper and press RESET. Remove the jumper and reset after the UF2 copy."
+boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
+flash_start = 0x10000000
+flash_end = 0x10200000
+family = 0xe48bff56
+elf_machine = 40
+reference = "https://github.com/bigtreetech/SKR-Pico/blob/master/Klipper/README.md"
+
+[[board]]
+id = "pico-2"
+name = "Raspberry Pi Pico 2 (RP2350)"
+mcu = "rp2350"
+protocol = "uf2"
+reset = "manual"
+instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
+boot_usb = [{ vid = 0x2e8a, pid = 0x000f }]
+flash_start = 0x10000000
+flash_end = 0x10400000
+family = 0xe48bff59
+elf_machine = 40
+reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html"
