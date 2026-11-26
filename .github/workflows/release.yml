@@ -1,0 +1,111 @@
+name: Release packages
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: x86_64-pc-windows-msvc, artifact: apium_afk_windows_x86_64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, artifact: apium_afk_macos_x86_64 }
+          - { os: macos-15, target: aarch64-apple-darwin, artifact: apium_afk_macos_aarch64 }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, artifact: apium_afk_linux_x86_64 }
+          - { os: ubuntu-24.04, target: aarch64-unknown-linux-musl, artifact: apium_afk_linux_aarch64 }
+          - { os: ubuntu-24.04, target: armv7-unknown-linux-musleabihf, artifact: apium_afk_linux_armv7 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@v2
+        with:
+          version: '3.54.0'
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake flex bison qemu-user-static
+          zig_archive=zig-x86_64-linux-0.15.2.tar.xz
+          curl --fail --location --retry 3 "https://ziglang.org/download/0.15.2/$zig_archive" --output "$RUNNER_TEMP/$zig_archive"
+          printf '%s  %s\n' '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239' "$RUNNER_TEMP/$zig_archive" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/$zig_archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Install Windows cross-build tools
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: bash
+        run: |
+          brew install llvm lld
+          xwin_dir="$RUNNER_TEMP/cargo-xwin"
+          mkdir -p "$xwin_dir"
+          curl --fail --location --retry 3 'https://github.com/rust-cross/cargo-xwin/releases/download/v0.23.1/cargo-xwin-v0.23.1.universal2-apple-darwin.tar.gz' --output "$xwin_dir/release.tar.gz"
+          printf '%s  %s\n' '1d74345d23ec744728124a0244696e9f21340fbb4b8a59cc1e39ba4ab18d8113' "$xwin_dir/release.tar.gz" | shasum -a 256 --check
+          tar -xzf "$xwin_dir/release.tar.gz" -C "$xwin_dir"
+          printf '%s\n' "$xwin_dir" "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo 'XWIN_ARCH=x86_64' >> "$GITHUB_ENV"
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          AFK_TAG: ${{ github.ref_name }}
+        run: cargo xtask check-tag "$AFK_TAG"
+      - run: task bundle -- --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/apium_afk_*.exe
+            dist/apium_afk_*.bin
+            dist/apium_afk_*.zip
+            dist/apium_afk_*.tar.gz
+            dist/apium_afk_*.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  smoke-windows:
+    name: Smoke test on Windows x64
+    needs: bundle
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          name: apium_afk_windows_x86_64
+          path: dist
+      - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/apium_afk_windows_x86_64.exe
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [bundle, smoke-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum --check ./*.sha256
+          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
