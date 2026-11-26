@@ -1,0 +1,11 @@
+[package]
+name = "blink-avr"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+atmega168 = []
+atmega328p = []
+atmega2560 = []
+atmega4809 = []

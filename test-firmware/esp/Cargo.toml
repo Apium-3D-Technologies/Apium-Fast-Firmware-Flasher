@@ -1,0 +1,17 @@
+[package]
+name = "blink-esp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+esp32 = ["esp-hal/esp32", "esp-bootloader-esp-idf/esp32"]
+esp32s2 = ["esp-hal/esp32s2", "esp-bootloader-esp-idf/esp32s2"]
+esp32s3 = ["esp-hal/esp32s3", "esp-bootloader-esp-idf/esp32s3"]
+esp32c3 = ["esp-hal/esp32c3", "esp-bootloader-esp-idf/esp32c3"]
+esp32c6 = ["esp-hal/esp32c6", "esp-bootloader-esp-idf/esp32c6"]
+esp32h2 = ["esp-hal/esp32h2", "esp-bootloader-esp-idf/esp32h2"]
+
+[dependencies]
+esp-hal = { version = "=1.2.2", features = ["unstable"] }
+esp-bootloader-esp-idf = "=0.6.0"

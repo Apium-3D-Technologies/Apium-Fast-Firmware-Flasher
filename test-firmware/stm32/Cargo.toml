@@ -1,0 +1,16 @@
+[package]
+name = "blink-stm32"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+nucleo = ["embassy-stm32/stm32f446re"]
+octopus = ["embassy-stm32/stm32f446ze"]
+
+[dependencies]
+cortex-m = { workspace = true, features = ["critical-section-single-core"] }
+cortex-m-rt.workspace = true
+embedded-hal.workspace = true
+embassy-time.workspace = true
+embassy-stm32 = { version = "=0.6.0", features = ["time-driver-any"] }
