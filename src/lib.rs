@@ -1,0 +1,12 @@
+pub mod aliases;
+pub mod boards;
+pub mod cli;
+pub mod devices;
+pub mod firmware;
+pub mod flash;
+pub mod tui;
+
+pub const NAME: &str = env!("CARGO_PKG_NAME");
+pub const DISPLAY_NAME: &str = "AFK";
+pub const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
