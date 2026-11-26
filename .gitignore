@@ -1,0 +1,49 @@
+*
+
+# Dotfiles
+!.gitignore
+!.gitmodules
+!.editorconfig
+!.gitattributes
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+
+# Documentation & License
+!LICENSE
+!README.md
+
+# Rust sources and build metadata
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!build.rs
+!Taskfile.yml
+!.cargo/
+!.cargo/config.toml
+!src/
+!src/**/
+!src/**/*.rs
+!tests/
+!tests/**/
+!tests/**/*.rs
+
+# Hardware test firmware
+!test-firmware/
+!test-firmware/Cargo.toml
+!test-firmware/Cargo.lock
+!test-firmware/*/
+!test-firmware/*/Cargo.toml
+!test-firmware/*/src/
+!test-firmware/*/src/*.rs
+/test-firmware/out/
+/test-firmware/target/
+
+# Maintained inputs and project guides
+!resources/
+!resources/*.toml
+!doc/
+!doc/*.md
+!scripts/
+!scripts/*.sh
+!scripts/*.ps1
