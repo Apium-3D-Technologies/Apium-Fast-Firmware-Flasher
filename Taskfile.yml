@@ -1,0 +1,27 @@
+version: '3'
+
+tasks:
+  setup:
+    desc: Check build prerequisites and prepare the pinned host helper
+    cmds:
+      - cargo xtask setup {{.CLI_ARGS}}
+
+  build:
+    desc: Build the release executable for the selected target
+    cmds:
+      - cargo xtask build {{.CLI_ARGS}}
+
+  build-firmware:
+    desc: Build blink images for hardware tests. Pass -- --all or -- --list.
+    cmds:
+      - cargo xtask build-firmware -- {{.CLI_ARGS}}
+
+  bundle:
+    desc: Build, verify, and package the executable, man pages, and licenses
+    cmds:
+      - cargo xtask bundle {{.CLI_ARGS}}
+
+  dev:
+    desc: Run the debug executable with optional afk arguments
+    cmds:
+      - cargo xtask dev -- {{.CLI_ARGS}}
