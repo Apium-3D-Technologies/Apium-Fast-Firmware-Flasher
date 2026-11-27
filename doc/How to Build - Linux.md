@@ -40,4 +40,6 @@ task bundle -- --target aarch64-apple-darwin
 
 ### GitHub Actions
 
-To build macOS on Ubuntu, configure a repository secret `AFK_MACOS_SDK_URL` with the HTTPS URL of your SDK archive and a repository variable `AFK_MACOS_SDK_SHA256` with its SHA-256 digest. Use a tar.gz with `MacOSX.sdk/` at its root. Pull requests and builds without the SDK variable use native macOS runners for the two macOS bundles.
+CI and release jobs run when a new `v*` tag is pushed. The release tag must match the package version in `Cargo.toml`.
+
+To build macOS on Ubuntu, configure a repository secret `AFK_MACOS_SDK_URL` with the HTTPS URL of your SDK archive and a repository variable `AFK_MACOS_SDK_SHA256` with its SHA-256 digest. Use a tar.gz with `MacOSX.sdk/` at its root. Builds without the SDK variable use native macOS runners for the two macOS bundles.

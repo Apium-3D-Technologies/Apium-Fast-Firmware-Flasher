@@ -1,16 +1,15 @@
 name: CI
 
 on:
-  pull_request:
   push:
-    branches: ['main']
-  workflow_dispatch:
+    tags: ['v*']
 
 permissions:
   contents: read
 
 jobs:
   checks:
+    if: github.event.created
     name: Checks on ${{ matrix.os }}
     strategy:
       fail-fast: false
