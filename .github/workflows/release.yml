@@ -65,16 +65,16 @@ jobs:
         env:
           AFK_TAG: ${{ github.ref_name }}
         run: cargo xtask check-tag "$AFK_TAG"
-      - run: task bundle -- --target ${{ matrix.target }}
+      - run: task bundle -- --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
-            dist/apium_afk_*.exe
-            dist/apium_afk_*.bin
-            dist/apium_afk_*.zip
-            dist/apium_afk_*.tar.gz
-            dist/apium_afk_*.sha256
+            dist/${{ matrix.artifact }}.exe
+            dist/${{ matrix.artifact }}.bin
+            dist/${{ matrix.artifact }}.zip
+            dist/${{ matrix.artifact }}.app.zip
+            dist/${{ matrix.artifact }}.tar.gz
           if-no-files-found: error
           compression-level: 0
 
@@ -93,9 +93,34 @@ jobs:
           path: dist
       - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/apium_afk_windows_x86_64.exe
 
+  assemble:
+    name: Assemble release metadata
+    needs: [bundle, smoke-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: apium_afk_*
+          path: dist
+          merge-multiple: true
+      - name: Prepare release files
+        run: |
+          cargo xtask prepare-release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > dist/release-notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata
+          path: |
+            dist/checksums.json
+            dist/release-notes.md
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [bundle, smoke-windows]
+    needs: assemble
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -105,10 +130,15 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Publish
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          sha256sum --check ./*.sha256
-          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          asset_list=$(jq -r 'keys[]' checksums.json)
+          mapfile -t assets <<< "$asset_list"
+          jq -r 'to_entries[] | "\(.value)  \(.key)"' checksums.json | sha256sum -c -
+          gh release create "$RELEASE_TAG" "${assets[@]}" checksums.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --notes-file release-notes.md

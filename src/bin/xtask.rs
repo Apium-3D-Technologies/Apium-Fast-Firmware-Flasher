@@ -63,6 +63,15 @@ enum Action {
     Bundle {
         #[arg(long)]
         target: Option<String>,
+        /// Defer the checksum manifest until all CI artifacts have been downloaded.
+        #[arg(long)]
+        skip_checksums: bool,
+    },
+    /// Refresh dist/checksums.json for the locally available downloads.
+    Checksums,
+    /// Hash all expected release downloads and print the release notes to stdout.
+    PrepareRelease {
+        repository_url: String,
     },
     /// Build standalone test firmware. Pass -- --all, -- --list, or -- --CONTROLLER.
     BuildFirmware {
@@ -125,6 +134,13 @@ fn main() -> Result<()> {
     match args.action {
         Action::Man { out } => man_pages(&out),
         Action::BuildFirmware { targets } => blink::build(&targets),
+        Action::Checksums => refresh_dist_checksums(false),
+        Action::PrepareRelease { repository_url } => {
+            refresh_dist_checksums(true)?;
+            let repository_url = repository_url.trim_end_matches('/');
+            print_release_notes(&format!("{repository_url}/releases/download/v{VERSION}"));
+            Ok(())
+        }
         Action::CheckTag { tag } => {
             ensure!(
                 tag == format!("v{VERSION}"),
@@ -186,14 +202,17 @@ impl Workspace {
                 let executable = self.build(&target, &helper)?;
                 println!("{}", executable.display());
             }
-            Action::Bundle { target } => {
+            Action::Bundle {
+                target,
+                skip_checksums,
+            } => {
                 let target = self.target(target)?;
                 self.check_tools(&target, false)?;
                 let helper = self.prepare(&target)?;
                 let executable = self.build(&target, &helper)?;
                 self.smoke(&target, &executable, Some(&helper))?;
-                let archive = self.package(&target, &executable, &helper)?;
-                println!("{}", archive.display());
+                let binary = self.package(&target, &executable, &helper, skip_checksums)?;
+                println!("{}", binary.display());
             }
             Action::Smoke { target, binary } => {
                 let target = self.target(Some(target))?;
@@ -654,7 +673,13 @@ impl Workspace {
         Ok(())
     }
 
-    fn package(&self, target: &str, executable: &Path, helper: &Helper) -> Result<PathBuf> {
+    fn package(
+        &self,
+        target: &str,
+        executable: &Path,
+        helper: &Helper,
+        skip_checksums: bool,
+    ) -> Result<PathBuf> {
         let out = self.root.join("dist");
         fs::create_dir_all(&out)?;
         let names = BundleNames::new(target);
@@ -705,13 +730,18 @@ impl Workspace {
         }
         drop(archive_file);
 
+        let _dist_lock = dist_lock(&self.work)?;
+        let binary = out.join(&names.binary);
         if names.platform == "macos" {
-            replace_app(&direct, &out.join(&names.binary), staging)?;
+            replace_app(&direct, &binary, staging)?;
         } else {
-            publish_asset(&direct, &out, &names.binary)?;
+            fs::rename(&direct, &binary)?;
         }
-        publish_asset(&archive, &out, &names.archive)?;
-        Ok(out.join(&names.binary))
+        fs::rename(&archive, out.join(&names.archive))?;
+        if !skip_checksums {
+            write_checksums(&out, false)?;
+        }
+        Ok(binary)
     }
 
     fn check_clean(&self) -> Result<()> {
@@ -893,6 +923,13 @@ impl BundleNames {
             archive,
         }
     }
+
+    fn downloads(&self) -> impl Iterator<Item = &str> {
+        (self.platform != "macos")
+            .then_some(self.binary.as_str())
+            .into_iter()
+            .chain([self.archive.as_str()])
+    }
 }
 
 fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
@@ -942,13 +979,91 @@ fn replace_app(staged: &Path, destination: &Path, staging: &Path) -> Result<()> 
     Ok(())
 }
 
-fn publish_asset(staged: &Path, out: &Path, name: &str) -> Result<()> {
-    let checksum = sha(staged)?;
-    fs::rename(staged, out.join(name))?;
-    let mut stamp = tempfile::NamedTempFile::new_in(out)?;
-    writeln!(stamp, "{checksum}  {name}")?;
-    stamp.persist(out.join(format!("{name}.sha256")))?;
+fn dist_lock(work: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(work.join("dist.lock"))?;
+    File::lock(&lock)?;
+    Ok(lock)
+}
+
+fn refresh_dist_checksums(require_all: bool) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let work = root.join("target/afk");
+    fs::create_dir_all(&work)?;
+    let _lock = dist_lock(&work)?;
+    write_checksums(&root.join("dist"), require_all)
+}
+
+fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
+    let mut checksums = BTreeMap::new();
+    let bundles: Vec<_> = TARGETS
+        .iter()
+        .map(|target| BundleNames::new(target))
+        .collect();
+    for name in bundles.iter().flat_map(BundleNames::downloads) {
+        let path = out.join(name);
+        if path.try_exists()? {
+            checksums.insert(name, sha(&path).with_context(|| format!("Hashing {name}"))?);
+        } else {
+            ensure!(!require_all, "Missing release download: {}", path.display());
+        }
+    }
+    ensure!(
+        !checksums.is_empty(),
+        "No release downloads in {}",
+        out.display()
+    );
+
+    let mut manifest = tempfile::NamedTempFile::new_in(out)?;
+    serde_json::to_writer_pretty(&mut manifest, &checksums)?;
+    writeln!(manifest)?;
+    manifest.persist(out.join("checksums.json"))?;
+
+    for name in bundles.iter().flat_map(BundleNames::downloads) {
+        match fs::remove_file(out.join(format!("{name}.sha256"))) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).with_context(|| format!("Removing {name}.sha256")),
+        }
+    }
     Ok(())
+}
+
+fn print_release_notes(download_url: &str) {
+    println!("## Downloads\n");
+    println!("| Architecture | Windows | macOS | Linux |");
+    println!("| --- | --- | --- | --- |");
+    for (arch, label) in [
+        ("x86_64", "x86-64"),
+        ("aarch64", "ARM64"),
+        ("armv7", "ARMv7"),
+    ] {
+        print!("| {label} |");
+        for platform in ["windows", "macos", "linux"] {
+            let bundle = TARGETS
+                .iter()
+                .filter(|target| target.split('-').next() == Some(arch))
+                .map(|target| BundleNames::new(target))
+                .find(|names| names.platform == platform);
+            if let Some(bundle) = bundle {
+                let links: Vec<_> = bundle
+                    .downloads()
+                    .map(|name| {
+                        let (_, extension) = name.split_once('.').expect("download extension");
+                        format!("[.{extension}]({download_url}/{name})")
+                    })
+                    .collect();
+                print!(" {} |", links.join(" · "));
+            } else {
+                print!(" — |");
+            }
+        }
+        println!();
+    }
+    println!("\n[SHA-256 checksums]({download_url}/checksums.json)");
 }
 
 fn afk_name(target: &str) -> &'static str {
