@@ -1,6 +1,6 @@
 ---
 
-![Apium Flashing Kit logo](doc/resources/apium_logo.png)
+![Apium Flashing Kit logo](doc/resource/apium_logo.png)
 
 ---
 
