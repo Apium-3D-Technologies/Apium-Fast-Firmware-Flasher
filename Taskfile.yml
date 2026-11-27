@@ -2,18 +2,21 @@ version: '3'
 
 tasks:
   setup:
-    desc: Check build prerequisites and prepare the pinned host helper
+    desc: Prepare build tools. Pass -- --nodebug for space-saving dev builds, or -- --debug to restore.
     cmds:
       - cargo xtask setup {{.CLI_ARGS}}
 
   build:
     desc: Build the release executable for the selected target
     cmds:
+      - cargo update --workspace --offline
       - cargo xtask build {{.CLI_ARGS}}
 
   build-firmware:
     desc: Build blink images for hardware tests. Pass -- --all or -- --list.
     cmds:
+      - cargo update --workspace --offline
+      - cargo update --workspace --offline --manifest-path test-firmware/Cargo.toml
       - cargo xtask build-firmware -- {{.CLI_ARGS}}
 
   bundle:
@@ -22,6 +25,7 @@ tasks:
       - cargo xtask bundle {{.CLI_ARGS}}
 
   dev:
-    desc: Run the debug executable with optional afk arguments
+    desc: Build, expose afk on the user PATH, and run it with optional arguments
     cmds:
+      - cargo update --workspace --offline
       - cargo xtask dev -- {{.CLI_ARGS}}

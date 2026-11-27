@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use object::{
     Architecture, BinaryFormat, Object, elf,
@@ -18,10 +18,14 @@ use object::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use afk::{VERSION, cli::Cli};
+use afk::VERSION;
 
 #[path = "xtask/blink.rs"]
 mod blink;
+#[path = "xtask/dev.rs"]
+mod dev;
+#[path = "xtask/profile.rs"]
+mod profile;
 
 const TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
@@ -40,9 +44,17 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Check a source-only checkout that excludes developer documentation.
+    CheckClean,
     Setup {
         #[arg(long)]
         target: Option<String>,
+        /// Persist space-saving development builds without debug info or incremental caches.
+        #[arg(long, conflicts_with = "debug")]
+        nodebug: bool,
+        /// Restore the default development profile with debug info and incremental caches.
+        #[arg(long)]
+        debug: bool,
     },
     Build {
         #[arg(long)]
@@ -92,6 +104,7 @@ struct Manifest {
     source_root: String,
     source: Artifact,
     upstream: BTreeMap<String, Artifact>,
+    dependencies: BTreeMap<String, Artifact>,
 }
 
 struct Workspace {
@@ -151,11 +164,20 @@ impl Workspace {
 
     fn run(&self, action: Action) -> Result<()> {
         match action {
-            Action::Setup { target } => {
+            Action::CheckClean => self.check_clean()?,
+            Action::Setup {
+                target,
+                nodebug,
+                debug,
+            } => {
                 let target = self.target(target)?;
                 self.check_tools(&target, false)?;
                 let helper = self.prepare(&target)?;
+                if nodebug || debug {
+                    profile::save(&self.root, nodebug)?;
+                }
                 println!("Prepared {} for {target}.", helper.directory.display());
+                println!("Development profile: {}.", profile::current(&self.root)?);
             }
             Action::Build { target } => {
                 let target = self.target(target)?;
@@ -193,10 +215,26 @@ impl Workspace {
                     };
                 self.check_tools(&helper_target, true)?;
                 let helper = self.prepare(&helper_target)?;
-                let status = Command::new("cargo")
+                let profile = profile::current(&self.root)?;
+                let build = Command::new("cargo")
                     .current_dir(&self.root)
                     .env("AFK_AVRDUDE_DIR", &helper.directory)
-                    .args(["run", "--locked", "--bin", "afk", "--"])
+                    .args([
+                        "build",
+                        "--locked",
+                        "--profile",
+                        profile,
+                        "--bin",
+                        "afk",
+                        "--message-format=json-render-diagnostics",
+                    ])
+                    .stderr(Stdio::inherit())
+                    .output()?;
+                ensure!(build.status.success(), "Development build failed.");
+                let executable = dev::executable(&build.stdout)?;
+                dev::install(&executable)?;
+                let status = Command::new(&executable)
+                    .current_dir(&self.root)
                     .args(args)
                     .status()?;
                 if !status.success() {
@@ -301,7 +339,14 @@ impl Workspace {
                 [
                     self.manifest.source.sha256.as_bytes(),
                     script,
+                    self.manifest
+                        .dependencies
+                        .values()
+                        .flat_map(|a| a.sha256.as_bytes().iter().copied())
+                        .collect::<Vec<_>>()
+                        .as_slice(),
                     include_bytes!("../../scripts/zig-cc.sh"),
+                    include_bytes!("../../scripts/zig-cxx.sh"),
                     include_bytes!("../../scripts/zig-ar.sh"),
                     include_bytes!("../../scripts/zig-ranlib.sh"),
                     self.manifest
@@ -388,6 +433,9 @@ impl Workspace {
             } else {
                 Command::new("sh")
             };
+            if !target.contains("windows") {
+                command.env("AFK_AVR_DEPS", self.native_sources()?);
+            }
             run(command
                 .arg(script)
                 .arg(build.path().join(&self.manifest.source_root))
@@ -666,13 +714,119 @@ impl Workspace {
         Ok(out.join(&names.binary))
     }
 
+    fn check_clean(&self) -> Result<()> {
+        fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+            fs::create_dir_all(destination)?;
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+                } else if kind.is_file() {
+                    fs::copy(entry.path(), destination.join(entry.file_name()))?;
+                }
+            }
+            Ok(())
+        }
+        let checkout = tempfile::tempdir_in(&self.work)?;
+        for name in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "rust-toolchain.toml",
+        ] {
+            fs::copy(self.root.join(name), checkout.path().join(name))?;
+        }
+        for name in ["src", "resources", "scripts", ".cargo"] {
+            copy_tree(&self.root.join(name), &checkout.path().join(name))?;
+        }
+        run(Command::new("cargo")
+            .current_dir(checkout.path())
+            .env_remove("AFK_AVRDUDE_DIR")
+            .args([
+                "check",
+                "--offline",
+                "--locked",
+                "--profile",
+                "nodebug",
+                "--all-features",
+                "--target-dir",
+            ])
+            .arg(self.root.join("target")))?;
+        println!("Source-only checkout builds without doc/");
+        Ok(())
+    }
+
+    fn dependency_archive(&self, name: &str, artifact: &Artifact) -> Result<PathBuf> {
+        let extension = if artifact.url.ends_with(".bz2") {
+            "tar.bz2"
+        } else {
+            "tar.gz"
+        };
+        let directory = self.work.join("downloads");
+        fs::create_dir_all(&directory)?;
+        let archive = directory.join(format!("{name}-{}.{extension}", artifact.sha256));
+        download(artifact, &archive)?;
+        Ok(archive)
+    }
+
+    fn native_sources(&self) -> Result<PathBuf> {
+        let source = tempfile::tempdir_in(&self.work)?;
+        for (name, artifact) in &self.manifest.dependencies {
+            let archive = self.dependency_archive(name, artifact)?;
+            let out = source.path().join(name);
+            fs::create_dir_all(&out)?;
+            run(Command::new("tar")
+                .arg("-xf")
+                .arg(archive)
+                .arg("-C")
+                .arg(&out)
+                .arg("--strip-components=1"))?;
+        }
+        Ok(source.keep())
+    }
+
     fn package_support(&self, target: &str, files: &Path, helper: &Helper) -> Result<()> {
         man_pages(&files.join("share/man/man1"))?;
         let licenses = files.join("licenses");
         fs::create_dir_all(&licenses)?;
         fs::copy(self.root.join("LICENSE"), licenses.join("afk.txt"))?;
-        fs::copy(self.root.join("doc/NOTICE.md"), files.join("NOTICE.md"))?;
+        fs::copy(
+            self.root.join("resources/esp8266/LICENSE-MIT"),
+            licenses.join("esp-flasher-stub.txt"),
+        )?;
+        fs::copy(
+            self.root.join("resources/package/NOTICE.md"),
+            files.join("NOTICE.md"),
+        )?;
         self.rust_notices(target, &licenses)?;
+        let native_sources = files.join("sources/native-dependencies");
+        fs::create_dir_all(&native_sources)?;
+        for (name, artifact) in &self.manifest.dependencies {
+            let archive = self.dependency_archive(name, artifact)?;
+            fs::copy(
+                &archive,
+                native_sources.join(archive.file_name().context("Missing archive name")?),
+            )?;
+        }
+        fs::copy(
+            self.root.join("resources/helpers.toml"),
+            native_sources.join("helpers.toml"),
+        )?;
+        fs::copy(
+            self.root.join("scripts/build-avrdude.sh"),
+            native_sources.join("build-avrdude.sh"),
+        )?;
+        for name in ["zig-cc.sh", "zig-cxx.sh", "zig-ar.sh", "zig-ranlib.sh"] {
+            fs::copy(
+                self.root.join("scripts").join(name),
+                native_sources.join(name),
+            )?;
+        }
+        fs::copy(
+            self.root.join("resources/package/native-rebuild.md"),
+            native_sources.join("REBUILD.md"),
+        )?;
         fs::copy(
             helper.directory.join("LICENSE"),
             licenses.join("avrdude.txt"),
@@ -689,12 +843,24 @@ impl Workspace {
         let guides = files.join("share/doc/afk");
         fs::create_dir_all(&guides)?;
         for name in [
+            "recovery.md",
+            "monitor.md",
+            "programmers.md",
             "offsets.md",
             "architectures.md",
             "permissions.md",
             "hardware-validation.md",
         ] {
-            fs::copy(self.root.join("doc").join(name), guides.join(name))?;
+            fs::copy(
+                self.root
+                    .join(if name == "hardware-validation.md" {
+                        "resources/package"
+                    } else {
+                        "resources/help"
+                    })
+                    .join(name),
+                guides.join(name),
+            )?;
         }
         Ok(())
     }
@@ -802,45 +968,7 @@ fn helper_name(target: &str) -> &'static str {
 }
 
 fn man_pages(out: &Path) -> Result<()> {
-    fn recurse(command: clap::Command, name: String, out: &Path) -> Result<()> {
-        let children: Vec<_> = command
-            .get_subcommands()
-            .filter(|subcommand| !subcommand.is_hide_set() && subcommand.get_name() != "help")
-            .cloned()
-            .collect();
-        let mut page = File::create(out.join(format!("{name}.1")))?;
-        clap_mangen::Man::new(command.display_name(&name))
-            .title(&name)
-            .source(format!("afk {VERSION}"))
-            .manual("User Commands")
-            .render(&mut page)?;
-        if name == "afk" {
-            writeln!(
-                page,
-                r".SH SEE ALSO
-.BR afk-detect (1),
-.BR afk-flash (1),
-.BR afk-alias (1),
-.BR afk-guide (1)"
-            )?;
-        } else {
-            writeln!(
-                page,
-                r".SH SEE ALSO
-.BR afk (1),
-.BR afk-guide (1)"
-            )?;
-        }
-        for child in children {
-            let child_name = format!("{name}-{}", child.get_name());
-            recurse(child, child_name, out)?;
-        }
-        Ok(())
-    }
-    fs::create_dir_all(out)?;
-    let mut cli = Cli::command();
-    cli.build();
-    recurse(cli, "afk".into(), out)
+    afk::manpages::generate(out)
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -855,22 +983,50 @@ fn download(artifact: &Artifact, path: &Path) -> Result<()> {
     }
     let directory = path.parent().context("Missing download directory")?;
     let temporary = tempfile::NamedTempFile::new_in(directory)?;
-    run(Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--retry",
-            "2",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "180",
-            "--output",
-        ])
-        .arg(temporary.path())
-        .arg(&artifact.url))?;
+    let partial = directory.join(format!("{}.partial", artifact.sha256));
+    if partial.is_file() {
+        fs::copy(&partial, temporary.path())?;
+    }
+    let mut last_error = None;
+    for attempt in 0..5 {
+        eprintln!("Downloading {} (attempt {})", artifact.url, attempt + 1);
+        match run(Command::new("curl")
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--retry",
+                "0",
+                "--continue-at",
+                "-",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "180",
+                "--output",
+            ])
+            .arg(temporary.path())
+            .arg(&artifact.url))
+        {
+            Ok(()) => {
+                last_error = None;
+                break;
+            }
+            Err(error) => {
+                if sha(temporary.path()).is_ok_and(|digest| digest == artifact.sha256) {
+                    last_error = None;
+                    break;
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    if let Some(error) = last_error {
+        fs::copy(temporary.path(), &partial)?;
+        return Err(error)
+            .context("Download failed after bounded attempts; rerun to resume cached bytes");
+    }
     let digest = sha(temporary.path())?;
     ensure!(
         digest == artifact.sha256,
@@ -879,6 +1035,9 @@ fn download(artifact: &Artifact, path: &Path) -> Result<()> {
         artifact.sha256
     );
     temporary.persist(path)?;
+    if partial.exists() {
+        fs::remove_file(partial)?;
+    }
     Ok(())
 }
 

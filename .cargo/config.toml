@@ -1,5 +1,5 @@
 [alias]
-xtask = "run --locked --features maintainer --bin xtask --"
+xtask = "run --locked --profile nodebug --features maintainer --bin xtask --"
 
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
