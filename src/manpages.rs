@@ -3,8 +3,6 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
 };
 
 use anyhow::{Context, Result};
@@ -18,9 +16,18 @@ pub const WORKER_ARGUMENT: &str = "--__afk-update-man-pages";
 /// Launch before parsing CLI arguments so even --help and --version update docs.
 /// The worker owns its lifetime and never holds the caller's terminal or pipes.
 pub fn start_background_update() {
-    let Ok(executable) = env::current_exe() else {
-        return;
+    if let Ok(executable) = env::current_exe() {
+        spawn_worker(&executable);
+    }
+}
+
+#[cfg(not(windows))]
+fn spawn_worker(executable: &Path) {
+    use std::{
+        process::{Command, Stdio},
+        thread,
     };
+
     let mut command = Command::new(executable);
     command
         .arg(WORKER_ARGUMENT)
@@ -32,11 +39,6 @@ pub fn start_background_update() {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     if let Ok(mut child) = command.spawn() {
         // Reap the worker while the TUI runs, without delaying short CLI calls.
         let _ = thread::Builder::new()
@@ -44,6 +46,55 @@ pub fn start_background_update() {
             .spawn(move || {
                 let _ = child.wait();
             });
+    }
+}
+
+#[cfg(windows)]
+fn spawn_worker(executable: &Path) {
+    use std::{ffi::OsString, os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW},
+    };
+
+    let executable = executable.as_os_str();
+    let application: Vec<_> = executable.encode_wide().chain([0]).collect();
+    let mut arguments = OsString::from("\"");
+    arguments.push(executable);
+    arguments.push("\" ");
+    arguments.push(WORKER_ARGUMENT);
+    let mut command_line: Vec<_> = arguments.encode_wide().chain([0]).collect();
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+
+    // Command can pass on inheritable pipe handles even with Stdio::null().
+    // The worker may wait for the lock while the caller waits for pipe EOF.
+    // SAFETY: Both strings are NUL-terminated, the command line is writable,
+    // and the startup and process structures have the required layout.
+    let started = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0, // Do not inherit handles.
+            CREATE_NO_WINDOW,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut process,
+        )
+    };
+    if started != 0 {
+        // SAFETY: On success CreateProcessW returns two owned handles.
+        // Closing them leaves the worker running independently.
+        unsafe {
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
     }
 }
 

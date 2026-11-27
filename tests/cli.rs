@@ -7,6 +7,7 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     use std::{
         fs,
         process::Stdio,
+        sync::mpsc,
         thread,
         time::{Duration, Instant},
     };
@@ -43,7 +44,14 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let output = child.wait_with_output().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(child.wait_with_output());
+    });
+    let output = receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("--help output pipes stayed open while the background updater was locked")
+        .unwrap();
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: afk"));
     assert!(output.stderr.is_empty());
