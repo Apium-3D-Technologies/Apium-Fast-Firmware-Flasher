@@ -1,4 +1,13 @@
 fn main() -> std::process::ExitCode {
+    if std::env::args_os().len() == 2
+        && std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new(afk::manpages::WORKER_ARGUMENT))
+    {
+        return match afk::manpages::update_local() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => std::process::ExitCode::FAILURE,
+        };
+    }
     #[cfg(target_os = "macos")]
     match launch_from_app_bundle() {
         Ok(true) => return std::process::ExitCode::SUCCESS,
@@ -8,6 +17,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     }
+    afk::manpages::start_background_update();
     afk::cli::run(std::env::args_os()).into()
 }
 

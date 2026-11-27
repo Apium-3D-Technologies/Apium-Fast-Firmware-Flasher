@@ -6,6 +6,7 @@ pub mod detection;
 pub mod devices;
 pub mod firmware;
 pub mod flash;
+pub mod manpages;
 pub mod tui;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");

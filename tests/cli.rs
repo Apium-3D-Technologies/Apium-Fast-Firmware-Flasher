@@ -3,6 +3,75 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
+    use std::{
+        fs,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let manuals = if cfg!(windows) {
+        directory.path().join("afk/man/man1")
+    } else {
+        directory.path().join("man/man1")
+    };
+    fs::create_dir_all(&manuals).unwrap();
+    fs::write(manuals.join("afk-flash.1"), "stale manual").unwrap();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(manuals.join(".afk.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .arg("--help")
+        .env("XDG_DATA_HOME", directory.path())
+        .env("LOCALAPPDATA", directory.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("--help waited for the locked background updater");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: afk"));
+    assert!(output.stderr.is_empty());
+    assert!(!manuals.join("afk.1").exists());
+    lock.unlock().unwrap();
+
+    // The foreground process is already gone; its worker must still finish.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !manuals.join("afk-guide.1").is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "background manpage generation did not finish"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        fs::read_to_string(manuals.join("afk.1"))
+            .unwrap()
+            .contains(&format!("afk {}", env!("CARGO_PKG_VERSION")))
+    );
+    assert_ne!(
+        fs::read_to_string(manuals.join("afk-flash.1")).unwrap(),
+        "stale manual"
+    );
+    assert!(manuals.join("afk-alias-rename.1").is_file());
+}
+
+#[test]
 fn cli_reports_the_cargo_version_and_provides_flash_help() {
     let app = env!("CARGO_BIN_EXE_afk");
     let version = Command::new(app).arg("--version").output().unwrap();
