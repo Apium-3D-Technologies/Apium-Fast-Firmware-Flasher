@@ -776,7 +776,7 @@ impl App {
         }
         if self.purpose == Purpose::McuInfo {
             self.board = Some(board);
-            self.show_mcu_info_review();
+            self.start_mcu_info();
             return;
         }
         if self.purpose == Purpose::Bootloader {
@@ -1405,11 +1405,6 @@ impl App {
                 };
                 self.set_screen(Screen::Diagnostics);
             }
-            (Screen::McuInfo, KeyCode::Enter)
-                if key.kind == KeyEventKind::Press && self.can_read_mcu_info() =>
-            {
-                self.read_mcu_info();
-            }
             (Screen::McuInfo, KeyCode::Char('e' | 'E' | 's' | 'S'))
                 if self.can_choose_mcu_serial() =>
             {
@@ -1418,7 +1413,7 @@ impl App {
                 } else {
                     Protocol::Stm32Uart
                 });
-                self.show_mcu_info_review();
+                self.start_mcu_info();
             }
             (Screen::McuInfo, KeyCode::Char('j' | 'J')) if self.can_choose_mcu_debug() => {
                 self.settings.protocol = Some(if self.settings.protocol == Some(Protocol::Jtag) {
@@ -1426,7 +1421,7 @@ impl App {
                 } else {
                     Protocol::Jtag
                 });
-                self.show_mcu_info_review();
+                self.start_mcu_info();
             }
             (Screen::McuInfo, KeyCode::Char('b' | 'B')) if self.can_choose_mcu_profile() => {
                 if self.can_choose_mcu_serial() {
@@ -2198,7 +2193,7 @@ impl App {
                         Purpose::Bootloader => "[ENTER] Bootloader",
                         Purpose::Monitor => "[ENTER] Monitor",
                         Purpose::Rename => "[ENTER] Rename",
-                        Purpose::McuInfo => "[ENTER] Select",
+                        Purpose::McuInfo => "[ENTER] Read MCU",
                     });
                 }
                 if self.can_select_device()
@@ -3178,7 +3173,7 @@ mod tests {
     }
 
     #[test]
-    fn mcu_info_selects_the_endpoint_and_waits_for_confirmation() {
+    fn mcu_info_starts_as_soon_as_the_endpoint_and_transport_are_selected() {
         let mut app = verification_app();
         app.devices = vec![Device {
             id: "adapter".into(),
@@ -3196,14 +3191,12 @@ mod tests {
             app.device.as_ref().unwrap().ports,
             [PathBuf::from("port-b")]
         );
-        assert!(!app.can_read_mcu_info());
-        app.key(key(KeyCode::Enter));
         assert!(!app.operation_active());
         app.key(key(KeyCode::Char('s')));
-        assert!(app.can_read_mcu_info() && !app.operation_active());
+        assert!(app.screen == Screen::Upload && app.operation_active());
         assert_eq!(app.settings.protocol, Some(Protocol::Stm32Uart));
 
-        let operation = app.begin_operation();
+        let operation = app.operation.unwrap();
         app.key(key(KeyCode::Esc));
         assert!(app.cancel.requested() && app.operation_active());
         app.message(Message::Inspected(operation, Err(anyhow!("cancelled"))));
@@ -3216,6 +3209,21 @@ mod tests {
         );
         app.key(key(KeyCode::Esc));
         assert!(app.screen == Screen::Devices && app.settings.protocol.is_none());
+    }
+
+    #[test]
+    fn mcu_info_starts_directly_for_a_detected_board() {
+        let mut app = verification_app();
+        app.devices = vec![Device {
+            id: "mcu-info-test-device".into(),
+            ports: vec!["test-port".into()],
+            board_candidates: vec!["esp32".into()],
+            ..Device::default()
+        }];
+        app.open_home_item(6);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Upload && app.operation_active());
+        assert_eq!(app.board.unwrap().id, "esp32");
     }
 
     #[test]

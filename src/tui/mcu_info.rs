@@ -12,7 +12,7 @@ impl App {
         } else if target.boot_ready(Protocol::Avr109) && self.board.is_none() {
             self.choose_profile(false);
         } else {
-            self.show_mcu_info_review();
+            self.start_mcu_info();
         }
     }
 
@@ -22,26 +22,8 @@ impl App {
             .or_else(|| flash::mcu_info::transport(self.device.as_ref()?, self.board))
     }
 
-    pub(super) fn show_mcu_info_review(&mut self) {
-        self.mcu_info_result = None;
-        self.set_screen(Screen::McuInfo);
-        self.status = if self.mcu_info_protocol().is_some() {
-            "Press [ENTER] to read the selected MCU."
-        } else {
-            "Choose a ROM transport or a board profile for this connection."
-        }
-        .into();
-    }
-
-    pub(super) fn can_read_mcu_info(&self) -> bool {
-        self.device.is_some()
-            && self.mcu_info_result.is_none()
-            && self.mcu_info_protocol().is_some()
-    }
-
     pub(super) fn can_choose_mcu_serial(&self) -> bool {
-        self.mcu_info_result.is_none()
-            && self.board.is_none()
+        self.board.is_none()
             && self.device.as_ref().is_some_and(|target| {
                 target.ports.len() == 1
                     && target.boot_protocol.is_none()
@@ -50,23 +32,26 @@ impl App {
     }
 
     pub(super) fn can_choose_mcu_debug(&self) -> bool {
-        self.mcu_info_result.is_none()
-            && self
-                .device
-                .as_ref()
-                .is_some_and(|target| target.id.starts_with("probe:"))
+        self.device
+            .as_ref()
+            .is_some_and(|target| target.id.starts_with("probe:"))
     }
 
     pub(super) fn can_choose_mcu_profile(&self) -> bool {
         self.can_choose_mcu_debug() || self.can_choose_mcu_serial()
     }
 
-    pub(super) fn read_mcu_info(&mut self) {
+    pub(super) fn start_mcu_info(&mut self) {
         let Some(target) = self.device.clone() else {
             return;
         };
+        self.mcu_info_result = None;
+        let Some(protocol) = self.mcu_info_protocol() else {
+            self.set_screen(Screen::McuInfo);
+            self.status = "Choose a ROM transport or a board profile for this connection.".into();
+            return;
+        };
         let board = self.board;
-        let protocol = self.mcu_info_protocol();
         let programmer = self.settings.programmer.clone();
         let operation = self.begin_operation();
         let sender = self.sender.clone();
@@ -77,7 +62,7 @@ impl App {
                 flash::mcu_info::inspect(
                     target,
                     board,
-                    protocol,
+                    Some(protocol),
                     programmer.as_deref(),
                     true,
                     &cancel,
@@ -146,19 +131,7 @@ impl App {
             if let Ok(port) = target.serial_path() {
                 text.push_str(&format!("\nSerial port: {}", port.display()));
             }
-            if let Some(board) = self.board {
-                text.push_str(&format!("\nSelected profile: {}", board.name));
-            }
-            if let Some(protocol) = self.mcu_info_protocol() {
-                text.push_str(&format!("\nTransport: {}", protocol.name()));
-                if protocol == Protocol::SamBa {
-                    text.push_str("\n\nThis read requires an active SAM-BA connection.");
-                }
-                if protocol != Protocol::Stm32Dfu {
-                    text.push_str("\n\nThe read may interrupt the application or leave the board in its bootloader.");
-                }
-            }
-            render_text(frame, area, "Review MCU read", &text);
+            render_text(frame, area, "Choose MCU transport", &text);
         }
     }
 
@@ -166,19 +139,19 @@ impl App {
         let mut keys = vec!["[ESC] Devices"];
         if self.mcu_info_result.is_some() {
             keys.push("[UP/DOWN] Scroll");
-            return keys;
         }
         if self.can_choose_mcu_serial() {
             keys.extend(["[E] ESP ROM", "[S] STM32 ROM UART"]);
         }
         if self.can_choose_mcu_debug() {
-            keys.push("[J] SWD/JTAG");
+            keys.push(if self.settings.protocol == Some(Protocol::Jtag) {
+                "[J] Read via SWD"
+            } else {
+                "[J] Read via JTAG"
+            });
         }
         if self.can_choose_mcu_profile() {
             keys.push("[B] Board profile");
-        }
-        if self.can_read_mcu_info() {
-            keys.push("[ENTER] Read MCU");
         }
         keys
     }

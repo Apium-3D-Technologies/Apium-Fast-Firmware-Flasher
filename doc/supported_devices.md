@@ -20,7 +20,7 @@ afk mcu-info --device DEVICE_ID --allow-reset --json
 - Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `afk boards <id>`.
 - Due uploads clear both flash banks. Confirm in the TUI or pass `--erase chip --yes`.
 - **MCU Info** displays live hardware readings with their sources. Supported fields depend on the connection. For example, STM32 DFU reports ROM flash geometry, while UART and debug probes can read the silicon ID. An AVR bootloader signature comes from the bootloader.
-- MCU Info asks before opening connections that can interrupt an application. Use `--allow-reset` in the CLI. A board may remain in its ROM or bootloader after the read. On Arduino Due, select an already active SAM-BA connection.
+- MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `--allow-reset` in the CLI to permit the interruption. On Arduino Due, select an already active SAM-BA connection.
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
 
 [Pico guide](pico.md) · [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)
