@@ -5,6 +5,24 @@ AFK is an offline command-line and terminal utility for flashing, identifying,
 erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
+### Quick Install
+
+**Unix/Linux/macOS:**
+
+```sh
+curl -qfsSL --proto-redir '=https' https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware-Kit/main/scripts/install.sh | bash
+```
+
+**Windows PowerShell:**
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware-Kit/main/scripts/install.ps1 | iex
+```
+
+Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
+On macOS and Linux, open a new terminal to load the PATH update. Run `afk --version` to check the installation.
+
+
 ### Quick start
 1. Connect the board and run `afk`.
 2. Select **Flash**, the device, and a local firmware image.
