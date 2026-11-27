@@ -47,3 +47,17 @@
 !scripts/
 !scripts/*.sh
 !scripts/*.ps1
+
+# Embedded runtime and package resources
+!resources/help/
+!resources/help/*.md
+!resources/package/
+!resources/package/*.md
+!resources/esp8266/
+!resources/esp8266/esp8266.json
+!resources/esp8266/LICENSE-MIT
+!resources/pico/
+!resources/pico/rp2040-jedec.s
+!resources/pico/rp2040-jedec.bin
+!doc/resource/
+!doc/resource/apium_logo.png
