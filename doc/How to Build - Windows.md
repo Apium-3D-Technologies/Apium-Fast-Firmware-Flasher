@@ -1,15 +1,9 @@
-# How to Build on Windows
+# Build AFK on Windows
 
-## Prerequisites
+- Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with **Desktop development with C++** and a Windows SDK.
+- Make sure `curl.exe` is available. Building AVRDUDE from source also needs CMake and WinFlexBison on `PATH`.
 
-- [Rustup](https://rust-lang.org/install/) with the x64 MSVC toolchain and [Task](https://taskfile.dev/docs/installation).
-- Install the **Desktop development with C++** workload with MSVC and a Windows SDK. [Visual Studio Build Tools download](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio)
-- If Windows lacks `curl.exe`, install it. [curl for Windows](https://curl.se/windows/)
-- If setup builds AVRDUDE from source, add `cmake`, `win_flex.exe`, and `win_bison.exe` to `PATH`. [CMake download](https://cmake.org/download/) · [WinFlexBison releases](https://github.com/lexxmark/winflexbison/releases)
-
-## Build
-
-Run from the repository root in an x64 Developer PowerShell.
+Run from the repository root in x64 Developer PowerShell.
 
 ```powershell
 rustup toolchain install
@@ -18,4 +12,4 @@ task build
 task bundle
 ```
 
-The Windows target is `x86_64-pc-windows-msvc`. The bundle writes `dist/apium_afk_windows_x86_64.exe`.
+Target: `x86_64-pc-windows-msvc`. Bundle output: `dist/apium_afk_windows_x86_64.exe` and `.zip`.

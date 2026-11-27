@@ -1,25 +1,14 @@
 # Architectures
 
-Run `afk boards` to see the available profiles. Each profile describes a
-specific MCU, transport, and flash layout.
+Use `afk boards` to find the exact profile, then `afk boards <id>` for the flash layout.
 
-- AVR ATmega168, ATmega328P, and ATmega2560 use serial STK500v1 or STK500v2 (Wiring).
-  The classic Nano uses 115200 or 57600 baud with ATmega328P and 19200 baud with ATmega168.
-- Arduino Nano Every uses ATmega4809. A 1200-baud touch switches the onboard USB bridge
-  to JTAG2UPDI. Uploads verify flash and preserve fuse settings.
-- Arduino Due uses the Cortex-M3 SAM3X8E. Both USB ports reach its SAM-BA ROM monitor.
-- STM32F446 uses the ARM Cortex-M4 instruction set. The supported profiles
-  target the ROM USB DFU or UART loader with different flash layouts.
-- ESP32 and ESP32-S2/S3 use Xtensa. ESP32-C3/C6/H2 use RISC-V. Select the
-  variant before uploading. The serial loader checks the attached chip.
-- RP2040 uses Arm Cortex-M0+. RP2350 supports Arm Cortex-M33 and RISC-V.
-  Select firmware built for the exact board and intended architecture.
-  Direct USB `--protocol picoboot` supports ELF, BIN, HEX and UF2 with readback.
-  The ELF profiles target Arm. BOOTSEL drive uploads remain unverified.
+| Family | Architecture or transport |
+| --- | --- |
+| Classic AVR | STK500v1/v2 for classic Arduino boards. Nano uses 115200/57600 baud on ATmega328P or 19200 on ATmega168. |
+| Nano Every | ATmega4809 with onboard JTAG2UPDI. |
+| Arduino Due | SAM3X8E (Cortex-M3), SAM-BA on both USB ports. |
+| STM32 | F103 (Cortex-M3) and F401/F411/F446 (Cortex-M4). Transport depends on the profile. |
+| ESP | ESP8266 and ESP32/S2/S3 use Xtensa. ESP32-C3/C6/H2 use RISC-V. |
+| Pico | RP2040 (Cortex-M0+) and RP2350 (Cortex-M33 or RISC-V). AFK's Pico ELF profiles target Arm. |
 
-References
-
-- Arduino AVR profiles: https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
-- Arduino megaAVR profiles: https://github.com/arduino/ArduinoCore-megaavr/blob/master/boards.txt
-- Espressif chip and protocol reference: https://docs.espressif.com/projects/esptool/en/latest/
-- Raspberry Pi hardware reference: https://www.raspberrypi.com/documentation/microcontrollers/
+Picoboot supports verified BIN, HEX, ELF and UF2 uploads. BOOTSEL drive uploads require explicit consent for unverified writes.

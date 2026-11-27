@@ -1,15 +1,6 @@
 # Hardware validation
 
-The release workflow verifies executable architecture, linkage, CLI startup,
-and AVRDUDE extraction. A version tag matching Cargo.toml publishes the
-artifacts automatically. Record hardware testing separately using this guide.
-
-`task bundle` writes `apium_afk_<platform>_<architecture>` assets to `dist/`.
-Windows uses an `.exe` and Linux uses a `.bin` executable. macOS produces a
-local `.app` bundle and a corresponding `.app.zip` release attachment.
-
-Record the host operating system and architecture, board revision, MCU,
-bootloader version, afk version, and result for each tested combination.
+Record AFK version, host OS and architecture, board revision, MCU, bootloader version, transport, and result.
 
 | Reference hardware | Exercise |
 | --- | --- |
@@ -30,32 +21,20 @@ bootloader version, afk version, and result for each tested combination.
 | Arduino Nano RP2040 Connect | Test automatic entry, manual REC fallback, and target selection with a second RP2040 attached |
 | BTT SKR Pico v1.0 | Test BOOT jumper, board-specific Klipper UF2, and restart with the jumper removed |
 
-On Windows, verify DFU before and after WinUSB binding. On Linux, exercise
-serial permissions, USB permissions, and a mounted BOOTSEL volume. On each host,
-identify one device while two similar devices are connected, then unplug both
-and finish in a second round. Check cancellation while waiting and error
-handling for an interrupted upload using recoverable test hardware.
+## Checks on every host
 
-## Observed locally: 2026-11-27
+- Detect the target with blank flash, in ROM/bootloader, and with an application installed. Record how you entered each state.
+- Attach two similar devices. Check identity across reconnects, cancellation while waiting, and recovery after interruption.
+- Windows · Test DFU and PICOBOOT WinUSB binding. Linux · Check USB and serial permissions, including the mounted BOOTSEL path.
+- Isolate loads. For electrical validation, record schematic revision, isolation, and pin measurements during power-on, reset, bootloader entry, erase, deactivation, and power interruption.
 
-- Host: macOS arm64; AFK 0.1.0 working tree; Due SAM3X8E. Board revision and
-  ROM version were not recorded.
-- Programming USB `2341:003d`, serial `03536373332351703291`: corrected Blink
-  upload passed chip identity, flash readback and reset request (10,496 bytes
-  verified). Blink SHA-256:
-  `6c49a99db3ff9a225eccb1ef713df7307b466f65677a491a38ac502077b15126`.
-- Native USB, standalone erase, other hosts and other controller/transport
-  combinations remain unconfirmed until separately exercised on hardware.
+## Recorded result
 
-For each controller record identification with blank flash, in ROM/bootloader,
-and with an application installed. Record the connection or programmer needed
-to move between those states.
+| Date and setup | Result |
+| --- | --- |
+| 2026-11-27 · macOS arm64 · AFK 0.1.0 working tree · Due SAM3X8E Programming USB (`2341:003d`) | Blink passed chip identity, readback (10,496 bytes), and reset request. Board revision and ROM version were not recorded. |
 
-For any claimed electrical behavior, measure each critical output on the
-specific board revision during power-on, reset, bootloader entry, erase,
-deactivation (if applicable), and power interruption. Record the schematic
-revision, load-isolation method, and measurements. Keep actuators disconnected
-until these checks pass. Flash readback proves the contents of the selected
-range.
+- Programming USB serial: `03536373332351703291`
+- Blink SHA-256: `6c49a99db3ff9a225eccb1ef713df7307b466f65677a491a38ac502077b15126`
 
-See `doc/flash-reset-audit.md` in the source checkout for protocol references.
+Native USB, standalone erase, and other host/controller/transport combinations await hardware validation. Release checks cover executable format, linkage, CLI startup, and AVRDUDE extraction.
