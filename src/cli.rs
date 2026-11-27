@@ -410,6 +410,18 @@ fn write_json(document: &Value) -> io::Result<()> {
     writeln!(io::stdout().lock(), "{document}")
 }
 
+pub(crate) fn save_report(path: &std::path::Path, document: &Value) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temporary.as_file_mut(), document)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path)?;
+    Ok(())
+}
+
 fn send_error(json: bool, error: Error) -> u8 {
     if json {
         let _ = write_json(&json!({

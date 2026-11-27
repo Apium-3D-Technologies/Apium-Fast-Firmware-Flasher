@@ -1,0 +1,449 @@
+use super::*;
+
+impl App {
+    pub(super) fn go_back(&mut self) {
+        if self.path_input.take().is_some() {
+            self.status = FILE_HINT.into();
+            return;
+        }
+        let screen = match self.screen {
+            Screen::Input | Screen::Help => {
+                self.edit = None;
+                self.input.clear();
+                self.return_to
+            }
+            Screen::Advanced => {
+                self.show_review();
+                return;
+            }
+            Screen::Review if self.purpose == Purpose::Flash => {
+                self.pending = self.pending.wrapping_add(1);
+                self.prepared = None;
+                Screen::Files
+            }
+            Screen::Review
+            | Screen::EraseReview
+            | Screen::Files
+            | Screen::Ports
+            | Screen::Profiles
+            | Screen::Programmers
+            | Screen::Diagnostics
+            | Screen::Monitor
+            | Screen::Identify => {
+                self.monitor.take();
+                self.round = None;
+                self.device = None;
+                self.settings.allow_klipper_takeover = false;
+                self.inspection_target = None;
+                self.inspection_protocol = None;
+                self.klipper_owns_target = false;
+                Screen::Devices
+            }
+            _ => {
+                self.open_home();
+                return;
+            }
+        };
+        self.set_screen(screen);
+    }
+
+    pub(super) fn spawn_operation<R: Send + 'static>(
+        &self,
+        id: u64,
+        work: impl FnOnce() -> R + Send + 'static,
+        finished: fn(u64, R) -> Message,
+    ) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+                Ok(result) => finished(id, result),
+                Err(_) => Message::OperationFailed(id),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
+    pub(super) fn operation_active(&self) -> bool {
+        self.operation.is_some() || self.resetting || self.screen == Screen::Upload
+    }
+
+    pub(super) fn text_entry_active(&self) -> bool {
+        self.path_input.is_some() || matches!(self.screen, Screen::Input | Screen::Monitor)
+    }
+
+    pub(super) fn help_available(&self) -> bool {
+        !self.operation_active()
+            && !self.quit_confirmation
+            && !self.text_entry_active()
+            && self.screen != Screen::Help
+    }
+
+    pub(super) fn clear_workflow(&mut self) {
+        self.pending = self.pending.wrapping_add(1);
+        self.monitor.take();
+        self.klipper_owns_target = false;
+        self.monitor_resume = None;
+        self.monitor_buffer = crate::monitor::Buffer::default();
+        self.monitor_input.clear();
+        self.round = None;
+        self.device = None;
+        self.board = None;
+        self.profiles.clear();
+        self.files.clear();
+        self.source = None;
+        self.segments.clear();
+        self.prepared = None;
+        self.offset = None;
+        self.settings = Settings {
+            wait: Some(Duration::from_secs(30)),
+            ..Settings::default()
+        };
+        self.erase_mode = flash::EraseMode::Application;
+        self.operation_succeeded = None;
+        self.report = None;
+        self.last_failure = None;
+        self.inspection_target = None;
+        self.inspection_protocol = None;
+        self.repeat_firmware = false;
+        self.erase_report = None;
+        self.progress = None;
+        self.edit = None;
+        self.input.clear();
+        self.path_input = None;
+        self.return_to = Screen::Home;
+        self.upload_started = None;
+        self.upload_elapsed = None;
+        self.upload_firmware.clear();
+        self.upload_bytes = 0;
+        self.quit_confirmation = false;
+        self.quit_after_upload = false;
+        self.cancel = Cancel::default();
+    }
+
+    pub(super) fn begin_operation(&mut self) -> u64 {
+        self.pending = self.pending.wrapping_add(1);
+        self.operation = Some(self.pending);
+        self.round = None;
+        self.prepared = None;
+        self.operation_succeeded = None;
+        self.report = None;
+        self.last_failure = None;
+        self.erase_report = None;
+        self.progress = None;
+        self.quit_confirmation = false;
+        self.quit_after_upload = false;
+        self.cancel = Cancel::default();
+        self.upload_started = Some(Instant::now());
+        self.upload_elapsed = None;
+        self.set_screen(Screen::Upload);
+        self.pending
+    }
+
+    pub(super) fn finish_operation(&mut self) {
+        self.operation = None;
+        self.resetting = false;
+        self.quit_confirmation = false;
+        self.progress = None;
+        self.upload_elapsed = self.upload_started.map(|started| started.elapsed());
+        self.set_screen(Screen::Result);
+    }
+
+    pub(super) fn render_quit_confirmation(&self, frame: &mut Frame<'_>, area: Rect) {
+        let risk = if self.purpose == Purpose::Reset {
+            "The reset request cannot be undone."
+        } else {
+            "Firmware may be incomplete."
+        };
+        render_text(
+            frame,
+            area,
+            "Quit confirmation",
+            &format!(
+                "{risk}\nCurrent transfer finishes before exit.\n\nPhase: {}",
+                self.progress
+                    .as_ref()
+                    .map_or("Connecting", |progress| dashboard::stage_name(
+                        progress.stage
+                    )
+                    .0)
+            ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn app() -> App {
+        App::new(mpsc::channel().0)
+    }
+
+    fn failure() -> flash::Failure {
+        flash::Failure {
+            kind: flash::FailureKind::Cancelled,
+            message: "Operation stopped".into(),
+            last_stage: None,
+            flash_may_have_changed: true,
+            evidence: flash::Evidence::default(),
+        }
+    }
+
+    #[test]
+    fn escape_goes_back_without_losing_a_valid_firmware_selection() {
+        let mut app = app();
+        app.home_index = 2;
+        app.screen = Screen::Review;
+        app.source = Some(Source::File {
+            path: "unused.bin".into(),
+            offset: None,
+        });
+        let previous_generation = app.pending;
+        assert!(!app.key(key(KeyCode::Esc)));
+        assert!(app.screen == Screen::Files);
+        assert!(app.source.is_some() && app.pending != previous_generation);
+        assert!(!app.key(key(KeyCode::Esc)));
+        assert!(app.screen == Screen::Devices);
+        assert!(app.source.is_some());
+        assert!(!app.key(key(KeyCode::Esc)));
+        assert!(app.screen == Screen::Home);
+        assert_eq!(app.index, 2);
+        assert!(app.source.is_none());
+    }
+
+    #[test]
+    fn active_operations_ignore_escape_and_quit_requires_explicit_consent() {
+        for purpose in [
+            Purpose::Flash,
+            Purpose::Erase,
+            Purpose::Bootloader,
+            Purpose::Reset,
+        ] {
+            let mut app = app();
+            app.purpose = purpose;
+            let operation = app.begin_operation();
+            for code in [
+                KeyCode::Esc,
+                KeyCode::Char('?'),
+                KeyCode::Enter,
+                KeyCode::Char('f'),
+            ] {
+                assert!(!app.key(key(code)));
+                assert!(app.screen == Screen::Upload && app.operation == Some(operation));
+                assert!(!app.cancel.requested());
+            }
+            assert!(app.shortcuts().is_empty() && !app.help_available());
+            assert!(!app.key(key(KeyCode::Char('q'))));
+            assert!(app.quit_confirmation && !app.cancel.requested());
+            app.key(key(KeyCode::Esc));
+            assert!(app.quit_confirmation);
+            app.key(key(KeyCode::Enter));
+            assert!(!app.quit_confirmation && !app.cancel.requested());
+            app.key(key(KeyCode::Char('q')));
+            app.key(key(KeyCode::Char('n')));
+            assert!(!app.quit_confirmation && !app.cancel.requested());
+            app.key(key(KeyCode::Char('q')));
+            let mut repeat = key(KeyCode::Char('y'));
+            repeat.kind = KeyEventKind::Repeat;
+            app.key(repeat);
+            assert!(!app.cancel.requested());
+            app.key(key(KeyCode::Char('y')));
+            assert!(app.quit_after_upload && app.cancel.requested() && app.operation_active());
+            app.message(match purpose {
+                Purpose::Flash => Message::Finished(operation, Err(failure())),
+                Purpose::Erase => Message::EraseFinished(operation, Err(failure())),
+                Purpose::Bootloader => Message::BootFinished(operation, Err(anyhow!("Stopped"))),
+                Purpose::Reset => Message::ResetFinished(operation, Err(anyhow!("Stopped"))),
+                _ => unreachable!(),
+            });
+            assert!(
+                !app.operation_active() && app.quit_after_upload && app.screen == Screen::Result
+            );
+        }
+    }
+
+    #[test]
+    fn late_background_messages_cannot_reopen_or_replace_another_workflow() {
+        let mut app = app();
+        let old = app.begin_operation();
+        app.message(Message::Finished(old, Err(failure())));
+        app.key(key(KeyCode::Esc));
+        app.message(Message::Finished(old, Err(failure())));
+        app.message(Message::Prepared(old, Err(anyhow!("Stale preparation"))));
+        assert!(app.screen == Screen::Home && app.status.is_empty());
+        let current = app.begin_operation();
+        app.message(Message::EraseFinished(old, Err(failure())));
+        app.message(Message::Progress(
+            old,
+            Progress {
+                stage: flash::Stage::Writing,
+                message: "Stale".into(),
+                fraction: None,
+            },
+        ));
+        assert!(
+            app.operation == Some(current)
+                && app.screen == Screen::Upload
+                && app.progress.is_none()
+        );
+    }
+
+    #[test]
+    fn a_failed_worker_releases_navigation_and_closes_its_quit_prompt() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new(sender);
+        let operation = app.begin_operation();
+        app.spawn_operation(
+            operation,
+            || panic!("simulated worker failure"),
+            Message::ResetFinished,
+        );
+        app.key(key(KeyCode::Char('q')));
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        assert!(!app.operation_active() && !app.quit_confirmation);
+        assert!(app.screen == Screen::Result && app.operation_succeeded == Some(false));
+        assert!(app.status.contains("Device state is unknown"));
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Home);
+        Ok(())
+    }
+
+    #[test]
+    fn q_is_text_in_editors_and_repeated_enter_never_starts_an_operation() {
+        for screen in [Screen::Input, Screen::Monitor, Screen::Files] {
+            let mut app = app();
+            app.screen = screen;
+            if screen == Screen::Files {
+                app.path_input = Some(PathInput::new(String::new()));
+            }
+            assert_eq!(app.quit_shortcut(), "[CTRL+Q] Quit");
+            assert!(!app.help_available());
+            assert!(!app.key(key(KeyCode::Char('Q'))));
+            let text = match screen {
+                Screen::Input => &app.input,
+                Screen::Monitor => &app.monitor_input,
+                _ => &app.path_input.as_ref().unwrap().value,
+            };
+            assert_eq!(text, "Q");
+            assert!(app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)));
+        }
+        let mut app = app();
+        app.screen = Screen::Review;
+        let mut repeat = key(KeyCode::Enter);
+        repeat.kind = KeyEventKind::Repeat;
+        app.key(repeat);
+        assert!(!app.operation_active());
+    }
+
+    #[test]
+    fn due_can_be_prepared_after_erase_even_when_the_profile_did_not_change() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new(sender);
+        let board = boards::get("arduino-due-programming")?;
+        app.device = Some(Device {
+            ports: vec!["unused-port".into()],
+            board_candidates: vec![board.id.clone()],
+            ..Device::default()
+        });
+        app.purpose = Purpose::Erase;
+        app.select_board(board);
+        assert!(!app.settings.confirmed_erase);
+        app.purpose = Purpose::Flash;
+        app.select_board(board);
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("blink.bin");
+        fs::write(
+            &path,
+            [
+                0x2008_8000u32.to_le_bytes(),
+                0x0008_0009u32.to_le_bytes(),
+                [0x42; 4],
+            ]
+            .concat(),
+        )?;
+        app.source = Some(Source::File { path, offset: None });
+        app.show_review();
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        assert!(app.prepared.is_some(), "{}", app.status);
+        assert!(app.shortcuts().contains(&"[ENTER] Upload"));
+        assert!(!app.operation_active());
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Files && app.prepared.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn instructions_stay_below_panels_even_during_erase_and_quit_confirmation() -> Result<()> {
+        for (width, height) in [(120, 30), (40, 24), (40, 15)] {
+            let mut app = app();
+            app.purpose = Purpose::Erase;
+            app.board = Some(boards::get("arduino-due-programming")?);
+            app.screen = Screen::EraseReview;
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            for confirm in [false, true] {
+                app.quit_confirmation = confirm;
+                terminal.draw(|frame| app.render(frame))?;
+                let buffer = terminal.backend().buffer();
+                let lines = (0..height)
+                    .map(|y| {
+                        (0..width)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>();
+                let border = lines
+                    .iter()
+                    .rposition(|line| line.starts_with('╰'))
+                    .unwrap();
+                let content = lines[..border].join("\n");
+                assert!(
+                    !content.contains("press [E]")
+                        && !content.contains("[Y] confirms")
+                        && !content.contains("Reflash")
+                );
+                assert!(
+                    lines[border + 1..]
+                        .iter()
+                        .any(|line| line.contains(if confirm {
+                            "Stop the current"
+                        } else {
+                            "Choose the erase"
+                        }))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn quit_warning_remains_visible_when_an_active_terminal_becomes_too_small() -> Result<()> {
+        for (width, height) in [(30, 10), (22, 8)] {
+            let mut app = app();
+            app.begin_operation();
+            app.key(key(KeyCode::Char('q')));
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let text = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                text.contains("WARNING")
+                    && text.contains("[Y] Stop")
+                    && text.contains("[N] Continue")
+            );
+            assert!(!app.cancel.requested());
+        }
+        Ok(())
+    }
+}

@@ -22,6 +22,11 @@ pub fn owners(device: &Device) -> Vec<Owner> {
     }
 }
 
+pub(crate) fn is_klipper_owned(device: &Device) -> bool {
+    let owners = owners(device);
+    !owners.is_empty() && owners.iter().all(|owner| owner.klipper)
+}
+
 /// Called only for an explicitly requested operation, never during discovery.
 pub fn prepare(device: &Device, allow_klipper_takeover: bool) -> Result<Device> {
     #[cfg(target_os = "linux")]

@@ -2,6 +2,7 @@ pub(crate) mod avr;
 mod erase;
 mod identity;
 mod preflight;
+pub(crate) use erase::inactive_image;
 pub use erase::supported as erase_supported;
 pub use erase::{EraseCheck, EraseMode, ErasePrepared, EraseReport, execute_erase};
 pub use identity::{IdentityReport, inspect};

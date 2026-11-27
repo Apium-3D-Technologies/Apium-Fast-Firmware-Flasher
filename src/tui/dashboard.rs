@@ -6,16 +6,102 @@ const SUCCESS: Color = Color::Green;
 const WARNING: Color = Color::Yellow;
 
 impl App {
-    pub(super) fn render_navigation(&self, frame: &mut Frame<'_>, area: Rect) {
-        let screen = if matches!(self.screen, Screen::Input | Screen::Help) {
-            self.return_to
-        } else {
-            self.screen
+    pub(super) fn render_erase(&self, frame: &mut Frame<'_>, area: Rect) {
+        let mut rows = Vec::new();
+        if self.screen == Screen::EraseReview {
+            rows.push(("Before erase", "Isolate any connected loads".into()));
+            if self.settings.allow_inactive_firmware {
+                rows.push(("Strategy", "Deactivation firmware stays installed".into()));
+            }
+        }
+        rows.extend(self.target_details());
+        let title = match self.screen {
+            Screen::EraseReview => {
+                match self.erase_plan(false).and_then(|plan| plan.check()) {
+                    Ok(check) => {
+                        rows.push(("Scope", format!("{:?}", check.mode)));
+                        rows.push((
+                            "Range",
+                            check
+                                .ranges
+                                .iter()
+                                .map(|r| format!("0x{:08x}..0x{:08x}", r.start, r.end))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ));
+                        rows.push(("Bootloader", check.bootloader));
+                        if matches!(
+                            check.protocol,
+                            Protocol::AvrProgrammer | Protocol::Jtag2Updi
+                        ) {
+                            rows.push(("EEPROM", "May be erased by existing fuses".into()));
+                            rows.push(("Lock bits", "May be cleared by chip erase".into()));
+                        }
+                        if check.protocol == Protocol::Esp {
+                            rows.push(("Capacity", "Confirmed on connection".into()));
+                        }
+                    }
+                    Err(error) => rows.push(("Status", error.to_string())),
+                }
+                "Review erase"
+            }
+            Screen::Result => {
+                if let Some(report) = &self.erase_report {
+                    rows.push(("Readback", format!("{:?}", report.verification)));
+                    rows.push(("Verified", byte_count(report.evidence.bytes_verified)));
+                    rows.push(("Bootloader", report.bootloader.clone()));
+                    rows.push(("Boot state", report.boot_state.replace('_', " ")));
+                } else {
+                    rows.push(("Status", "Erase failed".into()));
+                }
+                "Erase result"
+            }
+            _ => {
+                rows.push((
+                    "Phase",
+                    self.progress
+                        .as_ref()
+                        .map_or("Connecting", |p| stage_name(p.stage).0)
+                        .into(),
+                ));
+                if let Some(fraction) = self.progress.as_ref().and_then(|p| p.fraction) {
+                    rows.push((
+                        "Progress",
+                        format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0),
+                    ));
+                }
+                rows.push((
+                    "Elapsed",
+                    elapsed(self.upload_started.map(|start| start.elapsed())),
+                ));
+                "Erasing"
+            }
         };
+        details(frame, area, title, rows);
+    }
+
+    pub(super) fn render_navigation(&self, frame: &mut Frame<'_>, area: Rect) {
+        if !self.has_flash_navigation() {
+            return;
+        }
+        let screen = self.context_screen();
         let current = match screen {
-            Screen::Devices | Screen::Identify | Screen::Ports | Screen::Profiles => 0,
+            Screen::Home | Screen::Settings => {
+                unreachable!("home screens have no upload navigation")
+            }
+            Screen::Monitor
+            | Screen::Programmers
+            | Screen::Diagnostics
+            | Screen::Devices
+            | Screen::Identify
+            | Screen::Ports
+            | Screen::Profiles => 0,
             Screen::Files => 1,
-            Screen::Review | Screen::Advanced | Screen::Input | Screen::Help => 2,
+            Screen::EraseReview
+            | Screen::Review
+            | Screen::Advanced
+            | Screen::Input
+            | Screen::Help => 2,
             Screen::Upload | Screen::Result => 3,
         };
         let mut spans = Vec::new();
@@ -27,7 +113,13 @@ impl App {
                 spans.push(Span::styled("  ›  ", Style::new().fg(MUTED)));
             }
             let style = if index == current {
-                Style::new().fg(ACCENT).bold()
+                if screen == Screen::Result && self.report.is_some() {
+                    Style::new().fg(SUCCESS).bold()
+                } else {
+                    Style::new().fg(Color::Cyan).bold()
+                }
+            } else if index < current {
+                Style::new().fg(SUCCESS)
             } else {
                 Style::new().fg(MUTED)
             };
@@ -39,16 +131,7 @@ impl App {
     pub(super) fn render_devices(&self, frame: &mut Frame<'_>, area: Rect) {
         let devices = self.visible_devices();
         if devices.is_empty() {
-            render_text(
-                frame,
-                area,
-                "Boards",
-                if self.scan_ready {
-                    "Connect a board via USB.\nBoard missing? Press [?] for connection help."
-                } else {
-                    "Scanning USB…"
-                },
-            );
+            frame.render_widget(panel("Boards"), area);
             return;
         }
         let wide = area.width >= 100;
@@ -63,8 +146,11 @@ impl App {
                 let name = self.device_name(device);
                 let processor = self
                     .detected_board(device)
-                    .map_or("Choose profile", |board| board.mcu.as_str());
-                let port = endpoint(device);
+                    .map_or("Unknown", |board| board.mcu.as_str());
+                let port = match self.device_availability(device) {
+                    Ok(()) => endpoint(device),
+                    Err(_) => format!("{} · Unavailable", endpoint(device)),
+                };
                 if wide {
                     vec![name, processor.into(), port]
                 } else {
@@ -86,7 +172,7 @@ impl App {
         } else {
             vec![Constraint::Fill(3), Constraint::Fill(2)]
         };
-        selection_table(
+        device_table(
             frame,
             list,
             &format!("Boards · {}", devices.len()),
@@ -94,6 +180,10 @@ impl App {
             rows,
             widths,
             self.index,
+            devices
+                .iter()
+                .map(|d| self.device_availability(d).is_err())
+                .collect(),
         );
         if !wide && let Some(device) = devices.get(self.index) {
             frame.render_widget(
@@ -107,11 +197,20 @@ impl App {
                 detail,
                 "Connection",
                 vec![
+                    (
+                        "Availability",
+                        if self.device_availability(device).is_ok() {
+                            "Available"
+                        } else {
+                            "Unavailable"
+                        }
+                        .into(),
+                    ),
                     ("Board", self.device_name(device)),
                     (
                         "Processor",
                         self.detected_board(device)
-                            .map_or_else(|| "Select profile".into(), |board| board.mcu.clone()),
+                            .map_or_else(|| "Unknown".into(), |board| board.mcu.clone()),
                     ),
                     (
                         "USB",
@@ -154,8 +253,6 @@ impl App {
                     "Connection",
                     self.device.as_ref().map_or_else(|| "—".into(), endpoint),
                 ),
-                ("Verify", "Unplug → reconnect to the same USB port".into()),
-                ("Manual", "Enter to confirm".into()),
             ],
         );
     }
@@ -165,7 +262,7 @@ impl App {
         selection_table(
             frame,
             area,
-            "Choose board profile",
+            "Board profiles",
             if narrow {
                 &["Board", "Upload"]
             } else {
@@ -255,7 +352,7 @@ impl App {
             (
                 "Board",
                 self.board
-                    .map_or_else(|| "Choose profile".into(), |board| board.name.clone()),
+                    .map_or_else(|| "Not selected".into(), |board| board.name.clone()),
             ),
             (
                 "Connection",
@@ -266,29 +363,104 @@ impl App {
         ];
         if let Some(board) = self.board {
             rows.push(("Processor", board.mcu.clone()));
-            rows.push(("Protocol", board.protocol.name().into()));
+            rows.push((
+                "Protocol",
+                self.settings
+                    .protocol
+                    .unwrap_or(board.protocol)
+                    .name()
+                    .into(),
+            ));
         }
         rows
     }
 
     pub(super) fn render_review(&self, frame: &mut Frame<'_>, area: Rect) {
+        if matches!(self.purpose, Purpose::Monitor | Purpose::Reset) {
+            let mut rows = self.target_details();
+            if self.purpose == Purpose::Monitor {
+                rows.push(("Klipper", "Free the port or approve USB disconnect".into()));
+            } else {
+                rows.push(("Before reset", "Isolate any connected loads".into()));
+            }
+            details(
+                frame,
+                area,
+                if self.purpose == Purpose::Reset {
+                    "Review reset"
+                } else {
+                    "Review serial connection"
+                },
+                rows,
+            );
+            return;
+        }
+        if self.purpose == Purpose::Bootloader {
+            let mut rows = self.target_details();
+            rows.push(("Action", "USB bootloader entry".into()));
+            if self.board.is_some_and(|b| b.protocol == Protocol::SamBa) {
+                rows.push(("Erase", "Due bootloader entry may erase firmware".into()));
+            }
+            details(frame, area, "Review bootloader entry", rows);
+            return;
+        }
         let mut rows = Vec::new();
         if self.settings.erase == Erase::Chip {
-            rows.push(("Erase", "FULL CHIP · Enter confirms".into()));
+            rows.push(("Erase", "FULL CHIP".into()));
+            if self.settings.protocol == Some(Protocol::AvrProgrammer) {
+                rows.push(("EEPROM", "May be erased by existing fuse settings".into()));
+            }
         }
         if self
             .board
-            .is_some_and(|board| board.protocol == Protocol::Uf2)
+            .is_some_and(|board| self.settings.protocol.unwrap_or(board.protocol) == Protocol::Uf2)
         {
-            rows.push(("Readback", "Unverified · Enter accepts".into()));
+            rows.push(("Readback", "Unverified".into()));
         }
         rows.push((
             "Board",
             self.board
-                .map_or_else(|| "Choose profile".into(), |board| board.name.clone()),
+                .map_or_else(|| "Not selected".into(), |board| board.name.clone()),
         ));
+        rows.push((
+            "Connection",
+            self.device
+                .as_ref()
+                .map_or_else(|| "Waiting for bootloader".into(), endpoint),
+        ));
+        if let Some(source) = &self.source {
+            rows.push((
+                "Firmware",
+                match source {
+                    Source::File { path, .. } => file_label(path),
+                    Source::Segments(segments) => format!("{} image segments", segments.len()),
+                },
+            ));
+        }
         if let Some(plan) = &self.prepared {
-            rows.push(("Firmware", plan.firmware.name.clone()));
+            if self.settings.erase != Erase::Chip && plan.protocol != Protocol::Uf2 {
+                let sectors = plan
+                    .board
+                    .controller()
+                    .touched_sectors(
+                        &plan.firmware.segments,
+                        plan.board.flash_start,
+                        plan.board.flash_end,
+                    )
+                    .map_or(0, |v| v.len());
+                rows.push(("Erase", format!("{sectors} units · preserve other bytes")));
+            }
+            rows.push((
+                "Verification",
+                if plan.protocol == Protocol::Uf2 {
+                    "No flash readback".into()
+                } else {
+                    "Check target and written flash".into()
+                },
+            ));
+            if let Some(hash) = &plan.firmware.source_sha256 {
+                rows.push(("SHA-256", format!("{}…", &hash[..16])));
+            }
             rows.push((
                 "Payload",
                 byte_count(
@@ -304,12 +476,34 @@ impl App {
             }
         }
         if area.height >= 12 {
-            rows.extend(self.target_details().into_iter().skip(1));
+            rows.extend(self.target_details().into_iter().skip(2));
         }
         details(frame, area, "Review upload", rows);
     }
 
     pub(super) fn render_upload(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.purpose == Purpose::Reset {
+            let mut rows = self.target_details();
+            rows.push(("Phase", "Resetting controller".into()));
+            rows.push((
+                "Elapsed",
+                elapsed(self.upload_started.map(|started| started.elapsed())),
+            ));
+            details(frame, area, "Resetting board", rows);
+            return;
+        }
+        if self.purpose == Purpose::Bootloader {
+            let mut rows = self.target_details();
+            rows.push((
+                "Action",
+                self.progress
+                    .as_ref()
+                    .map_or("Preparing bootloader", |p| stage_name(p.stage).0)
+                    .into(),
+            ));
+            details(frame, area, "Entering bootloader", rows);
+            return;
+        }
         let [info, stages, gauge] = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
@@ -390,29 +584,35 @@ impl App {
     }
 
     pub(super) fn render_result(&self, frame: &mut Frame<'_>, area: Rect) {
+        if matches!(self.purpose, Purpose::Reset | Purpose::Rename) {
+            let mut rows = self.target_details();
+            if self.purpose == Purpose::Rename && self.operation_succeeded == Some(true) {
+                rows.push(("Name", self.input.trim().to_owned()));
+            }
+            details(
+                frame,
+                area,
+                if self.purpose == Purpose::Reset {
+                    "Reset result"
+                } else {
+                    "Device name"
+                },
+                rows,
+            );
+            return;
+        }
+        if self.purpose == Purpose::Bootloader {
+            details(frame, area, "Bootloader result", self.target_details());
+            return;
+        }
         let Some(report) = &self.report else {
-            render_text(frame, area, "Upload failed", &self.status);
+            details(frame, area, "Upload failed", self.target_details());
             return;
         };
         let verified = report.verification == Verification::Verified;
-        let [banner, detail] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-        frame.render_widget(
-            Paragraph::new(if verified {
-                "✓ Upload complete · verified"
-            } else {
-                "✓ Transfer complete · readback unavailable"
-            })
-            .style(
-                Style::new()
-                    .fg(if verified { SUCCESS } else { WARNING })
-                    .bold(),
-            ),
-            banner,
-        );
         details(
             frame,
-            detail,
+            area,
             "Upload summary",
             vec![
                 (
@@ -456,7 +656,7 @@ fn elapsed(duration: Option<Duration>) -> String {
     )
 }
 
-fn stage_name(stage: Stage) -> (&'static str, usize) {
+pub(super) fn stage_name(stage: Stage) -> (&'static str, usize) {
     match stage {
         Stage::Connecting => ("Connecting", 0),
         Stage::WaitingForBootloader => ("Waiting for bootloader", 0),
@@ -468,10 +668,6 @@ fn stage_name(stage: Stage) -> (&'static str, usize) {
 }
 
 fn details(frame: &mut Frame<'_>, area: Rect, title: &str, values: Vec<(&str, String)>) {
-    let area = Rect {
-        height: area.height.min(values.len() as u16 + 2),
-        ..area
-    };
     let rows = values.into_iter().map(|(label, value)| {
         let style = if value.starts_with("FULL CHIP") || value.starts_with("Unverified") {
             Style::new().fg(WARNING).bold()
@@ -501,7 +697,7 @@ fn selection_table(
     index: usize,
 ) {
     if values.is_empty() {
-        render_text(frame, area, title, "No entries");
+        frame.render_widget(panel(title), area);
         return;
     }
     let mut state = TableState::default().with_selected(Some(index.min(values.len() - 1)));
@@ -516,8 +712,44 @@ fn selection_table(
             .block(panel(title))
             .column_spacing(2)
             .highlight_symbol("› ")
-            .row_highlight_style(Style::new().fg(Color::Black).bg(ACCENT).bold()),
+            .row_highlight_style(Style::new().fg(ON_ACCENT).bg(ACCENT).bold()),
         area,
         &mut state,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn device_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: &[&str],
+    values: Vec<Vec<String>>,
+    widths: Vec<Constraint>,
+    index: usize,
+    disabled: Vec<bool>,
+) {
+    let rows = values.into_iter().enumerate().map(|(i, values)| {
+        let style = if disabled[i] {
+            Style::new().fg(MUTED)
+        } else if i == index {
+            Style::new().fg(ON_ACCENT).bg(ACCENT).bold()
+        } else {
+            Style::default()
+        };
+        Row::new(values).style(style)
+    });
+    frame.render_stateful_widget(
+        Table::new(rows, widths)
+            .header(
+                Row::new(headers.iter().copied())
+                    .style(Style::new().fg(MUTED))
+                    .bottom_margin(1),
+            )
+            .block(panel(title))
+            .column_spacing(2)
+            .highlight_symbol("› "),
+        area,
+        &mut TableState::default().with_selected(Some(index)),
     );
 }
