@@ -392,6 +392,11 @@ fn simulator_smoke_test() -> Result<()> {
     }
     // A cancelled preparation must kill the child before EOF can release queued work.
     let helper = Helper::open()?;
+    let queued_output = helper.directory.path().join("released.bin");
+    let marker = b"queued read has not run";
+    // AVRDUDE probes output paths before opening the device. On Windows its
+    // create/unlink probe can leave a file behind, so test for a real write.
+    fs::write(&queued_output, marker)?;
     let mut command = helper.command();
     command.args([
         "-c",
@@ -428,8 +433,8 @@ fn simulator_smoke_test() -> Result<()> {
     ensure!(job.check().is_err(), "Cancellation was ignored");
     drop(session);
     ensure!(
-        !helper.directory.path().join("released.bin").exists(),
-        "Cancelled AVR session released queued work"
+        fs::read(&queued_output)? == marker,
+        "Cancelled AVR session overwrote the queued read marker"
     );
     Ok(())
 }
