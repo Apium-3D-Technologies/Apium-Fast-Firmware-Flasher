@@ -148,16 +148,18 @@ pub fn inspect(
             "Enter BOOTSEL for ROM identification. Use the board's BOOTSEL button during reconnect."
         ),
         Protocol::SamBa => {
-            if target.boot_ready(Protocol::SamBa) {
-                super::sam::inspect(&target, true)?;
+            let chip = if target.boot_ready(Protocol::SamBa) {
+                super::sam::inspect(&target, true)?
+            } else if crate::detection::klipper_due_native(&target) {
+                super::sam::klipper::inspect(&target, &mut job)?
             } else if board.is_some_and(|b| b.reset == crate::boards::Reset::DueProgramming) {
-                super::sam::inspect(&target, false).context("SAM-BA did not answer on the Programming port. Use the confirmed bootloader workflow if entry requires erasing firmware.")?;
+                super::sam::inspect(&target, false).context("SAM-BA did not answer on the Programming port. Use the confirmed bootloader workflow if entry requires erasing firmware.")?
             } else {
                 bail!(
                     "Use the Due Programming port or enter SAM-BA through the confirmed Bootloader operation"
                 );
-            }
-            report.silicon_id = Some("SAM3X8E CHIPID".into());
+            };
+            report.silicon_id = Some(format!("SAM3X8E CHIPID 0x{chip:08x}"));
             report.controller_candidates.push("sam3x8e".into());
             report.flash_capacity = Some(512 * 1024);
         }

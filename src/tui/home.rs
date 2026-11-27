@@ -7,6 +7,7 @@ pub(super) const ITEMS: &[&str] = &[
     "Monitor",
     "Bootloader",
     "Rename Device",
+    "MCU Info",
     "Settings",
 ];
 
@@ -54,7 +55,11 @@ impl App {
                 self.purpose = Purpose::Rename;
                 self.set_screen(Screen::Devices);
             }
-            6 => self.set_screen(Screen::Settings),
+            6 => {
+                self.purpose = Purpose::McuInfo;
+                self.set_screen(Screen::Devices);
+            }
+            7 => self.set_screen(Screen::Settings),
             _ => {}
         }
     }
@@ -65,16 +70,30 @@ impl App {
             .get(self.index)
             .map(|device| (*device).clone());
         if let Some(device) = selected {
-            let existing = self
-                .aliases
-                .labels(&device)
-                .next()
-                .map(|(name, _)| name.to_owned());
-            self.start_input(
-                Edit::Alias(existing.clone(), Box::new(device)),
-                existing.unwrap_or_default(),
-            );
+            let name = flash::klipper_board_name(&device.name).to_owned();
+            self.board = self.detected_board(&device);
+            self.device = Some(device);
+            self.start_input(Edit::UsbName, name);
         }
+    }
+
+    pub(super) fn start_device_rename(&mut self) {
+        let Some(target) = self.device.clone() else {
+            return;
+        };
+        let name = self.input.value.trim().to_owned();
+        let operation = self.begin_operation();
+        let cancel = self.cancel.clone();
+        let sender = self.sender.clone();
+        self.spawn_operation(
+            operation,
+            move || {
+                flash::rename_klipper(&target, &name, &cancel, |progress| {
+                    let _ = sender.send(Message::Progress(operation, progress));
+                })
+            },
+            Message::RenameFinished,
+        );
     }
 
     pub(super) fn render_home_screen(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -86,19 +105,16 @@ impl App {
         );
         let menu_height = ITEMS.len() as u16 + 2;
         let footer_height = shortcuts.len() as u16;
-        let hint_height = area
-            .height
-            .saturating_sub(menu_height + 3 + footer_height)
-            .clamp(1, 2);
-        let available = area
-            .height
-            .saturating_sub(menu_height + 3 + hint_height + footer_height);
+        let remaining = area.height.saturating_sub(menu_height + 2 + footer_height);
+        let logo_gap = u16::from(remaining > 1);
+        let hint_height = remaining.saturating_sub(logo_gap).min(2);
+        let available = remaining.saturating_sub(logo_gap + hint_height);
         let logo_height = logo::height(area.width, available);
         let [header, _, logo, _, menu, hint, _, _, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
             Constraint::Length(logo_height),
-            Constraint::Length(1),
+            Constraint::Length(logo_gap),
             Constraint::Length(menu_height),
             Constraint::Length(hint_height),
             Constraint::Fill(1),

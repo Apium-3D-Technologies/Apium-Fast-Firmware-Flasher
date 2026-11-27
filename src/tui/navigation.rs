@@ -9,7 +9,7 @@ impl App {
         let screen = match self.screen {
             Screen::Input | Screen::Help => {
                 self.edit = None;
-                self.input.clear();
+                self.input = PathInput::default();
                 self.return_to
             }
             Screen::Advanced => {
@@ -28,14 +28,19 @@ impl App {
             | Screen::Profiles
             | Screen::Programmers
             | Screen::Diagnostics
+            | Screen::McuInfo
             | Screen::Monitor
             | Screen::Identify => {
                 self.monitor.take();
                 self.round = None;
                 self.device = None;
                 self.settings.allow_klipper_takeover = false;
-                self.inspection_target = None;
-                self.inspection_protocol = None;
+                if self.purpose == Purpose::McuInfo {
+                    self.board = None;
+                    self.settings.protocol = None;
+                    self.settings.programmer = None;
+                    self.mcu_info_result = None;
+                }
                 self.klipper_owns_target = false;
                 Screen::Devices
             }
@@ -102,13 +107,13 @@ impl App {
         self.operation_succeeded = None;
         self.report = None;
         self.last_failure = None;
-        self.inspection_target = None;
-        self.inspection_protocol = None;
+        self.mcu_info_result = None;
+        self.mcu_info_max_scroll.set(0);
         self.repeat_firmware = false;
         self.erase_report = None;
         self.progress = None;
         self.edit = None;
-        self.input.clear();
+        self.input = PathInput::default();
         self.path_input = None;
         self.return_to = Screen::Home;
         self.upload_started = None;
@@ -149,10 +154,10 @@ impl App {
     }
 
     pub(super) fn render_quit_confirmation(&self, frame: &mut Frame<'_>, area: Rect) {
-        let risk = if self.purpose == Purpose::Reset {
-            "The reset request cannot be undone."
-        } else {
-            "Firmware may be incomplete."
+        let risk = match self.purpose {
+            Purpose::Reset => "The reset request cannot be undone.",
+            Purpose::McuInfo => "The device may remain in its programming mode.",
+            _ => "Firmware may be incomplete.",
         };
         render_text(
             frame,
@@ -325,7 +330,7 @@ mod tests {
             assert!(!app.help_available());
             assert!(!app.key(key(KeyCode::Char('Q'))));
             let text = match screen {
-                Screen::Input => &app.input,
+                Screen::Input => &app.input.value,
                 Screen::Monitor => &app.monitor_input,
                 _ => &app.path_input.as_ref().unwrap().value,
             };

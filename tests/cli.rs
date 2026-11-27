@@ -77,6 +77,7 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         "stale manual"
     );
     assert!(manuals.join("afk-alias-rename.1").is_file());
+    assert!(manuals.join("afk-mcu-info.1").is_file());
 }
 
 #[test]
@@ -99,6 +100,47 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
     assert!(help.contains("--allow-unverified"));
     assert!(help.contains("jtag2updi"));
     assert!(help.contains("afk guide offsets"));
+}
+
+#[test]
+fn mcu_info_help_and_selectors_work_without_opening_hardware() {
+    let app = env!("CARGO_BIN_EXE_afk");
+    let help = Command::new(app)
+        .args(["mcu-info", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for option in [
+        "--device",
+        "--port",
+        "--alias",
+        "--probe",
+        "--allow-reset",
+        "--programmer",
+        "--json",
+    ] {
+        assert!(help.contains(option), "{option} missing from help");
+    }
+    for args in [
+        vec!["mcu-info", "--json"],
+        vec![
+            "mcu-info", "--device", "selected", "--probe", "probe", "--json",
+        ],
+        vec![
+            "mcu-info",
+            "--probe",
+            "probe",
+            "--protocol",
+            "esp",
+            "--json",
+        ],
+    ] {
+        let output = Command::new(app).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["status"], "error");
+    }
 }
 
 #[test]
@@ -243,6 +285,45 @@ fn arduino_due_erase_requires_explicit_confirmation_before_discovery() {
             .unwrap()
             .contains("--erase chip --yes")
     );
+}
+
+#[test]
+fn arduino_due_dry_run_accepts_the_klipper_stack_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("klipper.bin");
+    std::fs::write(
+        &image,
+        [
+            0x2001_8000u32.to_le_bytes(),
+            0x0008_0009u32.to_le_bytes(),
+            [0x42; 4],
+        ]
+        .concat(),
+    )
+    .unwrap();
+
+    for board in ["arduino-due-programming", "arduino-due-native"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+            .args([
+                "flash",
+                image.to_str().unwrap(),
+                "--board",
+                board,
+                "--erase",
+                "chip",
+                "--yes",
+                "--dry-run",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{board}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

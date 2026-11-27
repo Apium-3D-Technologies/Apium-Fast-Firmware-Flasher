@@ -1,3 +1,4 @@
+use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification, lock_target};
 use crate::{
     boards::Protocol,
@@ -53,6 +54,31 @@ pub(super) fn inspect(
     target: &Device,
     protocol: Protocol,
 ) -> Result<(u16, u32)> {
+    let mut session = inspection_session(board, target, protocol)?;
+    let target_name = session.target().name.clone();
+    let mut core = session.core(0)?;
+    let identity = (core.read_word_32(u64::from(mcu_info::STM32_DBG_ID))? & 0xfff) as u16;
+    let size_address = if target_name.starts_with("STM32F103") {
+        0x1fff_f7e0
+    } else {
+        0x1fff_7a22
+    };
+    if let Some(board) = board {
+        ensure!(
+            board.controller().chip_id == Some(identity),
+            "Probe identified STM32 0x{identity:03x}, which differs from the selected profile"
+        );
+    }
+    let mut capacity = [0; 2];
+    core.read_8(size_address, &mut capacity)?;
+    Ok((identity, u32::from(u16::from_le_bytes(capacity)) * 1024))
+}
+
+fn inspection_session(
+    board: Option<&crate::boards::Board>,
+    target: &Device,
+    protocol: Protocol,
+) -> Result<probe_rs::Session> {
     let requested = target
         .id
         .strip_prefix("probe:")
@@ -72,30 +98,38 @@ pub(super) fn inspect(
     } else {
         WireProtocol::Swd
     })?;
-    let mut session = probe
+    let session = probe
         .attach(chip, Permissions::default())
         .context("Could not identify the debug target. Check wiring or specify --board.")?;
-    let target_name = session.target().name.clone();
+    let target_name = &session.target().name;
     ensure!(
         target_name.starts_with("STM32"),
         "Debug probe identified {target_name}, outside AFK's STM32 probe profiles"
     );
+    Ok(session)
+}
+
+pub(super) fn mcu_info(
+    board: Option<&crate::boards::Board>,
+    target: &Device,
+    protocol: Protocol,
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    let mut session = inspection_session(board, target, protocol)?;
     let mut core = session.core(0)?;
-    let identity = (core.read_word_32(0xe004_2000)? & 0xfff) as u16;
-    let size_address = if target_name.starts_with("STM32F103") {
-        0x1fff_f7e0
-    } else {
-        0x1fff_7a22
-    };
-    if let Some(board) = board {
-        ensure!(
-            board.controller().chip_id == Some(identity),
-            "Probe identified STM32 0x{identity:03x}, which differs from the selected profile"
-        );
-    }
-    let mut capacity = [0; 2];
-    core.read_8(size_address, &mut capacity)?;
-    Ok((identity, u32::from(u16::from_le_bytes(capacity)) * 1024))
+    job.check()?;
+    let word = core.read_word_32(u64::from(mcu_info::STM32_DBG_ID))?;
+    let identity = (word & 0xfff) as u16;
+    ensure!(
+        identity != 0 && identity != 0xfff,
+        "Invalid STM32 debug device ID"
+    );
+    mcu_info::stm32_identity(report, identity, "chip_register");
+    report.add("revision", "chip_register", mcu_info::stm32_revision(word));
+    mcu_info::stm32_registers(report, identity, job, |address, bytes| {
+        Ok(core.read_8(u64::from(address), bytes)?)
+    })
 }
 
 pub(super) fn reset(board: &crate::boards::Board, target: &Device) -> Result<()> {

@@ -12,6 +12,9 @@ use anyhow::{Context, Result, bail, ensure};
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::{boards::Protocol, devices::Device, firmware};
 
+mod info;
+pub(super) use info::mcu_info;
+
 #[cfg(afk_avrdude)]
 const EMBEDDED: Option<(&[u8], &[u8])> = Some((
     include_bytes!(concat!(env!("OUT_DIR"), "/avrdude.bin")),

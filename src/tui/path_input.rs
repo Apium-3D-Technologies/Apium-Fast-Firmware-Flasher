@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
 
+#[derive(Default)]
 pub(super) struct PathInput {
     pub value: String,
     cursor: usize,
@@ -16,9 +17,16 @@ pub(super) struct PathInput {
 impl PathInput {
     pub fn new(value: String) -> Self {
         Self {
+            selected: true,
+            ..Self::at_end(value)
+        }
+    }
+
+    pub fn at_end(value: String) -> Self {
+        Self {
             cursor: value.len(),
             value,
-            selected: true,
+            selected: false,
         }
     }
 

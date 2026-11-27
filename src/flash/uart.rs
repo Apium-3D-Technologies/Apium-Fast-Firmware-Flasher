@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serialport::{Parity, SerialPort};
 use stm32_uart_loader::protocol::{Command, MAX_CHUNK, UART_ACK, UART_DISC, UART_NACK};
 
+use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::devices::Device;
 
@@ -44,17 +45,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         }
     }
 
-    send_command(port.as_mut(), Command::Get)?;
-    let count = read_byte(port.as_mut())?;
-    let mut commands = vec![0; usize::from(count) + 1];
-    port.read_exact(&mut commands)?;
-    ack(port.as_mut())?;
+    let (_, commands) = get_commands(port.as_mut())?;
     for needed in [Command::ReadMemory, Command::GetId]
         .into_iter()
         .chain((plan.erase_only.is_none()).then_some(Command::WriteMemory))
     {
         ensure!(
-            commands[1..].contains(&(needed as u8)),
+            commands.contains(&(needed as u8)),
             "STM32 ROM lacks a command required for verified flashing."
         );
     }
@@ -80,9 +77,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         "Detected flash capacity does not match the selected profile"
     );
     if plan.erase_only.is_some() {
-        let extended = commands[1..].contains(&(Command::ExtendedErase as u8));
+        let extended = commands.contains(&(Command::ExtendedErase as u8));
         ensure!(
-            extended || commands[1..].contains(&(Command::Erase as u8)),
+            extended || commands.contains(&(Command::Erase as u8)),
             "STM32 ROM has no erase command"
         );
         let sectors = plan.erase_sectors()?;
@@ -132,9 +129,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         segments = plan.firmware.segments.clone();
     }
     let sector_ids = sectors.iter().map(|(id, _)| *id).collect();
-    let extended = commands[1..].contains(&(Command::ExtendedErase as u8));
+    let extended = commands.contains(&(Command::ExtendedErase as u8));
     ensure!(
-        extended || commands[1..].contains(&(Command::Erase as u8)),
+        extended || commands.contains(&(Command::Erase as u8)),
         "STM32 ROM does not advertise an erase command."
     );
 
@@ -199,7 +196,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .controller()
         .validate_boot_vectors(&vectors, plan.board.flash_start, plan.board.flash_end)
         .is_ok();
-    if commands[1..].contains(&(Command::Go as u8)) && bootable {
+    if commands.contains(&(Command::Go as u8)) && bootable {
         job.emit(Stage::Restarting, "Starting STM32 application", None);
         job.evidence.restart_requested = true;
         send_command(port.as_mut(), Command::Go)?;
@@ -238,7 +235,17 @@ fn send_command<T: Read + Write + ?Sized>(port: &mut T, command: Command) -> Res
     ack(port)
 }
 
-fn read_id(port: &mut dyn SerialPort) -> Result<u16> {
+fn get_commands(port: &mut (impl Read + Write + ?Sized)) -> Result<(u8, Vec<u8>)> {
+    send_command(port, Command::Get)?;
+    let count = read_byte(port)?;
+    let version = read_byte(port)?;
+    let mut commands = vec![0; usize::from(count)];
+    port.read_exact(&mut commands)?;
+    ack(port)?;
+    Ok((version, commands))
+}
+
+fn read_id(port: &mut (impl Read + Write + ?Sized)) -> Result<u16> {
     send_command(port, Command::GetId)?;
     ensure!(
         read_byte(port)? == 1,
@@ -251,18 +258,7 @@ fn read_id(port: &mut dyn SerialPort) -> Result<u16> {
 }
 
 pub(super) fn inspect(target: &Device, baud: u32, job: &Job<'_>) -> Result<(u16, Option<u32>)> {
-    let name = target
-        .serial_path()?
-        .to_str()
-        .context("Unsupported serial port name")?;
-    let mut port = serialport::new(name, baud)
-        .parity(Parity::Even)
-        .dtr_on_open(false)
-        .timeout(RESPONSE_TIMEOUT)
-        .open()?;
-    port.clear(serialport::ClearBuffer::Input)?;
-    port.write_all(&[UART_DISC])?;
-    ack(port.as_mut()).context("STM32 ROM did not answer. Enter ROM mode with BOOT0 and RESET.")?;
+    let mut port = open_rom(target, baud)?;
     let id = read_id(port.as_mut())?;
     let controller = crate::boards::all()
         .iter()
@@ -281,6 +277,98 @@ pub(super) fn inspect(target: &Device, baud: u32, job: &Job<'_>) -> Result<(u16,
     });
     job.check()?;
     Ok((id, capacity))
+}
+
+fn open_rom(target: &Device, baud: u32) -> Result<Box<dyn SerialPort>> {
+    let name = target
+        .serial_path()?
+        .to_str()
+        .context("Unsupported serial port name")?;
+    let mut port = serialport::new(name, baud)
+        .parity(Parity::Even)
+        .dtr_on_open(false)
+        .timeout(RESPONSE_TIMEOUT)
+        .open()?;
+    port.clear(serialport::ClearBuffer::Input)?;
+    port.write_all(&[UART_DISC])?;
+    ack(port.as_mut()).context("STM32 ROM did not answer. Enter ROM mode with BOOT0 and RESET.")?;
+    Ok(port)
+}
+
+pub(super) fn mcu_info(
+    target: &Device,
+    baud: u32,
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    let mut port = open_rom(target, baud)?;
+    inspect_rom(port.as_mut(), job, report)
+}
+
+fn inspect_rom(
+    port: &mut (impl Read + Write + ?Sized),
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    const SOURCE: &str = "rom_response";
+    let (version, commands) = get_commands(port)?;
+    report.add(
+        "bootloader_version",
+        SOURCE,
+        format!("{}.{}", version >> 4, version & 15),
+    );
+    report.add(
+        "bootloader_commands",
+        SOURCE,
+        commands
+            .iter()
+            .map(|code| format!("0x{code:02x}"))
+            .collect::<Vec<_>>(),
+    );
+    job.check()?;
+    let identity = if commands.contains(&(Command::GetId as u8)) {
+        read_id(port)
+    } else {
+        Err(anyhow::anyhow!(
+            "GET ID is absent from the ROM command list"
+        ))
+    };
+    if let Ok(identity) = identity {
+        mcu_info::stm32_identity(report, identity, SOURCE);
+        if commands.contains(&(Command::ReadMemory as u8)) {
+            job.check()?;
+            let mut word = [0; 4];
+            report.read(
+                "revision",
+                "chip_register",
+                read_memory(port, mcu_info::STM32_DBG_ID, &mut word, job).and_then(|()| {
+                    let word = u32::from_le_bytes(word);
+                    ensure!(
+                        word & 0xfff == u32::from(identity),
+                        "Debug ID register does not match the ROM device ID"
+                    );
+                    Ok(mcu_info::stm32_revision(word))
+                }),
+            );
+            return mcu_info::stm32_registers(report, identity, job, |address, bytes| {
+                read_memory(port, address, bytes, job)
+            });
+        }
+    } else {
+        report.read("device_id", SOURCE, identity);
+    }
+    for key in [
+        "revision",
+        "flash_capacity_bytes",
+        "unique_id",
+        "readout_protection",
+    ] {
+        report.missing(
+            key,
+            "The ROM must supply a device ID and support READ MEMORY",
+        );
+    }
+    Ok(())
 }
 
 fn send_checksum<T: Read + Write + ?Sized>(port: &mut T, data: &[u8]) -> Result<()> {
@@ -336,7 +424,7 @@ fn erase(
 }
 
 fn read_memory(
-    port: &mut dyn SerialPort,
+    port: &mut (impl Read + Write + ?Sized),
     address: u32,
     bytes: &mut [u8],
     job: &Job<'_>,
@@ -395,5 +483,41 @@ mod tests {
         send_address(&mut wire, 0x08000000).unwrap();
         assert_eq!(wire.writes, [8, 0, 0, 0, 8]);
         assert!(ack(&mut wire).is_err());
+    }
+
+    #[test]
+    fn mcu_info_preserves_rom_readings_after_register_denial() -> Result<()> {
+        let mut wire = Wire {
+            replies: std::io::Cursor::new(vec![
+                UART_ACK, 3, 0x31, 0x00, 0x02, 0x11, UART_ACK, UART_ACK, 1, 0x04, 0x31, UART_ACK,
+                UART_ACK, UART_NACK, // Debug register rejected.
+                UART_ACK, UART_ACK, UART_ACK, 0, 2, // 512 KiB flash size.
+                UART_ACK, UART_NACK, UART_ACK, UART_NACK,
+            ]),
+            writes: Vec::new(),
+        };
+        let job = Job {
+            cancel: &super::super::Cancel::default(),
+            progress: &mut |_| {},
+            changed: false,
+            stage: None,
+            evidence: Default::default(),
+        };
+        let mut report = Report::new(&Device::default(), crate::boards::Protocol::Stm32Uart, None);
+        inspect_rom(&mut wire, &job, &mut report)?;
+        let json = serde_json::to_value(report)?;
+        assert_eq!(json["readings"]["bootloader_version"]["value"], "3.1");
+        assert_eq!(json["readings"]["device_id"]["value"], "0x0431");
+        assert_eq!(json["readings"]["flash_capacity_bytes"]["value"], 524_288);
+        assert_eq!(json["readings"]["unique_id"]["status"], "unavailable");
+        assert_eq!(
+            wire.writes,
+            [
+                0x00, 0xff, 0x02, 0xfd, 0x11, 0xee, 0xe0, 0x04, 0x20, 0x00, 0xc4, 0x11, 0xee, 0x1f,
+                0xff, 0x7a, 0x22, 0xb8, 1, 0xfe, 0x11, 0xee, 0x1f, 0xff, 0x7a, 0x10, 0x8a, 0x11,
+                0xee, 0x40, 0x02, 0x3c, 0x14, 0x6a,
+            ]
+        );
+        Ok(())
     }
 }

@@ -9,12 +9,15 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serialport::SerialPort;
 
+use super::mcu_info::{Report, hex};
 use super::{Job, Prepared, Stage, Verification, touch_1200};
 use crate::{
     boards::{Protocol, Reset},
     devices::{self, Device},
     firmware::Segment,
 };
+
+pub(super) mod klipper;
 
 // SAM3X8E flash geometry and register addresses are defined in the SAM3X/A datasheet.
 const FLASH_BASE: u32 = 0x0008_0000;
@@ -103,14 +106,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         "Booting the Arduino Due from flash",
         None,
     );
-    monitor.flash_command(EEFC[0], CLEAR_BOOT_BIT, 2)?;
-    monitor.flash_command(EEFC[0], SET_BOOT_BIT, 1)?;
-    monitor.flash_command(EEFC[0], READ_BOOT_BITS, 0)?;
-    let boot_bits = monitor.read_word(EEFC[0] + 0x0c)?;
-    ensure!(
-        boot_bits & 0b110 == 0b010,
-        "SAM3X8E did not select flash bank 0 for boot."
-    );
+    monitor.select_flash_boot()?;
     // USB can disconnect as soon as the reset command reaches the monitor.
     job.evidence.restart_requested = true;
     monitor.send_word(RESET_CONTROL, 0xa500_000d)?;
@@ -157,8 +153,67 @@ pub(super) fn boot_only(
     enter_bootloader(board, None, target, job)?.check_chip()
 }
 
-pub(super) fn inspect(target: &Device, native: bool) -> Result<()> {
-    SerialMonitor::connect(target.serial_path()?, native)?.check_chip()
+pub(super) fn inspect(target: &Device, native: bool) -> Result<u32> {
+    SerialMonitor::connect(target.serial_path()?, native)?.chip_id()
+}
+
+pub(super) fn mcu_info(
+    target: &Device,
+    native: bool,
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    let mut monitor = SerialMonitor::connect(target.serial_path()?, native)
+        .context("SAM-BA must already be active on the selected Due connection")?;
+    let (cpu, chip) = monitor.chip_registers()?;
+    report.add("controller", "chip_register", "sam3x8e");
+    report.check_controller("sam3x8e");
+    report.add("cpu_id", "chip_register", format!("0x{cpu:08x}"));
+    report.add("device_id", "chip_register", format!("0x{chip:08x}"));
+    report.add("revision", "chip_register", chip & 0x1f);
+    // The verified SAM3X8E CIDR declares 512 KiB of embedded program memory.
+    if (chip >> 8) & 0xf == 0xa {
+        report.add("flash_capacity_bytes", "chip_register", 512 * 1024);
+    }
+    if chip >> 31 != 0 {
+        report.read(
+            "extended_device_id",
+            "chip_register",
+            monitor
+                .read_word(CHIP_ID + 4)
+                .map(|word| format!("0x{word:08x}")),
+        );
+    }
+    for (index, controller) in EEFC.into_iter().enumerate() {
+        job.check()?;
+        let geometry = (|| {
+            monitor.flash_command(controller, 0x00, 0)?; // GETD: read flash descriptor.
+            let id = monitor.read_word(controller + 0xc)?;
+            let bytes = monitor.read_word(controller + 0xc)?;
+            let page = monitor.read_word(controller + 0xc)?;
+            ensure!(
+                bytes > 0 && page > 0 && bytes.is_multiple_of(page),
+                "Invalid EEFC flash descriptor"
+            );
+            Ok(
+                serde_json::json!({"flash_id": format!("0x{id:08x}"), "capacity_bytes": bytes, "page_bytes": page}),
+            )
+        })();
+        report.read(
+            ["flash_bank_0", "flash_bank_1"][index],
+            "flash_controller",
+            geometry,
+        );
+    }
+    job.check()?;
+    report.read("boot_and_security_bits", "flash_controller", monitor.flash_command(EEFC[0], READ_BOOT_BITS, 0)
+        .and_then(|()| monitor.read_word(EEFC[0] + 0xc))
+        .map(|bits| serde_json::json!({"security_bit": bits & 1 != 0, "boot_from_flash": bits & 2 != 0, "boot_flash_bank": u8::from(bits & 4 != 0)})));
+    job.check()?;
+    report.read("unique_id", "flash_controller", monitor.read_uid(job));
+    job.check()?;
+    report.read("bootloader_version", "rom_response", monitor.read_version());
+    Ok(())
 }
 
 fn enter_bootloader(
@@ -308,6 +363,14 @@ impl SerialMonitor {
 
 impl<T: Read + Write> Monitor<T> {
     fn check_chip(&mut self) -> Result<()> {
+        self.chip_id().map(drop)
+    }
+
+    fn chip_id(&mut self) -> Result<u32> {
+        Ok(self.chip_registers()?.1)
+    }
+
+    fn chip_registers(&mut self) -> Result<(u32, u32)> {
         let cpu = self.read_word(0xe000_ed00)?;
         ensure!(
             cpu & 0xfff0 == 0xc230,
@@ -317,6 +380,66 @@ impl<T: Read + Write> Monitor<T> {
         ensure!(
             chip & 0x7fff_ffe0 == SAM3X8E,
             "Expected SAM3X8E, found chip ID 0x{chip:08x}."
+        );
+        Ok((cpu, chip))
+    }
+
+    fn read_uid(&mut self, job: &Job<'_>) -> Result<String> {
+        job.check()?;
+        let controller = EEFC[0];
+        self.wait_ready(controller)?;
+        // STUI and SPUI only control a temporary mapping of the factory UID.
+        let read = (|| {
+            self.write_word(controller + 4, 0x5a00_000e)?;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while self.read_word(controller + 8)? & 1 != 0 {
+                job.check()?;
+                ensure!(
+                    Instant::now() < deadline,
+                    "SAM3X8E did not enter UID read mode"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut uid = [0; 16];
+            for (index, word) in uid.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                job.check()?;
+                word.copy_from_slice(&self.read_word(FLASH_BASE + index as u32 * 4)?.to_le_bytes());
+            }
+            Ok(hex(&uid))
+        })();
+        let cleanup = self
+            .write_word(controller + 4, 0x5a00_000f)
+            .and_then(|()| self.wait_ready(controller));
+        cleanup.context("Could not exit the SAM3X8E UID read mode")?;
+        read
+    }
+
+    fn read_version(&mut self) -> Result<String> {
+        self.port.write_all(b"V#")?;
+        self.port.flush()?;
+        let mut version = String::new();
+        for _ in 0..96 {
+            let mut byte = [0];
+            self.port.read_exact(&mut byte)?;
+            match byte[0] {
+                b'>' | b'\n' | b'\r' if !version.trim().is_empty() => {
+                    return Ok(version.trim().to_owned());
+                }
+                b' '..=b'~' => version.push(char::from(byte[0])),
+                _ => (),
+            }
+        }
+        bail!("Invalid SAM-BA version response")
+    }
+
+    fn select_flash_boot(&mut self) -> Result<()> {
+        self.flash_command(EEFC[0], CLEAR_BOOT_BIT, 2)?;
+        self.flash_command(EEFC[0], SET_BOOT_BIT, 1)?;
+        self.flash_command(EEFC[0], READ_BOOT_BITS, 0)?;
+        let boot_bits = self.read_word(EEFC[0] + 0x0c)?;
+        ensure!(
+            boot_bits & 0b110 == 0b010,
+            "SAM3X8E did not select flash bank 0 for boot."
         );
         Ok(())
     }
@@ -390,6 +513,15 @@ impl<T: Read + Write> Monitor<T> {
     }
 
     fn write_page(&mut self, address: u32, data: &[u8; PAGE_SIZE]) -> Result<()> {
+        self.write_page_command(address, data, WRITE_PAGE)
+    }
+
+    fn write_page_command(
+        &mut self,
+        address: u32,
+        data: &[u8; PAGE_SIZE],
+        command: u8,
+    ) -> Result<()> {
         let position = address - FLASH_BASE;
         let controller = EEFC[(position / BANK_SIZE) as usize];
         let page = (position % BANK_SIZE) / PAGE_SIZE as u32;
@@ -398,7 +530,7 @@ impl<T: Read + Write> Monitor<T> {
         for (index, word) in data.as_chunks::<4>().0.iter().enumerate() {
             self.write_word(address + index as u32 * 4, u32::from_le_bytes(*word))?;
         }
-        self.flash_command(controller, WRITE_PAGE, page)
+        self.flash_command(controller, command, page)
     }
 
     fn verify_page(&mut self, address: u32, data: &[u8; PAGE_SIZE]) -> Result<()> {
@@ -475,6 +607,33 @@ mod tests {
         assert!(commands.contains("W000C0000,42424242#"));
         assert!(commands.contains("W400E0C04,5A000001#"));
         assert!(!commands.contains("W400E0A04"));
+        Ok(())
+    }
+
+    #[test]
+    fn factory_uid_restores_flash_mapping_on_success_and_failed_transfer() -> Result<()> {
+        let cancel = super::super::Cancel::default();
+        let job = Job {
+            cancel: &cancel,
+            progress: &mut |_| {},
+            changed: false,
+            stage: None,
+            evidence: Default::default(),
+        };
+        let mut due = monitor(&[1, 0, 0x04030201, 0x08070605, 0x0c0b0a09, 0x100f0e0d, 1]);
+        assert_eq!(due.read_uid(&job)?, "0102030405060708090a0b0c0d0e0f10");
+        let commands = String::from_utf8(due.port.commands)?;
+        assert_eq!(commands.matches('W').count(), 2);
+        assert!(commands.contains("W400E0A04,5A00000E#"));
+        assert!(commands.ends_with("W400E0A04,5A00000F#w400E0A08,4#"));
+
+        let mut due = monitor(&[1, 0]);
+        assert!(due.read_uid(&job).is_err());
+        assert!(String::from_utf8(due.port.commands)?.ends_with("W400E0A04,5A00000F#w400E0A08,4#"));
+        let mut cancelled = monitor(&[]);
+        cancel.request();
+        assert!(cancelled.read_uid(&job).is_err());
+        assert!(cancelled.port.commands.is_empty());
         Ok(())
     }
 

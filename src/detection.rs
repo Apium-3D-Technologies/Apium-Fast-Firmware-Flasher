@@ -40,6 +40,39 @@ pub fn board(device: &Device) -> Option<&'static Board> {
         .filter(|board| device.compatible(board))
 }
 
+pub(crate) fn firmware_reported_controller(device: &Device) -> Option<&'static str> {
+    klipper_usb_controller(device.vid, device.pid, Some(&device.name))
+}
+
+pub(crate) fn klipper_usb_controller(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    product: Option<&str>,
+) -> Option<&'static str> {
+    if (vid, pid) != (Some(0x1d50), Some(0x614e)) {
+        return None;
+    }
+    // Klipper's default USB product is the MCU name. Custom products may retain it as a suffix.
+    let name = product?.trim().rsplit(['_', '-', ' ']).next()?;
+    crate::controllers::get(&name.to_ascii_lowercase())
+        .ok()
+        .map(|controller| controller.id.as_str())
+}
+
+pub(crate) fn klipper_due_native(device: &Device) -> bool {
+    firmware_reported_controller(device) == Some("sam3x8e")
+        && device.usb_manufacturer.as_deref() == Some("Klipper")
+        && device.location.is_some()
+        && device.boot_protocol.is_none()
+        && device.ports.len() == 1
+}
+
+pub(crate) fn processor(device: &Device) -> Option<(&'static str, &'static str)> {
+    firmware_reported_controller(device)
+        .map(|mcu| (mcu, "USB firmware"))
+        .or_else(|| board(device).map(|board| (board.mcu.as_str(), "USB profile")))
+}
+
 /// Choose the same transport for both frontends. UF2 copying is an explicit choice.
 pub fn transport(board: &Board, device: Option<&Device>, requested: Option<Protocol>) -> Protocol {
     requested.unwrap_or_else(|| {
@@ -106,13 +139,11 @@ pub fn capabilities(device: &Device) -> Capabilities {
         },
         board: profile.map(|b| b.id.clone()),
         controllers,
-        firmware_reported_controller: (device.vid == Some(0x1d50) && device.pid == Some(0x614e))
-            .then(|| device.name.clone()),
+        firmware_reported_controller: firmware_reported_controller(device).map(str::to_owned),
         flash: profile.is_some(),
         monitor: !device.ports.is_empty(),
         bootloader: profile.map_or(BootEntry::Unsupported, |b| boot_entry(device, b)),
-        rename: device.location.is_some()
-            || (device.vid.is_some() && device.pid.is_some() && device.serial.is_some()),
+        rename: klipper_due_native(device),
         identity: if profile.is_some() {
             "usb_profile"
         } else {
@@ -124,6 +155,30 @@ pub fn capabilities(device: &Device) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_the_mcu_in_a_custom_klipper_usb_product() {
+        let mut device = Device {
+            name: "P400_Printhead_Motherboard_sam3x8e".into(),
+            vid: Some(0x1d50),
+            pid: Some(0x614e),
+            ..Device::default()
+        };
+        assert_eq!(processor(&device), Some(("sam3x8e", "USB firmware")));
+        assert_eq!(
+            capabilities(&device)
+                .firmware_reported_controller
+                .as_deref(),
+            Some("sam3x8e")
+        );
+        assert!(board(&device).is_none());
+        device.name = "printer".into();
+        assert!(processor(&device).is_none());
+        device.name = "printer_sam3x8e".into();
+        device.pid = Some(0x0001);
+        assert!(processor(&device).is_none());
+    }
+
     #[test]
     fn due_ports_and_shared_bootloaders_have_different_capabilities() {
         for (id, connection) in [
@@ -140,7 +195,7 @@ mod tests {
             assert_eq!(c.connection, connection);
             assert_eq!(c.controllers, ["sam3x8e"]);
             assert_eq!(c.bootloader, BootEntry::DueErase);
-            assert!(c.flash && c.monitor && c.rename);
+            assert!(c.flash && c.monitor && !c.rename);
         }
         let shared = Device {
             board_candidates: vec!["arduino-uno-r3".into(), "arduino-mega-2560".into()],
@@ -166,6 +221,7 @@ pub enum Operation {
     Reset,
     Bootloader,
     Rename,
+    McuInfo,
 }
 
 fn selectable_protocol(device: &Device, board: &Board, protocol: Protocol) -> bool {
@@ -197,6 +253,7 @@ pub(crate) fn profiles_for(
         });
         match operation {
             Operation::Flash => usable.count() != 0,
+            Operation::McuInfo => usable.clone().any(|protocol| protocol != Protocol::Uf2),
             Operation::Erase => usable.clone().any(|protocol| {
                 [
                     crate::flash::EraseMode::Application,
@@ -246,6 +303,13 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
                 && !device.id.starts_with("programmer:")
         }
         Operation::Rename => capabilities(device).rename,
+        Operation::McuInfo => {
+            profiles_for(device, operation).next().is_some()
+                || device.boot_ready(Protocol::Picoboot)
+                || device.boot_ready(Protocol::Stm32Dfu)
+                || device.boot_ready(Protocol::SamBa)
+                || (!device.ports.is_empty() && device.boot_protocol.is_none())
+        }
         _ => profiles_for(device, operation).next().is_some(),
     };
     if supported {
@@ -259,7 +323,8 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
             }
             Operation::Reset => "Use RESET button or a compatible programming connection",
             Operation::Bootloader => "Bootloader entry requires an identified board profile",
-            Operation::Rename => "No stable device identity for renaming",
+            Operation::Rename => "Connect a running Klipper SAM3X8E via Native USB to rename it",
+            Operation::McuInfo => "Connect the MCU by serial, ROM USB, or debug probe",
         }
         .into())
     }
@@ -312,6 +377,7 @@ pub fn operations(device: &Device) -> std::collections::BTreeMap<&'static str, O
         ("reset", Operation::Reset),
         ("bootloader", Operation::Bootloader),
         ("rename", Operation::Rename),
+        ("mcu_info", Operation::McuInfo),
     ]
     .into_iter()
     .map(|(name, operation)| {

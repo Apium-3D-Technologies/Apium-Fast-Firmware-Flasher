@@ -1,6 +1,7 @@
 pub(crate) mod avr;
 mod erase;
 mod identity;
+pub(crate) mod mcu_info;
 mod preflight;
 pub(crate) use erase::inactive_image;
 pub use erase::supported as erase_supported;
@@ -18,6 +19,10 @@ mod esp;
 pub(crate) mod esp8266;
 mod pico;
 mod sam;
+pub(crate) use sam::klipper::{
+    board_name as klipper_board_name, product_name as klipper_product_name,
+    rename as rename_klipper,
+};
 mod uart;
 mod uf2;
 

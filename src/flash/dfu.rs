@@ -8,6 +8,7 @@ use dfu_core::{DfuIo, DfuProtocol};
 use dfu_nusb::DfuNusb;
 use nusb::{MaybeFuture, transfer::TransferError};
 
+use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::devices::Device;
 
@@ -15,6 +16,7 @@ const DOWNLOAD: u8 = 1;
 const UPLOAD: u8 = 2;
 const GET_STATUS: u8 = 3;
 const CLEAR_STATUS: u8 = 4;
+const GET_STATE: u8 = 5;
 const ABORT: u8 = 6;
 const IDLE: u8 = 2;
 const DOWNLOAD_SYNC: u8 = 3;
@@ -72,6 +74,163 @@ pub(super) fn inspect(target: &Device) -> Result<(u32, Vec<u32>)> {
         return Ok((*address, memory_layout.to_vec()));
     }
     bail!("Target does not expose a DfuSe flash map")
+}
+
+pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> Result<()> {
+    let dfu = connect(target)?;
+    if let Some(version) = target.usb_revision.filter(|version| *version >> 8 != 0) {
+        report.add(
+            "bootloader_version",
+            "rom_usb_descriptor",
+            format!("{:x}.{:x}", version >> 12, (version >> 8) & 15),
+        );
+    } else {
+        report.missing(
+            "bootloader_version",
+            "ROM USB descriptor did not report a version",
+        );
+    }
+    if let Some(serial) = &target.serial {
+        report.add("usb_serial_number", "rom_usb_descriptor", serial);
+    }
+    let layout_id = if let DfuProtocol::Dfuse {
+        address,
+        memory_layout,
+    } = dfu.protocol()
+    {
+        report.add("flash_base", "dfu_memory_map", format!("0x{address:08x}"));
+        report.add(
+            "flash_sector_sizes_bytes",
+            "dfu_memory_map",
+            memory_layout.as_ref(),
+        );
+        if let Some(capacity) = memory_layout
+            .iter()
+            .copied()
+            .try_fold(0u32, u32::checked_add)
+        {
+            report.add(
+                "advertised_flash_capacity_bytes",
+                "dfu_memory_map",
+                capacity,
+            );
+        }
+        // The known STM32F4 DFU maps share the same factory register locations.
+        crate::boards::all()
+            .iter()
+            .filter(|board| board.supports(crate::boards::Protocol::Stm32Dfu))
+            .find_map(|board| {
+                let controller = board.controller();
+                (controller.flash_start == *address
+                    && controller
+                        .sectors()
+                        .iter()
+                        .map(|range| range.end - range.start)
+                        .eq(memory_layout.iter().copied()))
+                .then_some(controller.chip_id)
+                .flatten()
+            })
+    } else {
+        report.missing(
+            "flash_sector_sizes_bytes",
+            "The ROM did not supply a DfuSe memory map",
+        );
+        None
+    };
+    job.check()?;
+    let descriptor = dfu.functional_descriptor();
+    let ready = dfu_state(&dfu).is_ok_and(|state| state == IDLE);
+    if descriptor.can_upload && ready {
+        report.read("bootloader_commands", "rom_response", info_commands(&dfu));
+    } else {
+        report.missing(
+            "bootloader_commands",
+            "DFU upload is unavailable or the interface is busy",
+        );
+    }
+    if !ready || !descriptor.can_upload || !descriptor.can_download || descriptor.transfer_size < 12
+    {
+        for key in [
+            "device_id",
+            "revision",
+            "flash_capacity_bytes",
+            "unique_id",
+            "readout_protection",
+        ] {
+            report.missing(
+                key,
+                "DFU register read is unavailable or the interface is busy",
+            );
+        }
+        return Ok(());
+    }
+
+    job.check()?;
+    let mut word = [0; 4];
+    let identity = match info_read(&dfu, mcu_info::STM32_DBG_ID, &mut word).and_then(|()| {
+        let word = u32::from_le_bytes(word);
+        let identity = (word & 0xfff) as u16;
+        ensure!(
+            identity != 0 && identity != 0xfff,
+            "Invalid STM32 debug device ID"
+        );
+        Ok((identity, word))
+    }) {
+        Ok((identity, word)) => {
+            mcu_info::stm32_identity(report, identity, "chip_register");
+            report.add("revision", "chip_register", mcu_info::stm32_revision(word));
+            Some(identity)
+        }
+        Err(error) => {
+            report.missing("device_id", format!("{error:#}"));
+            report.missing("revision", "DFU did not expose the debug ID register");
+            layout_id
+        }
+    };
+    mcu_info::stm32_registers(
+        report,
+        identity.unwrap_or_default(),
+        job,
+        |address, bytes| info_read(&dfu, address, bytes),
+    )
+}
+
+fn dfu_state(dfu: &impl Transport) -> Result<u8> {
+    let mut state = [0];
+    ensure!(
+        dfu.read(GET_STATE, 0, &mut state)? == 1,
+        "Short STM32 DFU state reply"
+    );
+    Ok(state[0])
+}
+
+fn finish_info_transfer(dfu: &impl Transport) -> Result<()> {
+    match dfu_state(dfu)? {
+        ERROR => send(dfu, CLEAR_STATUS, 0, &[]),
+        UPLOAD_IDLE | DOWNLOAD_IDLE | DOWNLOAD_SYNC => send(dfu, ABORT, 0, &[]),
+        IDLE => Ok(()),
+        state => bail!("Could not release DFU transfer in state {state}"),
+    }
+}
+
+fn info_commands(dfu: &impl Transport) -> Result<Vec<String>> {
+    let mut commands = [0; 16];
+    let read = dfu.read(UPLOAD, 0, &mut commands);
+    finish_info_transfer(dfu)?;
+    let count = read?;
+    ensure!(count != 0, "STM32 ROM returned an empty DFU command list");
+    Ok(commands[..count]
+        .iter()
+        .map(|command| format!("0x{command:02x}"))
+        .collect())
+}
+
+fn info_read(dfu: &impl Transport, address: u32, bytes: &mut [u8]) -> Result<()> {
+    ensure!(dfu_state(dfu)? == IDLE, "DFU interface is busy");
+    let result = read_chunk(dfu, address, bytes);
+    let cleanup = finish_info_transfer(dfu);
+    result?;
+    cleanup
 }
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
@@ -381,6 +540,8 @@ mod tests {
         memory: RefCell<Vec<u8>>,
         statuses: RefCell<VecDeque<u8>>,
         short_status: Cell<bool>,
+        short_upload: Cell<bool>,
+        info_writes: RefCell<Vec<(u8, u16, Vec<u8>)>>,
     }
     impl Rom {
         fn new() -> Self {
@@ -390,6 +551,8 @@ mod tests {
                 memory: RefCell::new(vec![0xff; 1024]),
                 statuses: RefCell::new(VecDeque::new()),
                 short_status: Cell::new(false),
+                short_upload: Cell::new(false),
+                info_writes: RefCell::new(Vec::new()),
             }
         }
     }
@@ -400,6 +563,10 @@ mod tests {
             value: u16,
             bytes: &mut [u8],
         ) -> Result<usize, dfu_nusb::Error> {
+            if request == GET_STATE {
+                bytes[0] = self.state.get();
+                return Ok(1);
+            }
             if request == GET_STATUS {
                 let state = self
                     .statuses
@@ -414,13 +581,21 @@ mod tests {
                 return Ok(if self.short_status.get() { 5 } else { 6 });
             }
             assert_eq!(request, UPLOAD);
+            if value == 0 {
+                bytes[..4].copy_from_slice(&[0x00, 0x21, 0x41, 0x92]);
+                self.state.set(UPLOAD_IDLE);
+                return Ok(4);
+            }
             let offset =
                 (self.pointer.get() - 0x08000000) as usize + usize::from(value - 2) * bytes.len();
             bytes.copy_from_slice(&self.memory.borrow()[offset..offset + bytes.len()]);
             self.state.set(UPLOAD_IDLE);
-            Ok(bytes.len())
+            Ok(bytes.len() - usize::from(self.short_upload.get()))
         }
         fn write(&self, request: u8, value: u16, bytes: &[u8]) -> Result<usize, dfu_nusb::Error> {
+            self.info_writes
+                .borrow_mut()
+                .push((request, value, bytes.to_vec()));
             if request == ABORT {
                 self.state.set(IDLE);
             } else {
@@ -470,5 +645,22 @@ mod tests {
         assert!(leave(&rom).is_err());
         rom.short_status.set(true);
         assert!(status(&rom).is_err());
+    }
+
+    #[test]
+    fn info_read_releases_dfu_state_after_short_upload_and_uses_only_set_address() -> Result<()> {
+        let rom = Rom::new();
+        assert_eq!(info_commands(&rom)?, ["0x00", "0x21", "0x41", "0x92"]);
+        rom.short_upload.set(true);
+        assert!(info_read(&rom, 0x0800_0000, &mut [0; 4]).is_err());
+        assert_eq!(rom.state.get(), IDLE);
+        for (request, value, bytes) in &*rom.info_writes.borrow() {
+            assert!(matches!(
+                (*request, *value, bytes.as_slice()),
+                (ABORT, 0, []) | (DOWNLOAD, 0, [0x21, ..])
+            ));
+        }
+        assert!(rom.memory.borrow().iter().all(|byte| *byte == 0xff));
+        Ok(())
     }
 }

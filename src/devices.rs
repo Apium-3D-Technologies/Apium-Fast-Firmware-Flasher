@@ -38,6 +38,8 @@ pub struct Device {
     pub(crate) location: Option<String>,
     #[serde(skip)]
     pub(crate) interfaces: BTreeMap<PathBuf, u8>,
+    #[serde(skip)]
+    pub(crate) usb_manufacturer: Option<String>,
 }
 
 impl Device {
@@ -221,6 +223,12 @@ fn usb_profiles(
     product: Option<&str>,
 ) -> (Vec<&'static Board>, Option<Protocol>) {
     let mut profiles = boards::matching(vid, pid, product);
+    if profiles.is_empty()
+        && crate::detection::klipper_usb_controller(Some(vid), Some(pid), product)
+            == Some("sam3x8e")
+    {
+        profiles.push(boards::get("arduino-due-native").expect("Due profile exists"));
+    }
     let boot = boot_profile(vid, pid, product);
     let protocol = boot.first().map(|board| board.protocol);
     if matches!(
@@ -256,6 +264,16 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
             let product = info.product_string();
             let (profiles, boot_protocol) =
                 usb_profiles(info.vendor_id(), info.product_id(), product);
+            let mut manufacturer = info.manufacturer_string().map(str::to_owned);
+            if manufacturer.is_none()
+                && crate::detection::klipper_usb_controller(
+                    Some(info.vendor_id()),
+                    Some(info.product_id()),
+                    product,
+                ) == Some("sam3x8e")
+            {
+                manufacturer = info.get_manufacturer_string().wait().ok().flatten();
+            }
             Device {
                 id: location
                     .clone()
@@ -272,6 +290,7 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                 vid: Some(info.vendor_id()),
                 pid: Some(info.product_id()),
                 usb_revision: Some(info.device_version()),
+                usb_manufacturer: manufacturer,
                 serial: info
                     .serial_number()
                     .filter(|s| !s.trim().is_empty())
@@ -982,14 +1001,19 @@ mod tests {
 
     #[test]
     fn due_application_and_rom_bootloader_resolve_to_the_same_native_profile() {
-        let (application, protocol) = usb_profiles(0x1209, 0x0001, Some("AFK Arduino Due Blink"));
-        assert_eq!(protocol, None);
-        assert_eq!(application.len(), 1);
         let (boot, protocol) = usb_profiles(0x03eb, 0x6124, None);
         assert_eq!(protocol, Some(Protocol::SamBa));
         assert_eq!(boot.len(), 1);
-        assert_eq!(boot[0].id, application[0].id);
         assert_eq!(boot[0].id, "arduino-due-native");
+        for (vid, pid, product) in [
+            (0x1209, 0x0001, "AFK Arduino Due Blink"),
+            (0x1d50, 0x614e, "P400_Printhead_Motherboard_sam3x8e"),
+        ] {
+            let (application, protocol) = usb_profiles(vid, pid, Some(product));
+            assert_eq!(protocol, None);
+            assert_eq!(application.len(), 1);
+            assert_eq!(application[0].id, boot[0].id);
+        }
     }
 
     fn attached(id: &str, connection: &str) -> Device {

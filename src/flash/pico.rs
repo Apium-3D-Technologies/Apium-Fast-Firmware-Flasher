@@ -9,6 +9,7 @@ use nusb::{
 use picoboot::{Access, Connection, Picoboot, PicobootCmd, PicobootCmdId};
 use picoboot_nusb::UsbDevice;
 
+use super::mcu_info::{Report, hex};
 use super::{Job, Prepared, Stage, Verification};
 use crate::{boards::Board, devices::Device, firmware::Segment};
 
@@ -219,6 +220,12 @@ fn erase_flash(
 /// Read provisioning data only if the ROM's triplicated validity flag is set.
 /// A ROM default (16 MiB) is not evidence that a flash chip of that size is fitted.
 fn rp2350_capacity(conn: &mut Connection) -> Result<Option<u32>> {
+    rp2350_provisioned_flash(conn)?
+        .map(rp2350_single_flash_capacity)
+        .transpose()
+}
+
+fn rp2350_provisioned_flash(conn: &mut Connection) -> Result<Option<u16>> {
     let flags = pollster::block_on(conn.otp_read_raw(0x48, 3))?;
     let Some(&[a, b, c]) = flags.as_slice().first_chunk::<3>() else {
         anyhow::bail!("Incomplete RP2350 boot flags");
@@ -230,6 +237,10 @@ fn rp2350_capacity(conn: &mut Connection) -> Result<Option<u32>> {
     let [info] = info.as_slice() else {
         anyhow::bail!("Incomplete RP2350 flash information");
     };
+    Ok(Some(*info))
+}
+
+fn rp2350_single_flash_capacity(info: u16) -> Result<u32> {
     // CS1 may be a second boot source or PSRAM. Neither is represented by our Pico profiles.
     ensure!(
         info & 0xf000 == 0,
@@ -240,12 +251,28 @@ fn rp2350_capacity(conn: &mut Connection) -> Result<Option<u32>> {
         (1..=12).contains(&size),
         "Unsupported RP2350 flash capacity"
     );
-    Ok(Some(4096 << size))
+    Ok(4096 << size)
 }
 
 fn rp2040_capacity(conn: &mut Connection) -> Result<Option<u32>> {
+    Ok(rp2040_hardware(conn)?.capacity())
+}
+
+struct Rp2040Hardware {
+    chip_id: u32,
+    jedec: Option<[u8; 3]>,
+}
+
+impl Rp2040Hardware {
+    fn capacity(&self) -> Option<u32> {
+        let [_, _, size] = self.jedec?;
+        (18..=24).contains(&size).then(|| 1 << size)
+    }
+}
+
+fn rp2040_hardware(conn: &mut Connection) -> Result<Rp2040Hardware> {
     // Same XIP SRAM window used by picotool's RP2040 flash-ID helper. Only the
-    // helper and its eight result bytes are written, and only in volatile RAM.
+    // helper and its result bytes are written, and only in volatile RAM.
     const RAM: u32 = 0x1500_0000;
     const CODE: &[u8] = include_bytes!("../../resources/pico/rp2040-jedec.bin");
     pollster::block_on(conn.exit_xip())?;
@@ -253,18 +280,17 @@ fn rp2040_capacity(conn: &mut Connection) -> Result<Option<u32>> {
     let mut args = [0; 16];
     args[..4].copy_from_slice(&RAM.to_le_bytes());
     pollster::block_on(conn.send_cmd(PicobootCmd::new(PicobootCmdId::Exec, 4, 0, args), None))?;
-    let result = pollster::block_on(Connection::read(conn, RAM + CODE.len() as u32 - 8, 8))?;
-    let Ok(result) = <[u8; 8]>::try_from(result) else {
+    let result = pollster::block_on(Connection::read(conn, RAM + CODE.len() as u32 - 12, 12))?;
+    let Ok(result) = <[u8; 12]>::try_from(result) else {
         anyhow::bail!("Incomplete RP2040 flash identification reply");
     };
-    if result[4] != 1
-        || matches!(result[1], 0 | 0x7f | 0xff)
-        || matches!(result[2], 0 | 0xff)
-        || !(18..=24).contains(&result[3])
-    {
-        return Ok(None);
-    }
-    Ok(Some(1 << result[3]))
+    let jedec =
+        (result[4] == 1 && !matches!(result[1], 0 | 0x7f | 0xff) && !matches!(result[2], 0 | 0xff))
+            .then_some([result[1], result[2], result[3]]);
+    Ok(Rp2040Hardware {
+        chip_id: u32::from_le_bytes(result[8..12].try_into().expect("chip ID word")),
+        jedec,
+    })
 }
 
 pub(super) fn inspect(target: &Device) -> Result<Option<String>> {
@@ -273,21 +299,187 @@ pub(super) fn inspect(target: &Device) -> Result<Option<String>> {
         return Ok(None);
     }
     let conn = pico.connection().expect("connected");
+    let [_, low, high] = rp2350_info(conn, 0x01)?;
+    Ok(Some(format!("{high:08x}{low:08x}")))
+}
+
+fn rp2350_info<const N: usize>(conn: &mut Connection, mask: u32) -> Result<[u32; N]> {
     let mut args = [0; 16];
     args[0] = 1; // PICOBOOT_GET_INFO_SYS
-    args[4] = 1; // SYS_INFO_CHIP_INFO
-    let response = pollster::block_on(
-        conn.send_cmd(PicobootCmd::new(PicobootCmdId::GetInfo, 16, 20, args), None),
-    )?;
-    let data: [u8; 20] = response
-        .try_into()
-        .map_err(|_| anyhow!("Incomplete RP2350 chip information"))?;
-    let word = |n: usize| u32::from_le_bytes(data[n * 4..n * 4 + 4].try_into().expect("word"));
+    args[4..8].copy_from_slice(&mask.to_le_bytes());
+    let response = pollster::block_on(conn.send_cmd(
+        PicobootCmd::new(PicobootCmdId::GetInfo, 16, ((N + 2) * 4) as u32, args),
+        None,
+    ))?;
+    decode_rp2350_info(&response, mask)
+}
+
+fn decode_rp2350_info<const N: usize>(response: &[u8], mask: u32) -> Result<[u32; N]> {
+    let mut words = response
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes);
     ensure!(
-        word(0) >= 4 && word(1) & 1 == 1,
-        "The RP2350 ROM did not supply a chip ID"
+        response.len() == (N + 2) * 4,
+        "Incomplete RP2350 system information"
     );
-    Ok(Some(format!("{:08x}{:08x}", word(4), word(3))))
+    ensure!(
+        words.next().is_some_and(|count| count as usize > N)
+            && words.next().is_some_and(|returned| returned & mask == mask),
+        "The RP2350 ROM did not supply the requested system information"
+    );
+    Ok(std::array::from_fn(|_| {
+        words.next().expect("validated word count")
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn rp2350_system_info_validates_length_and_flags() -> Result<()> {
+    let response: Vec<_> = [4u32, 1, 0, 0x1020_3040, 0x5060_7080]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(
+        decode_rp2350_info::<3>(&response, 1)?,
+        [0, 0x1020_3040, 0x5060_7080]
+    );
+    assert!(decode_rp2350_info::<3>(&response, 2).is_err());
+    assert!(decode_rp2350_info::<3>(&response[..16], 1).is_err());
+    Ok(())
+}
+
+pub(super) fn mcu_info(
+    target: &Device,
+    allow_reset: bool,
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    ensure!(
+        target.boot_ready(crate::boards::Protocol::Picoboot),
+        "Select a PICOBOOT ROM endpoint"
+    );
+    let mut pico = open(target)?;
+    let conn = pico.connection().expect("connected");
+    let rp2040 = target.pid == Some(0x0003);
+    let family = if rp2040 { "rp2040" } else { "rp2350" };
+    report.add("controller_family", "rom_usb_descriptor", family);
+    report.check_controller(family);
+    job.check()?;
+    report.read(
+        "boot_rom_version",
+        "rom_memory",
+        (|| {
+            let bytes = pollster::block_on(Connection::read(conn, 0x10, 4))?;
+            let [b'M', b'u', _, version] = bytes.as_slice() else {
+                anyhow::bail!("ROM version header was not available")
+            };
+            Ok(*version)
+        })(),
+    );
+    job.check()?;
+    if rp2040 {
+        let hardware = if allow_reset {
+            let exclusive = pollster::block_on(conn.set_exclusive_access(Access::Exclusive));
+            exclusive.map_err(anyhow::Error::from).and_then(|()| {
+                let result = rp2040_hardware(conn);
+                let xip = pollster::block_on(conn.enter_xip());
+                let release = pollster::block_on(conn.set_exclusive_access(Access::NotExclusive));
+                if release.is_err() {
+                    pollster::block_on(conn.reset_interface())
+                        .context("Could not release exclusive PICOBOOT access")?;
+                }
+                xip.context("Could not restore standard XIP access")?;
+                result
+            })
+        } else {
+            Err(anyhow!(
+                "Reading these fields requires the temporary PICOBOOT RAM helper. Confirm with --allow-reset"
+            ))
+        };
+        match hardware {
+            Ok(data) => {
+                report.add(
+                    "device_id",
+                    "chip_register",
+                    format!("0x{:08x}", data.chip_id),
+                );
+                report.add("revision", "chip_register", data.chip_id >> 28);
+                report.read(
+                    "flash_jedec_id",
+                    "external_flash",
+                    data.jedec
+                        .map(|bytes| hex(&bytes))
+                        .context("External flash did not return a valid JEDEC ID"),
+                );
+                report.read(
+                    "flash_capacity_bytes",
+                    "external_flash",
+                    data.capacity().context("Unknown JEDEC flash capacity"),
+                );
+            }
+            Err(error) => {
+                for key in [
+                    "device_id",
+                    "revision",
+                    "flash_jedec_id",
+                    "flash_capacity_bytes",
+                ] {
+                    report.missing(key, format!("{error:#}"));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    match rp2350_info(conn, 0x01) {
+        Ok([package, low, high]) => {
+            report.add("package_code", "rom_response", package);
+            report.add("unique_id", "rom_response", format!("{high:08x}{low:08x}"));
+        }
+        Err(error) => {
+            for key in ["package_code", "unique_id"] {
+                report.missing(key, format!("{error:#}"));
+            }
+        }
+    }
+    job.check()?;
+    report.read(
+        "cpu",
+        "rom_response",
+        rp2350_info(conn, 0x04).map(|[word]| if word & 1 == 0 { "Arm" } else { "RISC-V" }),
+    );
+    job.check()?;
+    report.read("boot_status", "rom_response", rp2350_info(conn, 0x40).map(|[info, diagnostic, _, _]| {
+        serde_json::json!({"info": format!("0x{info:08x}"), "diagnostics": format!("0x{diagnostic:08x}")})
+    }));
+    job.check()?;
+    report.read(
+        "critical_status",
+        "rom_response",
+        rp2350_info(conn, 0x02).map(|[word]| format!("0x{word:08x}")),
+    );
+    job.check()?;
+    match rp2350_provisioned_flash(conn)
+        .and_then(|value| value.context("Flash information is not provisioned in OTP"))
+    {
+        Ok(info) => {
+            report.add(
+                "provisioned_flash_info",
+                "factory_otp",
+                format!("0x{info:04x}"),
+            );
+            report.read(
+                "provisioned_flash_capacity_bytes",
+                "factory_otp",
+                rp2350_single_flash_capacity(info),
+            );
+        }
+        Err(error) => report.missing("provisioned_flash_capacity_bytes", format!("{error:#}")),
+    }
+    Ok(())
 }
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {

@@ -11,6 +11,7 @@ use espflash::{
 use md5::{Digest, Md5};
 use serde::Deserialize;
 
+use super::mcu_info::{Report, hex};
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::{devices::Device, firmware::Segment};
 
@@ -153,8 +154,12 @@ fn send(connection: &mut Connection, command: Command<'_>, size: u32) -> Result<
 }
 
 fn flash_capacity(connection: &mut Connection) -> Result<u32> {
+    jedec_capacity(jedec_id(connection)?)
+}
+
+fn jedec_id(connection: &mut Connection) -> Result<u32> {
     const BASE: u32 = 0x6000_0200;
-    let jedec = super::esp::read_jedec(
+    super::esp::read_jedec(
         connection,
         BASE,
         BASE + 0x40,
@@ -164,8 +169,126 @@ fn flash_capacity(connection: &mut Connection) -> Result<u32> {
             (BASE + 0x24, (7 << 28) | 0x9f),
             (BASE + 0x40, 0),
         ],
-    )?;
-    jedec_capacity(jedec)
+    )
+}
+
+pub(super) fn mcu_info(
+    connection: &mut Connection,
+    job: &Job<'_>,
+    report: &mut Report,
+) -> Result<()> {
+    report.add("controller", "rom_response", "esp8266");
+    report.check_controller("esp8266");
+    job.check()?;
+    let factory_info = (|| -> Result<_> {
+        let low = connection.read_reg(0x3ff0_0050)?;
+        let high = connection.read_reg(0x3ff0_0054)?;
+        let package = connection.read_reg(0x3ff0_0058);
+        let oui = connection.read_reg(0x3ff0_005c);
+        Ok((low, high, package, oui))
+    })();
+    if let Ok((low, high, package, oui)) = factory_info {
+        report.add(
+            "device_id",
+            "factory_efuse",
+            format!("0x{:08x}", (low >> 24) | ((high & 0xff_ffff) << 8)),
+        );
+        report.read(
+            "package",
+            "factory_efuse",
+            package
+                .map(|word| {
+                    if low & (1 << 4) != 0 || word & (1 << 16) != 0 {
+                        "ESP8285"
+                    } else {
+                        "ESP8266EX"
+                    }
+                })
+                .map_err(Into::into),
+        );
+        report.read(
+            "factory_mac",
+            "factory_efuse",
+            oui.map_err(anyhow::Error::from).and_then(|oui| {
+                let [_, a, b, c] = oui.to_be_bytes();
+                let prefix = if oui != 0 {
+                    [a, b, c]
+                } else {
+                    match (high >> 16) & 0xff {
+                        0 => [0x18, 0xfe, 0x34],
+                        1 => [0xac, 0xd0, 0x74],
+                        _ => bail!("Unknown ESP8266 MAC prefix"),
+                    }
+                };
+                let mac = [
+                    prefix[0],
+                    prefix[1],
+                    prefix[2],
+                    (high >> 8) as u8,
+                    high as u8,
+                    (low >> 24) as u8,
+                ];
+                Ok(mac
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(":"))
+            }),
+        );
+    } else if let Err(error) = factory_info {
+        for key in ["device_id", "package", "factory_mac"] {
+            report.missing(key, format!("{error:#}"));
+        }
+    }
+    job.check()?;
+    report.read(
+        "crystal_frequency",
+        "chip_register",
+        (|| -> Result<_> {
+            let divisor = connection.read_reg(0x6000_0014)? & 0xf_ffff;
+            let estimate = u64::from(connection.baud()?) * u64::from(divisor) / 2_000_000;
+            ensure!(
+                (20..=46).contains(&estimate),
+                "Invalid ESP8266 crystal estimate"
+            );
+            Ok(if estimate > 33 { "40 MHz" } else { "26 MHz" })
+        })(),
+    );
+    report.missing("revision", "ESP8266 ROM does not report a silicon revision");
+    report.missing(
+        "security_status",
+        "ESP8266 ROM has no security status command",
+    );
+    job.check()?;
+    let id = jedec_id(connection).or_else(|_| {
+        job.check()?;
+        load_stub(connection, job)?;
+        report.set_mode("ESP8266 RAM loader");
+        send(
+            connection,
+            Command::SpiAttachStub {
+                spi_params: SpiAttachParams::default(),
+            },
+            0,
+        )?;
+        jedec_id(connection)
+    });
+    match id {
+        Ok(id) => {
+            report.add(
+                "flash_jedec_id",
+                "external_flash",
+                hex(&id.to_le_bytes()[..3]),
+            );
+            report.read("flash_capacity_bytes", "external_flash", jedec_capacity(id));
+        }
+        Err(error) => {
+            for key in ["flash_jedec_id", "flash_capacity_bytes"] {
+                report.missing(key, format!("{error:#}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn jedec_capacity(jedec: u32) -> Result<u32> {

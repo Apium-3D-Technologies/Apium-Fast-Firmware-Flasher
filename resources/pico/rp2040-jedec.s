@@ -1,6 +1,7 @@
 /* RP2040 PICOBOOT RAM helper, run after EXIT_XIP.
  * Send only Read JEDEC ID (9Fh) to the onboard QSPI device.
- * Preserve QSPI_SS_CTRL and return four response bytes + a success flag.
+ * Preserve QSPI_SS_CTRL and return four response bytes, a success flag,
+ * and the SYSINFO CHIP_ID register.
  * Regenerate with llvm-mc --triple=thumbv6m-none-eabi --filetype=obj
  * followed by llvm-objcopy -O binary --only-section=.text.
  */
@@ -12,6 +13,9 @@
 entry:
     push {r4-r7, lr}
     adr r5, result
+    ldr r0, =0x40000000         /* SYSINFO CHIP_ID */
+    ldr r1, [r0]
+    str r1, [r5, #8]
     ldr r4, =0x4001800c         /* IO_QSPI SS_CTRL */
     ldr r6, =0x18000000         /* SSI base */
     ldr r7, [r4]
@@ -53,4 +57,4 @@ done:
 .ltorg
 .p2align 2
 result:
-    .space 8
+    .space 12

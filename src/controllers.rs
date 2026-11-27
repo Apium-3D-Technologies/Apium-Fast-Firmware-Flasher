@@ -72,9 +72,11 @@ impl Controller {
                 .ram_size
                 .ok_or_else(|| anyhow!("Unknown controller RAM size"))?;
         // SAM3X SRAM0 is also accessible through its separate bank alias.
-        let sam_alias = self.id == "sam3x8e" && (0x2000_0001..=0x2001_0000).contains(&stack);
+        // Klipper's SAM3X8E linker uses 0x20000000 + 0x18000 as the initial stack pointer.
+        let sam_stack = self.id == "sam3x8e"
+            && ((0x2000_0001..=0x2001_0000).contains(&stack) || stack == 0x2001_8000);
         ensure!(
-            stack.is_multiple_of(4) && ((stack > ram_start && stack <= ram_end) || sam_alias),
+            stack.is_multiple_of(4) && ((stack > ram_start && stack <= ram_end) || sam_stack),
             "Initial stack pointer 0x{stack:08x} is outside controller RAM or unaligned"
         );
         ensure!(

@@ -57,6 +57,11 @@ enum Command {
         #[arg(long, requires_all = ["active", "board", "port"])]
         programmer: Option<String>,
     },
+    /// Read hardware information from one selected MCU.
+    #[command(
+        after_long_help = "Examples\n  afk mcu-info --device DEV_ID --allow-reset\n  afk mcu-info --port COM4 --protocol esp --allow-reset --json\n  afk mcu-info --probe VID:PID:SERIAL --board stm32f411ce --allow-reset"
+    )]
+    McuInfo(McuInfoArgs),
     /// List board profiles or show flash details for one profile.
     Boards { id: Option<String> },
     /// Upload local firmware to one target.
@@ -126,6 +131,27 @@ struct Selector {
     /// Persistent afk device alias.
     #[arg(long)]
     alias: Option<String>,
+}
+
+#[derive(Args)]
+struct McuInfoArgs {
+    #[command(flatten)]
+    selector: Selector,
+    /// Exact debug probe selector shown by afk doctor.
+    #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
+    probe: Option<String>,
+    /// Board profile used to configure the connection, when needed.
+    #[arg(long)]
+    board: Option<String>,
+    /// Override automatic selection of the programming transport.
+    #[arg(long, value_enum)]
+    protocol: Option<Protocol>,
+    /// AVRDUDE programmer ID. Select its exact endpoint with --port.
+    #[arg(long, requires_all = ["board", "port"])]
+    programmer: Option<String>,
+    /// Allow interruption from a reset, serial or debug session, or temporary RAM probe.
+    #[arg(long)]
+    allow_reset: bool,
 }
 
 #[derive(Args)]
@@ -445,6 +471,7 @@ fn interruptible() -> Result<Cancel, Error> {
 
 fn dispatch(command: Command) -> Result<Output, Error> {
     match command {
+        Command::McuInfo(args) => mcu_info_command(args),
         Command::Detect {
             active: true,
             selector,
@@ -630,6 +657,61 @@ fn dispatch(command: Command) -> Result<Output, Error> {
             ))
         }
     }
+}
+
+fn mcu_info_command(args: McuInfoArgs) -> Result<Output, Error> {
+    if args.selector.device.is_none()
+        && args.selector.port.is_none()
+        && args.selector.alias.is_none()
+        && args.probe.is_none()
+    {
+        return Err(Error::new(
+            2,
+            "MCU Info requires one target: --device, --port, --alias, or --probe",
+        ));
+    }
+    let board = args
+        .board
+        .as_deref()
+        .map(boards::get)
+        .transpose()
+        .map_err(|error| Error::from_anyhow(2, error))?;
+    if let Some(protocol) = args.protocol {
+        if args.programmer.is_some() != (protocol == Protocol::AvrProgrammer) {
+            return Err(Error::new(
+                2,
+                "--programmer and --protocol avr-programmer must agree",
+            ));
+        }
+        if args.probe.is_some() && !matches!(protocol, Protocol::Swd | Protocol::Jtag) {
+            return Err(Error::new(2, "--probe requires swd or jtag"));
+        }
+    }
+    let cancel = interruptible()?;
+    let result = (|| {
+        let target = if args.programmer.is_some() {
+            Device::explicit_port(args.selector.port.as_deref().expect("clap requires port"))
+        } else {
+            let snapshot = devices::scan()?;
+            if let Some(probe) = args.probe {
+                devices::by_id(&snapshot, &format!("probe:{probe}"))?.clone()
+            } else {
+                manual_selection(&args.selector, &snapshot)?.expect("checked selector")
+            }
+        };
+        flash::mcu_info::inspect(
+            target,
+            board,
+            args.protocol,
+            args.programmer.as_deref(),
+            args.allow_reset,
+            &cancel,
+            |progress| eprintln!("{}", progress.message),
+        )
+    })()
+    .map_err(|error| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, error))?;
+    let text = result.text();
+    Ok(Output::new(result, text))
 }
 
 pub(crate) fn relevant(device: &Device) -> bool {

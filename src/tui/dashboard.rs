@@ -92,6 +92,7 @@ impl App {
             Screen::Monitor
             | Screen::Programmers
             | Screen::Diagnostics
+            | Screen::McuInfo
             | Screen::Devices
             | Screen::Identify
             | Screen::Ports
@@ -143,10 +144,14 @@ impl App {
         let rows = devices
             .iter()
             .map(|device| {
-                let name = self.device_name(device);
+                let name = if self.purpose == Purpose::Rename {
+                    device.name.clone()
+                } else {
+                    self.device_name(device)
+                };
                 let processor = self
-                    .detected_board(device)
-                    .map_or("Unknown", |board| board.mcu.as_str());
+                    .device_processor(device)
+                    .map_or("Unknown", |(mcu, _)| mcu);
                 let port = match self.device_availability(device) {
                     Ok(()) => endpoint(device),
                     Err(_) => format!("{} · Unavailable", endpoint(device)),
@@ -209,8 +214,10 @@ impl App {
                     ("Board", self.device_name(device)),
                     (
                         "Processor",
-                        self.detected_board(device)
-                            .map_or_else(|| "Unknown".into(), |board| board.mcu.clone()),
+                        self.device_processor(device).map_or_else(
+                            || "Unknown".into(),
+                            |(mcu, source)| format!("{mcu} · {source}"),
+                        ),
                     ),
                     (
                         "USB",
@@ -376,6 +383,21 @@ impl App {
     }
 
     pub(super) fn render_review(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.purpose == Purpose::Rename {
+            let mut rows = self.target_details();
+            if let Some(device) = &self.device {
+                rows.push(("Old product", device.name.clone()));
+            }
+            if let Ok(product) = flash::klipper_product_name(self.input.value.trim()) {
+                rows.push(("New product", product));
+            }
+            rows.push((
+                "Action",
+                "Restart into SAM-BA and update the installed firmware".into(),
+            ));
+            details(frame, area, "Review USB name", rows);
+            return;
+        }
         if matches!(self.purpose, Purpose::Monitor | Purpose::Reset) {
             let mut rows = self.target_details();
             if self.purpose == Purpose::Monitor {
@@ -482,6 +504,27 @@ impl App {
     }
 
     pub(super) fn render_upload(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.purpose == Purpose::McuInfo {
+            let mut rows = self.target_details();
+            let action = self
+                .progress
+                .as_ref()
+                .map_or("Connecting", |progress| progress.message.as_str());
+            rows.push(("Phase", action.into()));
+            details(frame, area, "Reading MCU info", rows);
+            return;
+        }
+        if self.purpose == Purpose::Rename {
+            let mut rows = self.target_details();
+            if let Some(progress) = &self.progress {
+                rows.push(("Phase", progress.message.clone()));
+                if let Some(fraction) = progress.fraction {
+                    rows.push(("Progress", format!("{:.0}%", fraction * 100.0)));
+                }
+            }
+            details(frame, area, "Updating USB name", rows);
+            return;
+        }
         if self.purpose == Purpose::Reset {
             let mut rows = self.target_details();
             rows.push(("Phase", "Resetting controller".into()));
@@ -586,8 +629,11 @@ impl App {
     pub(super) fn render_result(&self, frame: &mut Frame<'_>, area: Rect) {
         if matches!(self.purpose, Purpose::Reset | Purpose::Rename) {
             let mut rows = self.target_details();
-            if self.purpose == Purpose::Rename && self.operation_succeeded == Some(true) {
-                rows.push(("Name", self.input.trim().to_owned()));
+            if self.purpose == Purpose::Rename
+                && self.operation_succeeded == Some(true)
+                && let Some(device) = &self.device
+            {
+                rows.push(("USB product", device.name.clone()));
             }
             details(
                 frame,

@@ -16,7 +16,7 @@ pub(super) fn boot_candidate(
             device.location == target.location
                 && device.boot_ready(protocol)
                 && device.compatible_protocol(board, protocol)
-                && device.ports.len() == 1
+                && (protocol == Protocol::Picoboot || device.ports.len() == 1)
         })
         .collect();
     match candidates.as_slice() {
@@ -98,5 +98,45 @@ mod tests {
         );
         assert!(boot_candidate(&[boot.clone(), boot], &target, board, Protocol::Avr109).is_err());
         assert!(boot_candidate(&[], &Device::default(), board, Protocol::Avr109).is_err());
+    }
+
+    #[test]
+    fn picoboot_transition_requires_the_same_usb_location_without_a_serial_port() -> Result<()> {
+        let board = crate::boards::get("pico")?;
+        let target = Device {
+            location: Some("usb:1:2".into()),
+            ..Device::default()
+        };
+        let unrelated = Device {
+            location: Some("usb:1:3".into()),
+            boot_protocol: Some(Protocol::Uf2),
+            board_candidates: vec![board.id.clone()],
+            vid: Some(0x2e8a),
+            pid: Some(0x0003),
+            ..Device::default()
+        };
+        let selected = Device {
+            location: target.location.clone(),
+            ..unrelated.clone()
+        };
+        assert_eq!(
+            boot_candidate(
+                &[unrelated, selected.clone()],
+                &target,
+                board,
+                Protocol::Picoboot
+            )?,
+            Some(selected.clone())
+        );
+        assert!(
+            boot_candidate(
+                &[selected.clone(), selected],
+                &target,
+                board,
+                Protocol::Picoboot
+            )
+            .is_err()
+        );
+        Ok(())
     }
 }

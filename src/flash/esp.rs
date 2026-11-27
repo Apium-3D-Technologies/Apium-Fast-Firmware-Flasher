@@ -2,13 +2,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use espflash::{
+    command::{Command, CommandType},
     connection::{Connection, Port, ResetAfterOperation, ResetBeforeOperation},
-    flasher::{FlashSize, Flasher},
+    flasher::{FlashSize, Flasher, SpiAttachParams},
     image_format::Segment,
     target::{Chip, ProgressCallbacks},
 };
 use serialport::UsbPortInfo;
 
+use super::mcu_info::Report;
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::devices::Device;
 
@@ -223,11 +225,16 @@ pub(super) fn connect(target: &Device, before: ResetBeforeOperation) -> Result<C
 }
 
 pub(super) fn flash_size(connection: &mut Connection, chip: Chip) -> Result<FlashSize> {
+    FlashSize::from_detected((jedec_id(connection, chip)? >> 16) as u8)
+        .context("ESP flash capacity could not be confirmed")
+}
+
+fn jedec_id(connection: &mut Connection, chip: Chip) -> Result<u32> {
     let spi = chip.spi_registers();
     let (length_register, length) = spi
         .miso_length()
         .map_or((spi.usr1(), 23 << 8), |addr| (addr, 23));
-    let jedec = read_jedec(
+    read_jedec(
         connection,
         spi.cmd(),
         spi.w0(),
@@ -237,9 +244,244 @@ pub(super) fn flash_size(connection: &mut Connection, chip: Chip) -> Result<Flas
             (spi.usr2(), (7 << 28) | 0x9f),
             (spi.w0(), 0),
         ],
-    )?;
-    FlashSize::from_detected((jedec >> 16) as u8)
-        .context("ESP flash capacity could not be confirmed")
+    )
+}
+
+pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> Result<()> {
+    let mut connection = connect(target, ResetBeforeOperation::DefaultReset)?;
+    connection.begin().context("Could not connect to the ESP ROM. Hold BOOT while resetting if automatic entry is unavailable")?;
+    job.check()?;
+    if super::esp8266::identify(&mut connection).unwrap_or(false) {
+        return super::esp8266::mcu_info(&mut connection, job, report);
+    }
+    let security = connection.security_info(false);
+    let chip = security
+        .as_ref()
+        .ok()
+        .and_then(|info| info.chip_id)
+        .and_then(|id| u16::try_from(id).ok())
+        .and_then(|id| Chip::try_from(id).ok());
+    let chip = match chip {
+        Some(chip) => Some(chip),
+        None => match connection.detect_chip(false) {
+            Ok(chip) => Some(chip),
+            Err(error) if security.is_ok() => {
+                report.missing("controller", format!("{error:#}"));
+                None
+            }
+            Err(error) => return Err(error.into()),
+        },
+    };
+    if let Some(chip) = chip {
+        let name = chip.to_string();
+        report.check_controller(&name);
+        report.add("controller", "rom_response", name);
+    }
+    let restricted = security
+        .as_ref()
+        .is_ok_and(|info| info.flags & (1 << 2) != 0);
+    match security {
+        Ok(info) => {
+            report.add("secure_boot", "rom_response", info.flags & 1 != 0);
+            report.add(
+                "flash_encryption",
+                "rom_response",
+                info.flash_crypt_cnt.count_ones() % 2 != 0,
+            );
+            report.add("secure_download_mode", "rom_response", restricted);
+            report.add(
+                "security_flags",
+                "rom_response",
+                format!("0x{:08x}", info.flags),
+            );
+            if let Some(id) = info.chip_id {
+                report.add("device_id", "rom_response", id);
+            }
+            if let Some(eco) = info.eco_version {
+                report.add("eco_version", "rom_response", eco);
+            }
+        }
+        Err(_) if chip == Some(Chip::Esp32) => {
+            job.check()?;
+            report.read(
+                "secure_boot",
+                "factory_efuse",
+                connection
+                    .read_reg(0x3ff5_a018)
+                    .map(|boot| boot & 0x30 != 0)
+                    .map_err(Into::into),
+            );
+            job.check()?;
+            report.read(
+                "flash_encryption",
+                "factory_efuse",
+                connection
+                    .read_reg(0x3ff5_a000)
+                    .map(|crypt| ((crypt >> 20) & 0x7f).count_ones() % 2 != 0)
+                    .map_err(Into::into),
+            );
+            report.missing(
+                "secure_download_mode",
+                "The original ESP32 ROM has no secure download status command",
+            );
+        }
+        Err(error) => {
+            for key in ["secure_boot", "flash_encryption", "secure_download_mode"] {
+                report.missing(key, format!("{error:#}"));
+            }
+        }
+    }
+    let supported = chip.filter(|chip| {
+        matches!(
+            chip,
+            Chip::Esp32
+                | Chip::Esp32s2
+                | Chip::Esp32s3
+                | Chip::Esp32c3
+                | Chip::Esp32c6
+                | Chip::Esp32h2
+        )
+    });
+    let Some(chip) = supported.filter(|_| !restricted) else {
+        let reason = if restricted {
+            "Secure download mode restricts ROM register access"
+        } else {
+            "AFK has no registered information map for this ESP chip"
+        };
+        for key in [
+            "revision",
+            "package_code",
+            "factory_mac",
+            "crystal_frequency",
+            "chip_features",
+            "flash_jedec_id",
+            "flash_capacity_bytes",
+        ] {
+            report.missing(key, reason);
+        }
+        return Ok(());
+    };
+    job.check()?;
+    report.read(
+        "revision",
+        "factory_efuse",
+        chip.revision(&mut connection)
+            .map(|(major, minor)| format!("{major}.{minor}"))
+            .map_err(Into::into),
+    );
+    job.check()?;
+    report.read(
+        "package_code",
+        "factory_efuse",
+        package_code(chip, &mut connection),
+    );
+    job.check()?;
+    report.read(
+        "factory_mac",
+        "factory_efuse",
+        chip.mac_address(&mut connection).map_err(Into::into),
+    );
+    job.check()?;
+    if chip == Chip::Esp32 {
+        report.read(
+            "crystal_frequency",
+            "chip_register",
+            chip.xtal_frequency(&mut connection)
+                .map(|value| value.to_string())
+                .map_err(Into::into),
+        );
+    } else {
+        report.missing(
+            "crystal_frequency",
+            "The current ESP library only supplies a nominal crystal frequency for this chip",
+        );
+    }
+    job.check()?;
+    if matches!(chip, Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3) {
+        report.read(
+            "chip_features",
+            "factory_efuse",
+            chip.chip_features(&mut connection).map_err(Into::into),
+        );
+    } else {
+        // These chips expose the in-package flash SKU in a public factory field.
+        let (word, shift) = match chip {
+            Chip::Esp32c3 => (3, 27),
+            Chip::Esp32c6 => (4, 0),
+            Chip::Esp32h2 => (3, 24),
+            _ => unreachable!("filtered above"),
+        };
+        report.read(
+            "embedded_flash_code",
+            "factory_efuse",
+            chip.read_efuse_raw(&mut connection, 1, word)
+                .map(|value| (value >> shift) & 7)
+                .map_err(Into::into),
+        );
+    }
+    job.check()?;
+    match info_jedec_id(&mut connection, chip, job) {
+        Ok(id) => {
+            report.add(
+                "flash_jedec_id",
+                "external_flash",
+                super::mcu_info::hex(&id.to_le_bytes()[..3]),
+            );
+            report.read(
+                "flash_capacity_bytes",
+                "external_flash",
+                FlashSize::from_detected((id >> 16) as u8)
+                    .map(FlashSize::size)
+                    .map_err(Into::into),
+            );
+        }
+        Err(error) => {
+            for key in ["flash_jedec_id", "flash_capacity_bytes"] {
+                report.missing(key, format!("{error:#}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn info_jedec_id(connection: &mut Connection, chip: Chip, job: &Job<'_>) -> Result<u32> {
+    let mut result = jedec_id(connection, chip);
+    for spi_params in [SpiAttachParams::default(), SpiAttachParams::esp32_pico_d4()] {
+        if result.is_ok() {
+            break;
+        }
+        job.check()?;
+        // Attach the ROM's SPI peripheral without starting a write or erase command.
+        result = connection
+            .with_timeout(CommandType::SpiAttach.timeout(), |connection| {
+                connection.command(Command::SpiAttach { spi_params })
+            })
+            .map_err(anyhow::Error::from)
+            .and_then(|_| jedec_id(connection, chip));
+        if chip != Chip::Esp32 {
+            break;
+        }
+    }
+    result
+}
+
+fn package_code(chip: Chip, connection: &mut Connection) -> Result<u32> {
+    // Public package fields from the matching Espressif esptool target definitions.
+    let (block, word, offset, mask) = match chip {
+        Chip::Esp32 => (0, 3, 9, 7),
+        Chip::Esp32s2 => (1, 4, 0, 15),
+        Chip::Esp32s3 | Chip::Esp32c3 => (1, 3, 21, 7),
+        Chip::Esp32c6 => (1, 3, 24, 7),
+        Chip::Esp32h2 => (1, 4, 0, 7),
+        _ => anyhow::bail!("No public package-code mapping for this ESP chip"),
+    };
+    let data = chip.read_efuse_raw(connection, block, word)?;
+    Ok(((data >> offset) & mask)
+        | if chip == Chip::Esp32 {
+            ((data >> 2) & 1) << 3
+        } else {
+            0
+        })
 }
 
 pub(super) fn read_jedec(

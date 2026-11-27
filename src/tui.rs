@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -38,6 +38,7 @@ use crate::{
 mod dashboard;
 mod home;
 mod logo;
+mod mcu_info;
 mod navigation;
 mod path_input;
 
@@ -61,6 +62,7 @@ enum Screen {
     Monitor,
     Programmers,
     Diagnostics,
+    McuInfo,
     Identify,
     Ports,
     Profiles,
@@ -82,6 +84,7 @@ enum Purpose {
     Reset,
     Monitor,
     Rename,
+    McuInfo,
 }
 
 #[derive(Clone)]
@@ -91,7 +94,7 @@ enum Edit {
     MonitorBaud,
     MonitorLog,
     Baud,
-    Alias(Option<String>, Box<Device>),
+    UsbName,
     Segment(PathBuf),
     SaveReport,
 }
@@ -110,8 +113,9 @@ enum Message {
     Finished(u64, Result<flash::Report, flash::Failure>),
     EraseFinished(u64, Result<flash::EraseReport, flash::Failure>),
     ResetFinished(u64, Result<String>),
+    RenameFinished(u64, Result<Device>),
     BootFinished(u64, Result<flash::BootReport>),
-    Inspected(u64, Result<flash::IdentityReport>),
+    Inspected(u64, Result<flash::mcu_info::Report>),
 }
 
 struct App {
@@ -143,13 +147,14 @@ struct App {
     pending: u64,
     prepared: Option<Prepared>,
     edit: Option<Edit>,
-    input: String,
+    input: PathInput,
     status: String,
     progress: Option<Progress>,
     report: Option<flash::Report>,
     last_failure: Option<flash::Failure>,
-    inspection_target: Option<Device>,
-    inspection_protocol: Option<Protocol>,
+    mcu_info_result: Option<String>,
+    mcu_info_max_scroll: std::cell::Cell<u16>,
+    inspected_processor: Option<(Device, String)>,
     repeat_firmware: bool,
     upload_started: Option<Instant>,
     upload_elapsed: Option<Duration>,
@@ -220,13 +225,14 @@ impl App {
             pending: 0,
             prepared: None,
             edit: None,
-            input: String::new(),
+            input: PathInput::default(),
             status,
             progress: None,
             report: None,
             last_failure: None,
-            inspection_target: None,
-            inspection_protocol: None,
+            mcu_info_result: None,
+            mcu_info_max_scroll: std::cell::Cell::new(0),
+            inspected_processor: None,
             repeat_firmware: false,
             upload_started: None,
             upload_elapsed: None,
@@ -276,28 +282,36 @@ impl App {
         crate::detection::board(device)
     }
 
+    fn device_processor(&self, device: &Device) -> Option<(&str, &'static str)> {
+        if let Some((target, processor)) = &self.inspected_processor
+            && (target.same_attachment(device)
+                || (target.location.is_some()
+                    && target.location == device.location
+                    && target.serial.is_some()
+                    && target.serial == device.serial
+                    && (target.vid, target.pid) == (device.vid, device.pid)))
+        {
+            return Some((processor, "Chip readback"));
+        }
+        crate::detection::processor(device)
+    }
+
     fn message(&mut self, message: Message) {
         match message {
             Message::Inspected(id, result) if self.operation == Some(id) => {
-                self.inspection_target = None;
+                self.finish_mcu_info(result);
+            }
+            Message::RenameFinished(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
-                self.diagnostics = match result {
-                    Ok(report) => {
-                        let controllers = report.controller_candidates.join(", ");
-                        let boards = report.board_candidates.join(", ");
-                        let identity = report.silicon_id.as_deref().unwrap_or("Unavailable");
-                        let capacity = report
-                            .flash_capacity
-                            .map_or_else(|| "Unknown".into(), |n| format!("{n} bytes"));
-                        format!(
-                            "Connection: {}\nEvidence: {}\nSilicon ID: {identity}\nFlash: {capacity}\nController candidates: {controllers}\nBoard candidates: {boards}",
-                            report.device,
-                            report.source.replace('_', " ")
-                        )
+                self.operation_succeeded = Some(result.is_ok());
+                self.status = match result {
+                    Ok(device) => {
+                        let name = device.name.clone();
+                        self.device = Some(device);
+                        format!("Verified USB product name: {name}")
                     }
                     Err(error) => format!("{error:#}"),
                 };
-                self.set_screen(Screen::Diagnostics);
             }
             Message::EraseFinished(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
@@ -344,6 +358,10 @@ impl App {
                 };
             }
             Message::OperationFailed(id) if self.operation == Some(id) => {
+                if self.purpose == Purpose::McuInfo {
+                    self.finish_mcu_info(Err(anyhow!("MCU information read stopped unexpectedly. Reconnect the target before retrying.")));
+                    return;
+                }
                 self.finish_operation();
                 self.operation_succeeded = Some(false);
                 self.monitor_resume = None;
@@ -512,6 +530,7 @@ impl App {
             Purpose::Monitor => Operation::Monitor,
             Purpose::Bootloader => Operation::Bootloader,
             Purpose::Rename => Operation::Rename,
+            Purpose::McuInfo => Operation::McuInfo,
         }
     }
 
@@ -703,65 +722,11 @@ impl App {
             if let Some(target) = self.device.clone() {
                 self.start_monitor(target);
             }
+        } else if self.purpose == Purpose::McuInfo {
+            self.select_mcu_info_target();
         } else {
             self.choose_profile(true);
         }
-    }
-
-    fn stage_inspection(&mut self) {
-        let Some(target) = self.visible_devices().get(self.index).map(|d| (*d).clone()) else {
-            return;
-        };
-        if target.ports.len() > 1 && target.boot_protocol.is_none() {
-            self.inspection_target = Some(target.clone());
-            self.device = Some(target);
-            self.set_screen(Screen::Ports);
-            return;
-        }
-        self.show_inspection_review(target);
-    }
-
-    fn show_inspection_review(&mut self, target: Device) {
-        self.inspection_protocol = None;
-        self.inspection_target = Some(target.clone());
-        self.diagnostics = format!(
-            "{}\n{}\n\nReading through a serial port or probe can interrupt the application. Isolate any connected loads before proceeding.",
-            self.device_name(&target),
-            target.id
-        );
-        self.set_screen(Screen::Diagnostics);
-        self.status = "Enter reads MCU identity. Esc returns to devices.".into();
-        if self.can_choose_inspection_protocol() {
-            self.status = "Choose ESP ROM or STM32 ROM UART for this serial adapter.".into();
-        }
-    }
-
-    fn can_choose_inspection_protocol(&self) -> bool {
-        self.inspection_target.as_ref().is_some_and(|target| {
-            !target.ports.is_empty()
-                && target.boot_protocol.is_none()
-                && crate::detection::board(target).is_none()
-        })
-    }
-
-    fn inspect_selected(&mut self) {
-        let Some(target) = self.inspection_target.take() else {
-            return;
-        };
-        let protocol = self.inspection_protocol.take();
-        let operation = self.begin_operation();
-        let sender = self.sender.clone();
-        let cancel = self.cancel.clone();
-        self.status = "Reading MCU identity…".into();
-        self.spawn_operation(
-            operation,
-            move || {
-                flash::inspect(target, None, protocol, true, None, &cancel, |progress| {
-                    let _ = sender.send(Message::Progress(operation, progress));
-                })
-            },
-            Message::Inspected,
-        );
     }
 
     fn choose_profile(&mut self, use_detection: bool) {
@@ -807,6 +772,11 @@ impl App {
 
     fn select_board(&mut self, board: &'static Board) {
         if self.operation_active() {
+            return;
+        }
+        if self.purpose == Purpose::McuInfo {
+            self.board = Some(board);
+            self.show_mcu_info_review();
             return;
         }
         if self.purpose == Purpose::Bootloader {
@@ -1130,11 +1100,11 @@ impl App {
         self.return_to = self.screen;
         self.set_screen(Screen::Input);
         self.edit = Some(edit);
-        self.input = value;
+        self.input = PathInput::at_end(value);
     }
 
     fn apply_input(&mut self) -> Result<()> {
-        let input = self.input.trim();
+        let input = self.input.value.trim();
         let edit = self
             .edit
             .clone()
@@ -1162,23 +1132,14 @@ impl App {
                 };
                 self.set_screen(Screen::Advanced);
             }
-            Edit::Alias(existing, device) => {
-                let snapshot = devices::scan()?;
-                let current = device.revalidate(&snapshot)?;
-                if let Some(existing) = existing {
-                    if existing != input {
-                        aliases::rename(&existing, input)?;
-                    }
-                } else {
-                    aliases::set(input, &current, &snapshot)?;
-                }
-                self.aliases = aliases::load()?;
-                let status = format!("Saved device name: {input}");
-                self.board = self.detected_board(&device);
-                self.device = Some(*device);
-                self.operation_succeeded = Some(true);
-                self.set_screen(Screen::Result);
-                self.status = status;
+            Edit::UsbName => {
+                let target = self.device.as_ref().context("Select a Klipper device")?;
+                anyhow::ensure!(
+                    input != flash::klipper_board_name(&target.name),
+                    "Enter a different board name."
+                );
+                flash::klipper_product_name(input)?;
+                self.set_screen(Screen::Review);
             }
             Edit::ProgrammerPort(programmer) => {
                 anyhow::ensure!(!input.is_empty(), "Enter a programmer port");
@@ -1276,10 +1237,11 @@ impl App {
         }
         if key.code == KeyCode::Esc {
             if self.operation_active() {
-                if self
-                    .progress
-                    .as_ref()
-                    .is_some_and(|p| p.stage == flash::Stage::WaitingForBootloader)
+                if self.purpose == Purpose::McuInfo
+                    || self
+                        .progress
+                        .as_ref()
+                        .is_some_and(|p| p.stage == flash::Stage::WaitingForBootloader)
                 {
                     self.cancel.request();
                 }
@@ -1354,29 +1316,24 @@ impl App {
             return false;
         }
         if self.screen == Screen::Input {
-            match key.code {
-                KeyCode::Backspace => {
-                    self.input.pop();
+            if key.code == KeyCode::Enter {
+                if let Err(error) = self.apply_input() {
+                    self.status = format!("{error:#}");
                 }
-                KeyCode::Enter => {
-                    if let Err(error) = self.apply_input() {
-                        self.status = format!("{error:#}");
-                    }
-                }
-                KeyCode::Char(character)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.input.push(character)
-                }
-                _ => {}
+            } else {
+                self.input.edit(key);
             }
             return false;
         }
         if key.code == KeyCode::Char('?') && self.screen != Screen::Help {
             self.return_to = self.screen;
             self.screen = Screen::Help;
+            return false;
+        }
+        if self.screen == Screen::McuInfo
+            && self.mcu_info_result.is_some()
+            && self.scroll_mcu_info(key.code)
+        {
             return false;
         }
         match key.code {
@@ -1430,7 +1387,7 @@ impl App {
             (Screen::Home, KeyCode::Char('m' | 'M')) => self.open_home_item(3),
             (Screen::Home, KeyCode::Char('b' | 'B')) => self.open_home_item(4),
             (Screen::Home, KeyCode::Char('n' | 'N')) => self.open_home_item(5),
-            (Screen::Home, KeyCode::Char('s' | 'S')) => self.open_home_item(6),
+            (Screen::Home, KeyCode::Char('s' | 'S')) => self.open_home_item(7),
             (Screen::Devices, KeyCode::Char('m' | 'M'))
                 if self.purpose == Purpose::Monitor && self.can_select_device() =>
             {
@@ -1440,7 +1397,6 @@ impl App {
                 self.open_monitor()
             }
             (Screen::Devices, KeyCode::Char('d' | 'D')) if self.purpose != Purpose::Rename => {
-                self.inspection_target = None;
                 self.diagnostics = match crate::diagnostics::doctor(false, None)
                     .map(|r| crate::diagnostics::summary(&r))
                 {
@@ -1449,29 +1405,40 @@ impl App {
                 };
                 self.set_screen(Screen::Diagnostics);
             }
-            (Screen::Devices, KeyCode::Char('v' | 'V')) if self.purpose != Purpose::Rename => {
-                self.stage_inspection();
-            }
-            (Screen::Diagnostics, KeyCode::Enter) if key.kind == KeyEventKind::Press => {
-                if !self.can_choose_inspection_protocol() || self.inspection_protocol.is_some() {
-                    self.inspect_selected();
-                }
-            }
-            (Screen::Diagnostics, KeyCode::Char('e' | 'E' | 's' | 'S'))
-                if self.can_choose_inspection_protocol() =>
+            (Screen::McuInfo, KeyCode::Enter)
+                if key.kind == KeyEventKind::Press && self.can_read_mcu_info() =>
             {
-                self.inspection_protocol = Some(if matches!(key.code, KeyCode::Char('e' | 'E')) {
+                self.read_mcu_info();
+            }
+            (Screen::McuInfo, KeyCode::Char('e' | 'E' | 's' | 'S'))
+                if self.can_choose_mcu_serial() =>
+            {
+                self.settings.protocol = Some(if matches!(key.code, KeyCode::Char('e' | 'E')) {
                     Protocol::Esp
                 } else {
                     Protocol::Stm32Uart
                 });
-                self.status = format!(
-                    "{} selected. Enter starts the check.",
-                    self.inspection_protocol.unwrap().name()
-                );
+                self.show_mcu_info_review();
+            }
+            (Screen::McuInfo, KeyCode::Char('j' | 'J')) if self.can_choose_mcu_debug() => {
+                self.settings.protocol = Some(if self.settings.protocol == Some(Protocol::Jtag) {
+                    Protocol::Swd
+                } else {
+                    Protocol::Jtag
+                });
+                self.show_mcu_info_review();
+            }
+            (Screen::McuInfo, KeyCode::Char('b' | 'B')) if self.can_choose_mcu_profile() => {
+                if self.can_choose_mcu_serial() {
+                    self.settings.protocol = None;
+                }
+                self.choose_profile(false);
             }
             (Screen::Devices, KeyCode::Char('p' | 'P'))
-                if matches!(self.purpose, Purpose::Flash | Purpose::Erase) =>
+                if matches!(
+                    self.purpose,
+                    Purpose::Flash | Purpose::Erase | Purpose::McuInfo
+                ) =>
             {
                 match flash::avr::programmers() {
                     Ok(programmers) => {
@@ -1483,7 +1450,12 @@ impl App {
             }
             (Screen::Programmers, KeyCode::Enter) => {
                 if let Some(programmer) = self.programmers.get(self.index) {
-                    self.start_input(Edit::ProgrammerPort(programmer.id.clone()), "usb".into());
+                    let default = if self.purpose == Purpose::McuInfo {
+                        ""
+                    } else {
+                        "usb"
+                    };
+                    self.start_input(Edit::ProgrammerPort(programmer.id.clone()), default.into());
                 }
             }
             (Screen::Devices, KeyCode::Char('i' | 'I' | 's' | 'S'))
@@ -1513,7 +1485,8 @@ impl App {
                     | Purpose::Reset
                     | Purpose::Erase
                     | Purpose::Bootloader
-                    | Purpose::Monitor => {
+                    | Purpose::Monitor
+                    | Purpose::McuInfo => {
                         let selected = self.visible_devices().get(self.index).map(|d| (*d).clone());
                         self.select_device(selected);
                     }
@@ -1533,12 +1506,7 @@ impl App {
                     && let Some(path) = device.ports.get(self.index).cloned()
                 {
                     device.ports = vec![path];
-                    if self.inspection_target.take().is_some() {
-                        let selected = self.device.take().expect("selected port");
-                        self.show_inspection_review(selected);
-                    } else {
-                        self.select_device(self.device.clone());
-                    }
+                    self.select_device(self.device.clone());
                 }
             }
             (Screen::Profiles, KeyCode::Enter) => {
@@ -1574,6 +1542,7 @@ impl App {
                 match self.purpose {
                     Purpose::Bootloader => self.start_bootloader(),
                     Purpose::Reset => self.start_reset(),
+                    Purpose::Rename => self.start_device_rename(),
                     Purpose::Monitor => {
                         if let Some(target) = self.device.clone() {
                             self.start_monitor(target);
@@ -1756,6 +1725,14 @@ impl App {
             return "Stopping safely. Waiting for the current transfer before quitting.".into();
         }
         if self.operation_active() {
+            if self.purpose == Purpose::McuInfo {
+                return if self.cancel.requested() {
+                    "Stopping MCU read after the current transfer."
+                } else {
+                    "Reading the selected MCU."
+                }
+                .into();
+            }
             if self
                 .progress
                 .as_ref()
@@ -1812,10 +1789,16 @@ impl App {
                 "No matching files. Open a folder or enter a path."
             }
             Screen::Files => FILE_HINT,
+            Screen::Review if self.purpose == Purpose::Rename => {
+                "Press [ENTER] to write the new name to the device."
+            }
             Screen::Review if self.prepared.is_none() => "Validating firmware…",
             Screen::Review => "Press [ENTER] to upload.",
             Screen::Advanced => "Choose a setting to edit.",
             Screen::Input => match &self.edit {
+                Some(Edit::ProgrammerPort(_)) if self.purpose == Purpose::McuInfo => {
+                    "Enter an exact serial path or a qualified USB programmer port."
+                }
                 Some(Edit::ProgrammerPort(_)) => "Enter usb[:serial] or a serial path.",
                 Some(Edit::Offset | Edit::Baud) => "Leave empty for automatic settings.",
                 Some(Edit::MonitorLog) => "Leave empty to disable logging.",
@@ -1852,6 +1835,7 @@ impl App {
                 Purpose::Monitor => "Monitor",
                 Purpose::Bootloader => "Bootloader",
                 Purpose::Rename => "Rename Device",
+                Purpose::McuInfo => "MCU Info",
             }),
         }
     }
@@ -2027,6 +2011,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
+            Screen::McuInfo => self.render_mcu_info(frame, area),
             Screen::Devices => self.render_devices(frame, area),
             Screen::Identify => self.render_identify(frame, area),
             Screen::Ports => self.render_list(
@@ -2096,12 +2081,19 @@ impl App {
                     Some(Edit::MonitorLog) => "Log path",
                     Some(Edit::Offset) => "Flash address",
                     Some(Edit::Baud) => "Baud rate",
-                    Some(Edit::Alias(..)) => "Device name",
+                    Some(Edit::UsbName) => "Klipper board name",
                     Some(Edit::Segment(_)) => "ESP segment address",
                     Some(Edit::SaveReport) => "Report path",
                     None => "Input",
                 };
-                render_text(frame, area, title, &format!("{}_", self.input));
+                let block = panel(title);
+                let inner = block.inner(area);
+                let (value, cursor) = self.input.visible(inner.width);
+                frame.render_widget(block, area);
+                frame.render_widget(Paragraph::new(value), inner);
+                if inner.width != 0 && inner.height != 0 {
+                    frame.set_cursor_position((inner.x + cursor, inner.y));
+                }
             }
             Screen::Upload => self.render_upload(frame, area),
             Screen::Result => self.render_result(frame, area),
@@ -2185,7 +2177,9 @@ impl App {
             return vec!["[N] Continue", "[Y] Stop and quit"];
         }
         if self.operation_active() {
-            if self
+            if self.purpose == Purpose::McuInfo {
+                keys.push("[ESC] Cancel read");
+            } else if self
                 .progress
                 .as_ref()
                 .is_some_and(|p| p.stage == flash::Stage::WaitingForBootloader)
@@ -2204,6 +2198,7 @@ impl App {
                         Purpose::Bootloader => "[ENTER] Bootloader",
                         Purpose::Monitor => "[ENTER] Monitor",
                         Purpose::Rename => "[ENTER] Rename",
+                        Purpose::McuInfo => "[ENTER] Select",
                     });
                 }
                 if self.can_select_device()
@@ -2226,9 +2221,9 @@ impl App {
                 }
                 if self.purpose != Purpose::Rename {
                     keys.push("[D] Diagnose");
-                    if self.index < self.visible_devices().len() {
-                        keys.push("[V] Check MCU");
-                    }
+                }
+                if self.purpose == Purpose::McuInfo {
+                    keys.push("[P] Programmer");
                 }
                 keys.push("[ESC] Home");
             }
@@ -2307,6 +2302,7 @@ impl App {
                     Purpose::Bootloader => keys.push("[ENTER] Bootloader"),
                     Purpose::Reset => keys.push("[ENTER] Reset"),
                     Purpose::Monitor => keys.push("[ENTER] Monitor"),
+                    Purpose::Rename => keys.push("[ENTER] Write name"),
                     _ => {
                         if self.prepared.is_some() {
                             keys.push("[ENTER] Upload");
@@ -2343,7 +2339,11 @@ impl App {
             }
             Screen::Input => {
                 if self.edit.is_some() {
-                    keys.push("[ENTER] Save");
+                    keys.push(if matches!(self.edit, Some(Edit::UsbName)) {
+                        "[ENTER] Review"
+                    } else {
+                        "[ENTER] Save"
+                    });
                 }
                 keys.push("[ESC] Back");
             }
@@ -2362,18 +2362,8 @@ impl App {
                     keys.push("[M] Monitor");
                 }
             }
-            Screen::Diagnostics => {
-                let choose = self.can_choose_inspection_protocol();
-                if choose {
-                    keys.extend(["[E] ESP ROM", "[S] STM32 ROM UART"]);
-                }
-                if self.inspection_target.is_some()
-                    && (!choose || self.inspection_protocol.is_some())
-                {
-                    keys.push("[ENTER] Read MCU");
-                }
-                keys.push("[ESC] Back");
-            }
+            Screen::Diagnostics => keys.push("[ESC] Back"),
+            Screen::McuInfo => keys.extend(self.mcu_info_shortcuts()),
             Screen::Help => keys.push("[ESC] Back"),
         }
         if self.klipper_owns_target
@@ -2590,7 +2580,7 @@ fn event_loop(
                                 app.monitor_input.push_str(&clean_path_label(&text));
                             }
                         } else if app.screen == Screen::Input {
-                            app.input.push_str(&clean_path_label(&text));
+                            app.input.insert(&clean_path_label(&text));
                         }
                     }
                     _ => {}
@@ -2667,6 +2657,15 @@ mod tests {
         app
     }
 
+    fn klipper_due(device: &mut Device) {
+        device.name = "P400_Printhead_Motherboard_sam3x8e".into();
+        device.vid = Some(0x1d50);
+        device.pid = Some(0x614e);
+        device.usb_manufacturer = Some("Klipper".into());
+        device.board_candidates = vec!["arduino-due-native".into()];
+        device.ports.truncate(1);
+    }
+
     #[test]
     fn select_then_enter_confirms_the_highlighted_device() {
         let mut app = verification_app();
@@ -2704,6 +2703,7 @@ mod tests {
     fn bootloader_is_only_opened_from_home_and_name_shortcut_opens_input() {
         let mut app = verification_app();
         app.purpose = Purpose::Rename;
+        klipper_due(&mut app.devices[0]);
         app.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
         assert!(app.screen == Screen::Input);
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -2736,6 +2736,7 @@ mod tests {
         assert!(app.screen == Screen::Devices);
 
         app.purpose = Purpose::Rename;
+        klipper_due(&mut app.devices[0]);
         assert_eq!(app.shortcuts(), ["[ESC] Home", "[ENTER] Rename"]);
         app.key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
         assert!(app.screen == Screen::Devices && app.status.is_empty());
@@ -3062,6 +3063,7 @@ mod tests {
                 "Monitor",
                 "Bootloader",
                 "Rename Device",
+                "MCU Info",
                 "Settings"
             ]
         );
@@ -3136,23 +3138,108 @@ mod tests {
         app.index = 5;
         app.key(enter);
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Rename);
+        klipper_due(&mut app.devices[0]);
         app.key(enter);
-        assert!(app.screen == Screen::Input && matches!(app.edit, Some(Edit::Alias(..))));
+        assert!(app.screen == Screen::Input && matches!(app.edit, Some(Edit::UsbName)));
+        assert_eq!(app.input.value, "P400_Printhead_Motherboard");
 
         app.key(esc);
         app.key(esc);
         assert!(app.screen == Screen::Home && app.index == 5);
-        app.index = 6;
+        app.index = 7;
         app.key(enter);
         assert!(app.screen == Screen::Settings);
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 6);
+        assert!(app.screen == Screen::Home && app.index == 7);
         app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         app.key(esc);
         assert!(app.screen == Screen::Home && app.index == 3);
         let (sender, _) = mpsc::channel();
         let fresh = App::new(sender);
         assert_eq!(fresh.home_index, 0);
+    }
+
+    #[test]
+    fn editing_the_usb_name_requires_confirmation_before_restarting_the_device() {
+        let mut app = verification_app();
+        app.purpose = Purpose::Rename;
+        klipper_due(&mut app.devices[0]);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.key(enter);
+        assert!(app.screen == Screen::Input);
+        app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE));
+        app.key(enter);
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        assert_eq!(
+            flash::klipper_product_name(&app.input.value).unwrap(),
+            "XP400_Printhead_Motherboard_sam3x8e"
+        );
+    }
+
+    #[test]
+    fn mcu_info_selects_the_endpoint_and_waits_for_confirmation() {
+        let mut app = verification_app();
+        app.devices = vec![Device {
+            id: "adapter".into(),
+            ports: vec!["port-a".into(), "port-b".into()],
+            ..Device::default()
+        }];
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.open_home_item(6);
+        app.key(key(KeyCode::Enter));
+        assert!(app.screen == Screen::Ports);
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Enter));
+        assert!(app.screen == Screen::McuInfo);
+        assert_eq!(
+            app.device.as_ref().unwrap().ports,
+            [PathBuf::from("port-b")]
+        );
+        assert!(!app.can_read_mcu_info());
+        app.key(key(KeyCode::Enter));
+        assert!(!app.operation_active());
+        app.key(key(KeyCode::Char('s')));
+        assert!(app.can_read_mcu_info() && !app.operation_active());
+        assert_eq!(app.settings.protocol, Some(Protocol::Stm32Uart));
+
+        let operation = app.begin_operation();
+        app.key(key(KeyCode::Esc));
+        assert!(app.cancel.requested() && app.operation_active());
+        app.message(Message::Inspected(operation, Err(anyhow!("cancelled"))));
+        assert!(app.screen == Screen::McuInfo && !app.operation_active());
+        assert!(
+            app.mcu_info_result
+                .as_deref()
+                .unwrap()
+                .contains("cancelled")
+        );
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Devices && app.settings.protocol.is_none());
+    }
+
+    #[test]
+    fn mcu_info_result_scrolls_to_the_last_wrapped_line() -> Result<()> {
+        let mut app = verification_app();
+        app.purpose = Purpose::McuInfo;
+        app.set_screen(Screen::McuInfo);
+        app.mcu_info_result = Some(format!(
+            "{}\nLast known reading",
+            "Device reading with a lengthy description\n".repeat(20)
+        ));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 15))?;
+        terminal.draw(|frame| app.render(frame))?;
+        assert!(app.mcu_info_max_scroll.get() > 0);
+        app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        terminal.draw(|frame| app.render(frame))?;
+        let buffer = terminal.backend().buffer();
+        assert!((0..buffer.area.height).any(|row| {
+            (0..buffer.area.width)
+                .map(|col| buffer[(col, row)].symbol())
+                .collect::<String>()
+                .contains("Last known reading")
+        }));
+        Ok(())
     }
 
     #[test]

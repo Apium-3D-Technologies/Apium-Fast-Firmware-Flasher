@@ -151,6 +151,7 @@ fn render_command(command: clap::Command, name: String, out: &Path) -> Result<()
             page,
             r".SH SEE ALSO
 .BR afk-detect (1),
+.BR afk-mcu-info (1),
 .BR afk-flash (1),
 .BR afk-alias (1),
 .BR afk-guide (1)"
