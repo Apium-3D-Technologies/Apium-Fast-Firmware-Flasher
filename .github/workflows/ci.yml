@@ -29,25 +29,13 @@ jobs:
       - run: cargo clippy --locked --profile nodebug --all-targets --all-features -- -D warnings
       - run: cargo test --locked --profile nodebug --all-features
       - run: cargo xtask check-clean
-      - run: cargo fmt --manifest-path test-firmware/Cargo.toml --package blink-due -- --check
+      - run: cargo fmt --manifest-path test-firmware/Cargo.toml --all -- --check
       - run: cargo test --locked --release --manifest-path test-firmware/Cargo.toml --package blink-due --lib
-      - if: matrix.platform == 'linux'
-        run: rustup target add thumbv7m-none-eabi thumbv7em-none-eabihf thumbv6m-none-eabi thumbv8m.main-none-eabihf
-      - if: matrix.platform == 'linux'
-        run: cargo xtask build-firmware -- --sam3x8e --stm32f103c8 --stm32f103cb --stm32f401cc --stm32f411ce
-      - name: Build and validate Pico UF2, ELF, BIN and HEX images
-        if: matrix.platform == 'linux'
-        run: cargo xtask build-firmware -- --rp2040 --rp2040-pico-w --rp2040-nano-connect --rp2040-skr-pico --rp2350 --rp2350-pico-2-w
-      - run: cargo fmt --manifest-path test-firmware/Cargo.toml --package blink-rp -- --check
-      - name: Build AVR recovery images
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-avr avr-libc
-          rustup toolchain install nightly-2026-09-01 --profile minimal --component rust-src
-          cargo xtask build-firmware -- --atmega32u4 --pro-micro-16mhz --pro-micro-8mhz
-      - run: cargo xtask man
       - uses: go-task/setup-task@v2
         with:
           version: '3.54.0'
+      - name: Build all firmware examples from pinned toolchains
+        if: matrix.platform == 'linux'
+        run: task build-firmware
+      - run: cargo xtask man
       - run: task --list
