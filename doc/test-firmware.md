@@ -3,22 +3,39 @@
 ```sh
 task build-firmware -- --list
 task build-firmware -- --rp2350-pico-2-w --sam3x8e
-task build-firmware -- --all
+task build-firmware
 ```
 
 Images go to `test-firmware/out/firmware_blink_<selector>.<extension>`. All targets emit BIN, HEX and ELF. Pico targets also emit UF2.
 
-## Toolchains
+## Setup on a new machine
 
-| Family | Requirement |
-| --- | --- |
-| AVR | AVR GCC and avr-libc on `PATH`, plus the nightly toolchain below. |
-| Arm | Install the Rust targets needed for your board: `thumbv6m-none-eabi`, `thumbv7m-none-eabi`, `thumbv7em-none-eabihf`, or `thumbv8m.main-none-eabihf`. |
-| ESP | Xtensa uses [espup](https://github.com/esp-rs/espup/releases) for ESP32/S2/S3. RISC-V uses `riscv32imc-unknown-none-elf` or `riscv32imac-unknown-none-elf`. |
+Install Git, Rustup, Task, `curl`, and the host development tools. On Linux,
+install a C build toolchain, Bash, `tar`, `bzip2`, and `xz`. On macOS, install the
+Xcode Command Line Tools and, on Apple Silicon, Rosetta for Arduino's AVR GCC.
+On Windows amd64, install the Visual Studio Build Tools with C++ and the Windows SDK.
 
 ```sh
-rustup toolchain install nightly-2026-09-01 --profile minimal --component rust-src
+task setup -- --firmware-only
+task build-firmware
 ```
+
+`task setup` prepares both the AFK application and firmware. Use
+`task setup -- --app-only` to prepare just the application. The
+[application build guides](How%20to%20Build%20-%20Linux.md) list additional tools
+for the platform and release target.
+
+The first firmware build can also set up its own toolchains. It needs network
+access to fetch the pinned Rust components, dependencies, and compiler archives.
+Cargo uses the checked-in lockfiles. Compiler archives are verified against
+[pinned SHA-256 checksums](../resources/firmware-toolchains.toml) and kept in
+`test-firmware/target/toolchains/`. The build uses those paths directly and works
+from a fresh shell without an Arduino installation or an `espup` export script.
+
+All 26 targets are supported on Apple Silicon macOS, glibc Linux amd64 or arm64,
+and Windows amd64. The pinned Xtensa Rust release has no Intel macOS or Linux
+armv7 host compiler. On those hosts, select individual non-Xtensa targets, or
+use a supported Linux host for the entire set.
 
 ## Where to look for the blink
 

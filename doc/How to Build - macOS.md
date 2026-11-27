@@ -11,7 +11,7 @@ From the repository root:
 
 ```sh
 rustup toolchain install
-task setup
+task setup -- --app-only
 task build
 task bundle
 ```

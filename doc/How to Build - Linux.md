@@ -13,7 +13,7 @@ From the repository root:
 rustup toolchain install
 cargo install cargo-zigbuild --version 0.24.1 --locked
 rustup target add x86_64-unknown-linux-musl
-task setup -- --target x86_64-unknown-linux-musl
+task setup -- --app-only --target x86_64-unknown-linux-musl
 task build -- --target x86_64-unknown-linux-musl
 task bundle -- --target x86_64-unknown-linux-musl
 ```

@@ -7,7 +7,7 @@ Run from the repository root in x64 Developer PowerShell.
 
 ```powershell
 rustup toolchain install
-task setup
+task setup -- --app-only
 task build
 task bundle
 ```
