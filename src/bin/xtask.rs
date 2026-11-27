@@ -48,6 +48,10 @@ enum Action {
     /// Check a source-only checkout that excludes developer documentation.
     CheckClean,
     Setup {
+        #[arg(long, conflicts_with_all = ["app_only", "target", "nodebug", "debug"])]
+        firmware_only: bool,
+        #[arg(long)]
+        app_only: bool,
         #[arg(long)]
         target: Option<String>,
         /// Persist space-saving development builds without debug info or incremental caches.
@@ -183,18 +187,26 @@ impl Workspace {
         match action {
             Action::CheckClean => self.check_clean()?,
             Action::Setup {
+                firmware_only,
+                app_only,
                 target,
                 nodebug,
                 debug,
             } => {
-                let target = self.target(target)?;
-                self.check_tools(&target, false)?;
-                let helper = self.prepare(&target)?;
-                if nodebug || debug {
-                    profile::save(&self.root, nodebug)?;
+                if !firmware_only {
+                    let target = self.target(target)?;
+                    run(Command::new("rustup").args(["target", "add", &target]))?;
+                    self.check_tools(&target, false)?;
+                    let helper = self.prepare(&target)?;
+                    if nodebug || debug {
+                        profile::save(&self.root, nodebug)?;
+                    }
+                    println!("Prepared {} for {target}.", helper.directory.display());
+                    println!("Development profile: {}.", profile::current(&self.root)?);
                 }
-                println!("Prepared {} for {target}.", helper.directory.display());
-                println!("Development profile: {}.", profile::current(&self.root)?);
+                if !app_only {
+                    blink::setup()?;
+                }
             }
             Action::Build { target } => {
                 let target = self.target(target)?;

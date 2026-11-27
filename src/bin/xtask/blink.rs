@@ -1,8 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    path::Path,
-    process::Command,
+    path::{Path, PathBuf},
 };
 
 use afk::{
@@ -17,7 +16,9 @@ use espflash::{
 };
 use sha2::{Digest, Sha256};
 
-const AVR_TOOLCHAIN: &str = "+nightly-2026-09-01";
+#[path = "blink/toolchain.rs"]
+mod toolchain;
+
 const RP2040: &str = "thumbv6m-none-eabi";
 const RP2350: &str = "thumbv8m.main-none-eabihf";
 
@@ -126,6 +127,33 @@ const TARGETS: &[Target] = &[
     esp("esp32-h2", "esp32h2", "riscv32imac-unknown-none-elf"),
 ];
 
+fn firmware_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("test-firmware")
+}
+
+fn lock_build_dir(build_dir: &Path) -> Result<File> {
+    fs::create_dir_all(build_dir)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(build_dir.join("blink.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+pub(super) fn setup() -> Result<()> {
+    let root = firmware_root();
+    let build_dir = root.join("target");
+    let _lock = lock_build_dir(&build_dir)?;
+    toolchain::Toolchains::prepare(&root, &build_dir, TARGETS.iter())?;
+    println!(
+        "Prepared firmware toolchains for all {} targets.",
+        TARGETS.len()
+    );
+    Ok(())
+}
+
 pub(super) fn build(args: &[String]) -> Result<()> {
     if args.is_empty() || matches!(args, [arg] if arg == "--list") {
         println!(
@@ -156,22 +184,17 @@ pub(super) fn build(args: &[String]) -> Result<()> {
         selected
     };
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-firmware");
+    let root = firmware_root();
     let build_dir = root.join("target");
     let out = root.join("out");
-    fs::create_dir_all(&build_dir)?;
+    let _lock = lock_build_dir(&build_dir)?;
     fs::create_dir_all(&out)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(build_dir.join("blink.lock"))?;
-    lock.lock()?;
+    let tools = toolchain::Toolchains::prepare(&root, &build_dir, selected.iter().copied())?;
 
     let mut failed = Vec::new();
     for target in selected {
         println!("Building blink firmware for {}", target.name);
-        if let Err(error) = build_one(target, &root, &build_dir, &out) {
+        if let Err(error) = build_one(target, &root, &build_dir, &out, &tools) {
             eprintln!("{}: {error:#}", target.name);
             failed.push(target.name);
         }
@@ -184,16 +207,17 @@ pub(super) fn build(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Result<()> {
+fn build_one(
+    target: &Target,
+    root: &Path,
+    build_dir: &Path,
+    out: &Path,
+    tools: &toolchain::Toolchains,
+) -> Result<()> {
     let board = boards::get(target.board)?;
-    let mut cargo = Command::new("cargo");
     let avr = target.triple == "avr-none";
     let xtensa = target.triple.starts_with("xtensa-");
-    if avr {
-        cargo.arg(AVR_TOOLCHAIN);
-    } else if xtensa {
-        cargo.arg("+esp");
-    }
+    let mut cargo = tools.cargo(target);
     cargo.current_dir(root).args([
         "build",
         "--locked",
@@ -211,13 +235,15 @@ fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Resu
         cargo.arg("-Zbuild-std=core");
         vec![
             format!("-Ctarget-cpu={}", board.mcu),
-            "-Clinker=avr-gcc".into(),
+            tools.linker_flag(target)?,
         ]
     } else if board.protocol == Protocol::Esp {
+        let mut flags = vec!["-Clink-arg=-Tlinkall.x".into()];
         if xtensa {
             cargo.arg("-Zbuild-std=core,alloc");
+            flags.push(tools.linker_flag(target)?);
         }
-        vec!["-Clink-arg=-Tlinkall.x".into()]
+        flags
     } else {
         let memory = memory_layout(target, board);
         let digest = format!("{:x}", Sha256::digest(memory.as_bytes()));

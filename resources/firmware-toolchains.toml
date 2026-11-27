@@ -1,0 +1,57 @@
+# AVR GCC with avr-libc from Arduino's package index.
+[avr.x86_64-apple-darwin]
+url = "https://downloads.arduino.cc/tools/avr-gcc-7.3.0-atmel3.6.1-arduino7-x86_64-apple-darwin14.tar.bz2"
+sha256 = "f6ed2346953fcf88df223469088633eb86de997fa27ece117fd1ef170d69c1f8"
+
+[avr.x86_64-unknown-linux-gnu]
+url = "https://downloads.arduino.cc/tools/avr-gcc-7.3.0-atmel3.6.1-arduino7-x86_64-pc-linux-gnu.tar.bz2"
+sha256 = "bd8c37f6952a2130ac9ee32c53f6a660feb79bee8353c8e289eb60fdcefed91e"
+
+[avr.aarch64-unknown-linux-gnu]
+url = "https://downloads.arduino.cc/tools/avr-gcc-7.3.0-atmel3.6.1-arduino7-aarch64-pc-linux-gnu.tar.bz2"
+sha256 = "03d322b9df6da17289e9e7c6233c34a8535d9c645c19efc772ba19e56914f339"
+
+[avr.armv7-unknown-linux-gnueabihf]
+url = "https://downloads.arduino.cc/tools/avr-gcc-7.3.0-atmel3.6.1-arduino7-arm-linux-gnueabihf.tar.bz2"
+sha256 = "3903553d035da59e33cff9941b857c3cb379cb0638105dfdf69c97f0acc8e7b5"
+
+[avr.x86_64-pc-windows-msvc]
+url = "https://downloads.arduino.cc/tools/avr-gcc-7.3.0-atmel3.6.1-arduino7-i686-w64-mingw32.zip"
+sha256 = "a54f64755fff4cb792a1495e5defdd789902a2a3503982e81b898299cf39800e"
+
+# The Windows Rust archive already includes rust-src.
+[xtensa_rust_src]
+url = "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-src-1.97.0.0.tar.xz"
+sha256 = "568d688b9f8f332ec4d04657544fad23e99ce11e9e6cf5835979e68a28c68b73"
+
+[xtensa_rust.aarch64-apple-darwin]
+url = "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-1.97.0.0-aarch64-apple-darwin.tar.xz"
+sha256 = "430fcbf54967e99d16debe48926a1df558ab8b67af3c060a658d25ce752bd790"
+
+[xtensa_rust.aarch64-unknown-linux-gnu]
+url = "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-1.97.0.0-aarch64-unknown-linux-gnu.tar.xz"
+sha256 = "dc6efa8906849608497c2ffb3d6a9466588835a79b5e8886c229de133640945c"
+
+[xtensa_rust.x86_64-unknown-linux-gnu]
+url = "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-1.97.0.0-x86_64-unknown-linux-gnu.tar.xz"
+sha256 = "a99bfee69221e9ff6d86388f6811ee688cd405e6a0400a3cd1784e8d463e9d99"
+
+[xtensa_rust.x86_64-pc-windows-msvc]
+url = "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-1.97.0.0-x86_64-pc-windows-msvc.zip"
+sha256 = "43eadbfd09c411d9a93768a2fa92063adc23f10f1b0fd28703e266ab40e98e74"
+
+[xtensa_gcc.aarch64-apple-darwin]
+url = "https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-aarch64-apple-darwin.tar.xz"
+sha256 = "be4eb81c12c9bbf6ead79c758bfa81b8e6ec9a695372f946ac924c70c32f273d"
+
+[xtensa_gcc.aarch64-unknown-linux-gnu]
+url = "https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-aarch64-linux-gnu.tar.xz"
+sha256 = "785ee242bfbdb3ac4e764e85d2f87109c7c5f3da57d742da9a7c58c0d0906149"
+
+[xtensa_gcc.x86_64-unknown-linux-gnu]
+url = "https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-x86_64-linux-gnu.tar.xz"
+sha256 = "f708752ebb35cab21f184b2574114ed1187619db0edb8a4ba913c06ca2fa675e"
+
+[xtensa_gcc.x86_64-pc-windows-msvc]
+url = "https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-x86_64-w64-mingw32.zip"
+sha256 = "cb59cbfe7f8ce35700dc407e4ce17af95576cc11285e024caea8a2bd6e590da9"

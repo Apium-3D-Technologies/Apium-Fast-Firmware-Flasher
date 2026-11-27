@@ -2,7 +2,7 @@ version: '3'
 
 tasks:
   setup:
-    desc: Prepare build tools. Pass -- --nodebug for space-saving dev builds, or -- --debug to restore.
+    desc: Prepare application and firmware tools. Use -- --firmware-only for firmware alone.
     cmds:
       - cargo xtask setup {{.CLI_ARGS}}
 
@@ -13,11 +13,9 @@ tasks:
       - cargo xtask build {{.CLI_ARGS}}
 
   build-firmware:
-    desc: Build blink images for hardware tests. Pass -- --all or -- --list.
+    desc: Build all blink images, or pass -- --list or -- --CONTROLLER.
     cmds:
-      - cargo update --workspace --offline
-      - cargo update --workspace --offline --manifest-path test-firmware/Cargo.toml
-      - cargo xtask build-firmware -- {{.CLI_ARGS}}
+      - cargo xtask build-firmware -- {{default "--all" .CLI_ARGS}}
 
   bundle:
     desc: Build, verify, and package the executable, man pages, and licenses
