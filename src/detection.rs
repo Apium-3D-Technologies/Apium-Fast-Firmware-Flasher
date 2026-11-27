@@ -302,7 +302,7 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
                 && device.boot_protocol.is_none()
                 && !device.id.starts_with("programmer:")
         }
-        Operation::Rename => capabilities(device).rename,
+        Operation::Rename => klipper_due_native(device),
         Operation::McuInfo => {
             profiles_for(device, operation).next().is_some()
                 || device.boot_ready(Protocol::Picoboot)
@@ -323,7 +323,12 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
             }
             Operation::Reset => "Use RESET button or a compatible programming connection",
             Operation::Bootloader => "Bootloader entry requires an identified board profile",
-            Operation::Rename => "Connect a running Klipper SAM3X8E via Native USB to rename it",
+            Operation::Rename if device.boot_protocol.is_some() => {
+                "Start Klipper to check USB rename support"
+            }
+            Operation::Rename => {
+                "USB renaming requires a supported board running Klipper over Native USB"
+            }
             Operation::McuInfo => "Connect the MCU by serial, ROM USB, or debug probe",
         }
         .into())
@@ -333,6 +338,51 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
 #[cfg(test)]
 mod operation_tests {
     use super::*;
+
+    #[test]
+    fn rename_requires_a_supported_controller_running_klipper_over_native_usb() {
+        let due = Device {
+            name: "printer_sam3x8e".into(),
+            vid: Some(0x1d50),
+            pid: Some(0x614e),
+            usb_manufacturer: Some("Klipper".into()),
+            location: Some("usb:1:2".into()),
+            ports: vec!["port".into()],
+            ..Device::default()
+        };
+        assert!(operations(&due)["rename"].available);
+        for device in [
+            Device {
+                name: "printer_rp2040".into(),
+                ..due.clone()
+            },
+            Device {
+                usb_manufacturer: Some("Arduino".into()),
+                ..due.clone()
+            },
+            Device {
+                boot_protocol: Some(Protocol::SamBa),
+                ..due.clone()
+            },
+            Device {
+                location: None,
+                ..due.clone()
+            },
+            Device {
+                ports: vec!["first".into(), "second".into()],
+                ..due.clone()
+            },
+            Device {
+                vid: Some(0x2341),
+                pid: Some(0x003e),
+                ..due.clone()
+            },
+        ] {
+            assert!(!operations(&device)["rename"].available, "{}", device.name);
+            assert!(!capabilities(&device).rename);
+        }
+    }
+
     #[test]
     fn availability_depends_on_the_operation_and_connection() {
         let due = Device {
