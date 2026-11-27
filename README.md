@@ -1,11 +1,9 @@
 ![Apium Flashing Kit logo](doc/resource/apium_logo.png)
 
----
-
 ## AFK - Apium Flashing Kit
-
 AFK is an offline command-line and terminal utility for flashing, identifying,
 erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
+
 
 ### Quick start
 1. Connect the board and run `afk`.
@@ -29,7 +27,6 @@ To build from source follow the guide for your operating system:
 - [How to build macOS](doc/How%20to%20Build%20-%20macOS.md)
 - [How to build Linux](doc/How%20to%20Build%20-%20Linux.md)
 
-
 > [!NOTE]
 > For easy setup and workflow use [Task](https://taskfile.dev/docs/installation).
 > 
@@ -37,7 +34,6 @@ To build from source follow the guide for your operating system:
 > task setup
 > task build
 > ```
-
 
 > [!TIP]
 > To reduce local build storage:
