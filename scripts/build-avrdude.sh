@@ -57,8 +57,9 @@ cmake -S "$AFK_AVR_DEPS/hidapi" -B "$build_dir/hidapi" "$@" \
   -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_PREFIX_PATH="$prefix" >&2
 cmake --build "$build_dir/hidapi" --parallel >&2
 cmake --install "$build_dir/hidapi" >&2
+# The pinned libftdi targets CMake 2.6, below CMake 4's policy floor.
 cmake -S "$AFK_AVR_DEPS/libftdi" -B "$build_dir/libftdi" "$@" \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
   -DCMAKE_PREFIX_PATH="$prefix" -DSTATICLIBS=ON -DFTDIPP=OFF \
   -DPYTHON_BINDINGS=OFF -DFTDI_EEPROM=OFF -DEXAMPLES=OFF -DBUILD_TESTS=OFF >&2
 cmake --build "$build_dir/libftdi" --target ftdi1-static --parallel >&2
