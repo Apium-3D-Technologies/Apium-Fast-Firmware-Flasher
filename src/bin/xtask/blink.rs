@@ -79,6 +79,9 @@ const TARGETS: &[Target] = &[
     avr("atmega328p", "arduino-nano-atmega328p"),
     avr("atmega2560", "arduino-mega-2560"),
     avr("atmega4809", "arduino-nano-every"),
+    avr("atmega32u4", "arduino-leonardo"),
+    avr("pro-micro-16mhz", "pro-micro-16mhz"),
+    avr("pro-micro-8mhz", "pro-micro-8mhz"),
     Target {
         name: "sam3x8e",
         board: "arduino-due-programming",
@@ -86,6 +89,22 @@ const TARGETS: &[Target] = &[
         triple: "thumbv7m-none-eabi",
         feature: "",
     },
+    Target {
+        name: "stm32f103c8",
+        board: "stm32f103c8",
+        package: "blink-stm32",
+        triple: "thumbv7m-none-eabi",
+        feature: "blue-pill-c8",
+    },
+    Target {
+        name: "stm32f103cb",
+        board: "stm32f103cb",
+        package: "blink-stm32",
+        triple: "thumbv7m-none-eabi",
+        feature: "blue-pill-cb",
+    },
+    stm32("stm32f401cc", "stm32f401cc", "black-pill-f401"),
+    stm32("stm32f411ce", "stm32f411ce", "black-pill-f411"),
     stm32("stm32f446", "nucleo-f446re", "nucleo"),
     stm32("stm32f446-octopus", "btt-octopus-v1.1-f446", "octopus"),
     rp("rp2040", "pico", "pico", RP2040),
@@ -98,6 +117,7 @@ const TARGETS: &[Target] = &[
     ),
     rp("rp2040-skr-pico", "btt-skr-pico-v1.0", "skr-pico", RP2040),
     rp("rp2350", "pico-2", "pico-2", RP2350),
+    rp("rp2350-pico-2-w", "pico-2-w", "pico-2-w", RP2350),
     esp("esp32", "esp32", "xtensa-esp32-none-elf"),
     esp("esp32-s2", "esp32s2", "xtensa-esp32s2-none-elf"),
     esp("esp32-s3", "esp32s3", "xtensa-esp32s3-none-elf"),
@@ -190,7 +210,7 @@ fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Resu
     let flags = if avr {
         cargo.arg("-Zbuild-std=core");
         vec![
-            format!("-Ctarget-cpu={}", target.feature),
+            format!("-Ctarget-cpu={}", board.mcu),
             "-Clinker=avr-gcc".into(),
         ]
     } else if board.protocol == Protocol::Esp {
@@ -278,9 +298,7 @@ fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Resu
         }
     };
     for ext in formats {
-        if (board.protocol == Protocol::Esp && *ext != "bin")
-            || (board.protocol == Protocol::Uf2 && *ext != "uf2")
-        {
+        if board.protocol == Protocol::Esp && *ext != "bin" {
             continue;
         }
         firmware::load(
@@ -289,7 +307,11 @@ fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Resu
                 offset: (board.protocol == Protocol::Esp).then_some(0),
             },
             board,
-            board.protocol,
+            if board.supports(Protocol::Picoboot) {
+                Protocol::Picoboot
+            } else {
+                board.protocol
+            },
         )?;
     }
     for ext in formats {
@@ -303,11 +325,17 @@ fn build_one(target: &Target, root: &Path, build_dir: &Path, out: &Path) -> Resu
 }
 
 fn memory_layout(target: &Target, board: &Board) -> String {
-    let (ram, ram_len) = match target.triple {
-        RP2040 => (0x2000_0000, 264 * 1024),
-        RP2350 => (0x2000_0000, 512 * 1024),
-        "thumbv7m-none-eabi" => (0x2007_0000, 96 * 1024),
-        _ => (0x2000_0000, 128 * 1024),
+    let (ram, ram_len) = if let (Some(start), Some(size)) =
+        (board.controller().ram_start, board.controller().ram_size)
+    {
+        (start, size)
+    } else {
+        match target.triple {
+            RP2040 => (0x2000_0000, 264 * 1024),
+            RP2350 => (0x2000_0000, 512 * 1024),
+            "thumbv7m-none-eabi" => (0x2007_0000, 96 * 1024),
+            _ => (0x2000_0000, 128 * 1024),
+        }
     };
     let mut flash = board.flash_start;
     let boot2 = if target.triple == RP2040 {

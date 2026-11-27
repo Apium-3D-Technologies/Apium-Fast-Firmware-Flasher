@@ -11,9 +11,21 @@ const LED: (usize, usize, u8) = (0x24, 0x25, 1 << 7);
 #[cfg(any(feature = "atmega168", feature = "atmega328p"))]
 const LED: (usize, usize, u8) = (0x24, 0x25, 1 << 5);
 
+#[cfg(all(
+    feature = "atmega32u4",
+    not(any(feature = "pro-micro-16mhz", feature = "pro-micro-8mhz"))
+))]
+const LED: (usize, usize, u8) = (0x27, 0x28, 1 << 7);
+#[cfg(any(feature = "pro-micro-16mhz", feature = "pro-micro-8mhz"))]
+const LED: (usize, usize, u8) = (0x2a, 0x2b, 1 << 5);
+
 fn blink_delay() {
     // The AVR countdown takes four cycles per pass at the board's nominal clock rate.
-    for _ in 0..32 {
+    for _ in 0..if cfg!(feature = "pro-micro-8mhz") {
+        16
+    } else {
+        32
+    } {
         unsafe {
             core::arch::asm!(
                 "2:",

@@ -9,3 +9,7 @@ atmega168 = []
 atmega328p = []
 atmega2560 = []
 atmega4809 = []
+
+atmega32u4 = []
+pro-micro-16mhz = ["atmega32u4"]
+pro-micro-8mhz = ["atmega32u4"]

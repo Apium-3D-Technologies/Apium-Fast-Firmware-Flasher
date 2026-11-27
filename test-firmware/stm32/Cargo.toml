@@ -8,6 +8,11 @@ publish.workspace = true
 nucleo = ["embassy-stm32/stm32f446re"]
 octopus = ["embassy-stm32/stm32f446ze"]
 
+blue-pill-c8 = ["embassy-stm32/stm32f103c8"]
+blue-pill-cb = ["embassy-stm32/stm32f103cb"]
+black-pill-f401 = ["embassy-stm32/stm32f401cc"]
+black-pill-f411 = ["embassy-stm32/stm32f411ce"]
+
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
 cortex-m-rt.workspace = true

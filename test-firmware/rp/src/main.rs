@@ -1,12 +1,13 @@
 #![no_std]
 #![no_main]
 
+mod usb;
+
 #[cfg(not(feature = "skr-pico"))]
 use embassy_rp::gpio::{Level, Output};
-use embassy_time::Delay;
-use embedded_hal::delay::DelayNs;
+use embassy_time::Timer;
 
-#[cfg(feature = "pico-2")]
+#[cfg(any(feature = "pico-2", feature = "pico-2-w"))]
 #[unsafe(link_section = ".start_block")]
 #[used]
 static IMAGE_DEF: embassy_rp::block::ImageDef = embassy_rp::block::ImageDef::secure_exe();
@@ -17,16 +18,17 @@ fn main() -> ! {
     let p = embassy_rp::init(Default::default());
     #[cfg(any(feature = "pico", feature = "pico-2"))]
     let pin = p.PIN_25;
-    #[cfg(feature = "pico-w")]
+    #[cfg(any(feature = "pico-w", feature = "pico-2-w"))]
     let pin = p.PIN_15;
     #[cfg(feature = "nano-connect")]
     let pin = p.PIN_6;
     let mut led = Output::new(pin, Level::Low);
-    let mut delay = Delay;
-    loop {
-        led.toggle();
-        delay.delay_ms(500);
-    }
+    usb::run(p.USB, async move {
+        loop {
+            led.toggle();
+            Timer::after_millis(500).await;
+        }
+    })
 }
 
 #[cfg(feature = "skr-pico")]
@@ -54,13 +56,14 @@ fn main() -> ! {
         p.PIN_24,
         &program,
     );
-    let mut delay = Delay;
-    loop {
-        embassy_futures::block_on(led.write(&[RGB8::new(12, 0, 0)]));
-        delay.delay_ms(500);
-        embassy_futures::block_on(led.write(&[RGB8::new(0, 0, 0)]));
-        delay.delay_ms(500);
-    }
+    usb::run(p.USB, async move {
+        loop {
+            led.write(&[RGB8::new(12, 0, 0)]).await;
+            Timer::after_millis(500).await;
+            led.write(&[RGB8::new(0, 0, 0)]).await;
+            Timer::after_millis(500).await;
+        }
+    })
 }
 
 #[panic_handler]

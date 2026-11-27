@@ -12,6 +12,13 @@ fn main() -> ! {
     let pin = p.PA5;
     #[cfg(feature = "octopus")]
     let pin = p.PE8;
+    #[cfg(any(
+        feature = "blue-pill-c8",
+        feature = "blue-pill-cb",
+        feature = "black-pill-f401",
+        feature = "black-pill-f411"
+    ))]
+    let pin = p.PC13;
     let mut led = Output::new(pin, Level::Low, Speed::Low);
     let mut delay = Delay;
     loop {
