@@ -360,6 +360,7 @@ fn simulator_smoke_test() -> Result<()> {
                 File::create(helper.directory.path().join("firmware.hex"))?,
                 &segments,
             )?;
+            fs::write(helper.directory.path().join(WRITE_APPROVAL), b"")?;
             session.child.stdin.take();
             ensure!(
                 session.finish(Duration::from_secs(10), &mut job)?,
@@ -469,6 +470,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 "preserve.bin",
                 "firmware.hex",
                 "blank.bin",
+                WRITE_APPROVAL,
             ] {
                 let path = helper.directory.path().join(name);
                 if path.exists() {
@@ -574,6 +576,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 },
                 None,
             );
+            fs::write(helper.directory.path().join(WRITE_APPROVAL), b"")?;
             // EOF releases the terminal barrier. AVRDUDE then runs the remaining -T/-U
             // operations before closing the transport and leaving the bootloader once.
             session.child.stdin.take();
@@ -638,6 +641,8 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     }
 }
 
+const WRITE_APPROVAL: &str = "write-approved.txt";
+
 fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, erase_only: bool) {
     let serial_erase = erase_only && super::erase::avr_serial(protocol);
     command.arg("-A");
@@ -652,6 +657,8 @@ fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, er
         command.args(["-U", "flash:r:preserve.bin:r"]);
     }
     command.args(["-U", "signature:r:ready.bin:r", "-t"]);
+    // An unexpected terminal exit must not release destructive operations.
+    command.arg("-T").arg(format!("include {WRITE_APPROVAL}"));
     if serial_erase {
         command.args(["-U", "flash:w:firmware.hex:i"]);
     } else if erase == Erase::Chip || erase_only {
@@ -851,7 +858,9 @@ mod tests {
                 .map(|a| a.to_str().unwrap())
                 .collect::<Vec<_>>();
             let barrier = args.iter().position(|a| *a == "-t").unwrap();
-            assert!(args.iter().position(|a| *a == "erase").unwrap() > barrier);
+            let approval = format!("include {WRITE_APPROVAL}");
+            assert_eq!(args[barrier + 1..barrier + 3], ["-T", &approval]);
+            assert!(args.iter().position(|a| *a == "erase").unwrap() > barrier + 2);
             assert!(!args.contains(&"-e"));
             assert!(!args.contains(&"-V"));
             assert!(args[..barrier].contains(&"signature:r:identity.bin:r"));
