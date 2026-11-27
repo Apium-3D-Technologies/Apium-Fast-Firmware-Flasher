@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,7 +25,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --profile nodebug --all-targets --all-features -- -D warnings
       - run: cargo test --locked --profile nodebug --all-features
-        timeout-minutes: 30
       - run: cargo xtask check-clean
       - run: cargo fmt --manifest-path test-firmware/Cargo.toml --package blink-due -- --check
       - run: cargo test --locked --release --manifest-path test-firmware/Cargo.toml --package blink-due --lib
