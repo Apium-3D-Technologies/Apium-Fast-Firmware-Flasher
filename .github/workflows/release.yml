@@ -37,13 +37,16 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake flex bison qemu-user-static
+          sudo apt-get install -y build-essential pkg-config cmake flex bison qemu-user-static
           zig_archive=zig-x86_64-linux-0.15.2.tar.xz
           curl --fail --location --retry 3 "https://ziglang.org/download/0.15.2/$zig_archive" --output "$RUNNER_TEMP/$zig_archive"
           printf '%s  %s\n' '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239' "$RUNNER_TEMP/$zig_archive" | sha256sum --check
           tar -xJf "$RUNNER_TEMP/$zig_archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
           cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Install native macOS build tools
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: brew install cmake flex bison pkgconf
       - name: Install Windows cross-build tools
         if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
