@@ -546,8 +546,12 @@ impl Workspace {
                 "--target-dir",
             ])
             .arg(&outputs))?;
-        let executable = outputs.join(target).join("release").join(afk_name(target));
-        verify_binary(&executable, target)?;
+        let cargo_executable = outputs.join(target).join("release").join(afk_name(target));
+        verify_binary(&cargo_executable, target)?;
+        let executable = outputs.join(BundleNames::new(target).executable);
+        let staged = tempfile::NamedTempFile::new_in(&outputs)?;
+        fs::copy(&cargo_executable, staged.path())?;
+        staged.persist(&executable)?;
         Ok(executable)
     }
 
@@ -930,27 +934,42 @@ impl Workspace {
 
 struct BundleNames {
     platform: &'static str,
+    arch: &'static str,
     base: String,
+    executable: String,
     binary: String,
     archive: String,
 }
 
 impl BundleNames {
     fn new(target: &str) -> Self {
-        let arch = target.split('-').next().expect("target architecture");
-        let (platform, extension, archive_extension) = if target.ends_with("windows-msvc") {
-            ("windows", "exe", "zip")
-        } else if target.ends_with("apple-darwin") {
-            ("macos", "app", "app.zip")
-        } else {
-            ("linux", "bin", "tar.gz")
+        let arch = match target.split_once('-').map(|(arch, _)| arch) {
+            Some("x86_64") => "amd64",
+            Some("aarch64") => "arm64",
+            Some("armv7") => "armv7",
+            _ => unreachable!("unsupported release target {target}"),
         };
+        let (platform, executable_extension, archive_extension) =
+            if target.ends_with("windows-msvc") {
+                ("windows", "exe", "zip")
+            } else if target.ends_with("apple-darwin") {
+                ("macos", "bin", "app.zip")
+            } else {
+                ("linux", "bin", "tar.gz")
+            };
         let base = format!("apium_afk_{platform}_{arch}");
-        let binary = format!("{base}.{extension}");
+        let executable = format!("{base}.{executable_extension}");
+        let binary = if platform == "macos" {
+            format!("{base}.app")
+        } else {
+            executable.clone()
+        };
         let archive = format!("{base}.{archive_extension}");
         Self {
             platform,
+            arch,
             base,
+            executable,
             binary,
             archive,
         }
@@ -1065,21 +1084,19 @@ fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
 }
 
 fn print_release_notes(download_url: &str) {
+    let bundles: Vec<_> = TARGETS
+        .iter()
+        .map(|target| BundleNames::new(target))
+        .collect();
     println!("## Downloads\n");
-    println!("| Architecture | Windows | macOS | Linux |");
+    println!("| Architecture | windows | macos | linux |");
     println!("| --- | --- | --- | --- |");
-    for (arch, label) in [
-        ("x86_64", "x86-64"),
-        ("aarch64", "ARM64"),
-        ("armv7", "ARMv7"),
-    ] {
-        print!("| {label} |");
+    for arch in ["amd64", "arm64", "armv7"] {
+        print!("| {arch} |");
         for platform in ["windows", "macos", "linux"] {
-            let bundle = TARGETS
+            let bundle = bundles
                 .iter()
-                .filter(|target| target.split('-').next() == Some(arch))
-                .map(|target| BundleNames::new(target))
-                .find(|names| names.platform == platform);
+                .find(|names| names.arch == arch && names.platform == platform);
             if let Some(bundle) = bundle {
                 let links: Vec<_> = bundle
                     .downloads()
@@ -1437,29 +1454,39 @@ mod tests {
     fn release_names_match_all_six_targets() {
         let expected = [
             (
-                "apium_afk_windows_x86_64.exe",
-                "apium_afk_windows_x86_64.zip",
+                "apium_afk_windows_amd64.exe",
+                "apium_afk_windows_amd64.exe",
+                "apium_afk_windows_amd64.zip",
             ),
             (
-                "apium_afk_macos_x86_64.app",
-                "apium_afk_macos_x86_64.app.zip",
+                "apium_afk_macos_amd64.bin",
+                "apium_afk_macos_amd64.app",
+                "apium_afk_macos_amd64.app.zip",
             ),
             (
-                "apium_afk_macos_aarch64.app",
-                "apium_afk_macos_aarch64.app.zip",
+                "apium_afk_macos_arm64.bin",
+                "apium_afk_macos_arm64.app",
+                "apium_afk_macos_arm64.app.zip",
             ),
             (
-                "apium_afk_linux_x86_64.bin",
-                "apium_afk_linux_x86_64.tar.gz",
+                "apium_afk_linux_amd64.bin",
+                "apium_afk_linux_amd64.bin",
+                "apium_afk_linux_amd64.tar.gz",
             ),
             (
-                "apium_afk_linux_aarch64.bin",
-                "apium_afk_linux_aarch64.tar.gz",
+                "apium_afk_linux_arm64.bin",
+                "apium_afk_linux_arm64.bin",
+                "apium_afk_linux_arm64.tar.gz",
             ),
-            ("apium_afk_linux_armv7.bin", "apium_afk_linux_armv7.tar.gz"),
+            (
+                "apium_afk_linux_armv7.bin",
+                "apium_afk_linux_armv7.bin",
+                "apium_afk_linux_armv7.tar.gz",
+            ),
         ];
-        for (target, (binary, archive)) in TARGETS.iter().zip(expected) {
+        for (target, (executable, binary, archive)) in TARGETS.iter().zip(expected) {
             let names = BundleNames::new(target);
+            assert_eq!(names.executable, executable);
             assert_eq!(names.binary, binary);
             assert_eq!(names.archive, archive);
         }

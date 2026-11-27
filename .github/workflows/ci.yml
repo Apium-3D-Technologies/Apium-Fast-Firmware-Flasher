@@ -10,11 +10,14 @@ permissions:
 jobs:
   checks:
     if: github.event.created
-    name: Checks on ${{ matrix.os }}
+    name: Checks on ${{ matrix.platform }} ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        include:
+          - { os: ubuntu-24.04, platform: linux, arch: amd64 }
+          - { os: macos-15, platform: macos, arch: arm64 }
+          - { os: windows-2025, platform: windows, arch: amd64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,16 +31,16 @@ jobs:
       - run: cargo xtask check-clean
       - run: cargo fmt --manifest-path test-firmware/Cargo.toml --package blink-due -- --check
       - run: cargo test --locked --release --manifest-path test-firmware/Cargo.toml --package blink-due --lib
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: matrix.platform == 'linux'
         run: rustup target add thumbv7m-none-eabi thumbv7em-none-eabihf thumbv6m-none-eabi thumbv8m.main-none-eabihf
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: matrix.platform == 'linux'
         run: cargo xtask build-firmware -- --sam3x8e --stm32f103c8 --stm32f103cb --stm32f401cc --stm32f411ce
       - name: Build and validate Pico UF2, ELF, BIN and HEX images
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.platform == 'linux'
         run: cargo xtask build-firmware -- --rp2040 --rp2040-pico-w --rp2040-nano-connect --rp2040-skr-pico --rp2350 --rp2350-pico-2-w
       - run: cargo fmt --manifest-path test-firmware/Cargo.toml --package blink-rp -- --check
       - name: Build AVR recovery images
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-avr avr-libc

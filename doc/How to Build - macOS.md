@@ -16,7 +16,7 @@ task build
 task bundle
 ```
 
-The default target follows the host. Bundles are written to `dist/` as `.app` and `.app.zip`.
+The default target follows the host. The build writes `target/afk/build/apium_afk_macos_<arch>.bin`. Bundles are written to `dist/` as `apium_afk_macos_<arch>.app` and `.app.zip`, where `<arch>` is `arm64` for Apple Silicon or `amd64` for Intel.
 
 ### Cross-build for Intel macOS
 

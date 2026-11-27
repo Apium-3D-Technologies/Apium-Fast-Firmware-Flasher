@@ -18,7 +18,7 @@ task build -- --target x86_64-unknown-linux-musl
 task bundle -- --target x86_64-unknown-linux-musl
 ```
 
-For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf`. The bundle includes a static executable at `dist/apium_afk_linux_<architecture>.bin`.
+For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf`. The build writes a static executable to `target/afk/build/apium_afk_linux_<arch>.bin`, and the bundle copies it to `dist/` with a `.tar.gz` archive. The architecture labels are `amd64`, `arm64`, and `armv7`.
 
 ## Cross-build Windows and macOS
 

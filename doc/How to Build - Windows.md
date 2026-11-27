@@ -12,4 +12,4 @@ task build
 task bundle
 ```
 
-Target: `x86_64-pc-windows-msvc`. Bundle output: `dist/apium_afk_windows_x86_64.exe` and `.zip`.
+The Rust target is `x86_64-pc-windows-msvc`. The build writes `target/afk/build/apium_afk_windows_amd64.exe`, and the bundle copies it to `dist/` with an `apium_afk_windows_amd64.zip` archive.
