@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum Reading {
+pub(crate) enum Reading {
     Read {
         value: serde_json::Value,
         source: &'static str,
@@ -136,23 +136,62 @@ impl Report {
         }
     }
 
+    pub(crate) fn connection_fields(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            Some(("Device", self.device.as_str())),
+            Some(("Transport", self.protocol.name())),
+            Some(("Mode", self.mode)),
+            (self.endpoint != self.device).then_some(("Endpoint", self.endpoint.as_str())),
+            self.serial_port.as_deref().map(|s| ("Serial port", s)),
+            self.selected_profile
+                .as_deref()
+                .map(|s| ("Selected profile", s)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn readings(&self) -> impl Iterator<Item = (&'static str, &Reading)> {
+        self.readings.iter().map(|(&key, value)| (key, value))
+    }
+
+    pub(crate) fn notices(&self) -> impl Iterator<Item = &str> {
+        self.notes
+            .iter()
+            .map(String::as_str)
+            .filter(|note| Some(*note) != self.restart_hint())
+    }
+
+    pub(crate) fn restart_hint(&self) -> Option<&'static str> {
+        Some(match self.protocol {
+            Protocol::Stm32Uart => {
+                "Restore the normal boot pin settings and reset the board to start its application."
+            }
+            Protocol::Stm32Dfu => {
+                "Restore the normal boot pin settings and reset the board to leave DFU."
+            }
+            Protocol::Picoboot => {
+                "Reconnect without holding BOOTSEL, or use Reset to start the application."
+            }
+            Protocol::SamBa => {
+                "Use the Due reset workflow to start installed firmware when appropriate."
+            }
+            Protocol::Esp => {
+                "Release the boot button, if held, and reset to start the application."
+            }
+            Protocol::Avr109 | Protocol::Stk500v1 | Protocol::Stk500v2 => {
+                "This serial bootloader can start its application after its own timeout."
+            }
+            _ => return None,
+        })
+    }
+
     pub(crate) fn text(&self) -> String {
         use std::fmt::Write;
 
-        let mut output = format!(
-            "Device: {}\nTransport: {}\nMode: {}\n",
-            self.device,
-            self.protocol.name(),
-            self.mode
-        );
-        if self.endpoint != self.device {
-            let _ = writeln!(output, "Endpoint: {}", self.endpoint);
-        }
-        if let Some(port) = &self.serial_port {
-            let _ = writeln!(output, "Serial port: {port}");
-        }
-        if let Some(profile) = &self.selected_profile {
-            let _ = writeln!(output, "Selected profile: {profile}");
+        let mut output = String::new();
+        for (label, value) in self.connection_fields() {
+            let _ = writeln!(output, "{label}: {value}");
         }
         output.push('\n');
         for (key, reading) in &self.readings {
@@ -268,7 +307,6 @@ pub(crate) fn inspect(
                 .and_then(|board| board.baud.first().copied())
                 .unwrap_or(115200);
             uart::mcu_info(&target, baud, &job, &mut report)?;
-            report.note("Restore the normal boot pin settings and reset the board to start its application.");
         }
         Protocol::Swd | Protocol::Jtag => {
             probe::mcu_info(board, &target, protocol, &job, &mut report)?
@@ -279,12 +317,9 @@ pub(crate) fn inspect(
                 "Enter STM32 ROM DFU manually, then select the DFU device"
             );
             dfu::mcu_info(&target, &job, &mut report)?;
-            report.note("Restore the normal boot pin settings and reset the board to leave DFU.");
         }
         Protocol::Picoboot => {
             pico::mcu_info(&target, allow_reset, &job, &mut report)?;
-            report
-                .note("Reconnect without holding BOOTSEL, or use Reset to start the application.");
         }
         Protocol::Uf2 => unreachable!("UF2 reads are rejected before taking the lock"),
         Protocol::SamBa => {
@@ -296,11 +331,9 @@ pub(crate) fn inspect(
                 "Select an already active SAM-BA endpoint or use the Due Programming port while SAM-BA is active. The Programming-port bootloader transition can erase firmware; MCU Info will not trigger it."
             );
             sam::mcu_info(&target, native, &job, &mut report)?;
-            report.note("Use the Due reset workflow to start installed firmware when appropriate.");
         }
         Protocol::Esp => {
             esp::mcu_info(&target, &job, &mut report)?;
-            report.note("Release the boot button, if held, and reset to start the application.");
         }
         Protocol::Avr109
         | Protocol::Jtag2Updi
@@ -312,6 +345,9 @@ pub(crate) fn inspect(
         }
     }
     job.check()?;
+    if let Some(hint) = report.restart_hint() {
+        report.note(hint);
+    }
     ensure!(
         report
             .readings

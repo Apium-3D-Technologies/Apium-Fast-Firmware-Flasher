@@ -36,23 +36,28 @@ use crate::{
 };
 
 mod dashboard;
+mod details;
 mod home;
 mod logo;
 mod mcu_info;
 mod navigation;
 mod path_input;
 
+use details::{DetailPanel, DetailRow};
 use path_input::{PathInput, clean_path_label, resolve_path, visible_path};
 
 const ACCENT: Color = Color::Rgb(0xBA, 0x07, 0x13);
 const ON_ACCENT: Color = Color::White;
 const BAR_BACKGROUND: Color = ACCENT;
+const ACTION_KEY: Color = Color::Rgb(255, 209, 102);
+const ENTER_CONFIRM: &str = "Press [ENTER] to confirm";
+const ENTER_CONTINUE: &str = "Press [ENTER] to continue";
 const MUTED: Color = Color::DarkGray;
 const TICK: Duration = Duration::from_millis(70);
 const QUIT_SHORTCUT: &str = "[Q] Quit";
 const HELP_SHORTCUT: &str = "[?] Help";
 const FILE_HINT: &str = "Select a local firmware image.";
-const PATH_HINT: &str = "Tab completes paths. Shift+Tab returns to files.";
+const PATH_HINT: &str = "Enter a firmware path or directory.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -152,8 +157,8 @@ struct App {
     progress: Option<Progress>,
     report: Option<flash::Report>,
     last_failure: Option<flash::Failure>,
-    mcu_info_result: Option<String>,
-    mcu_info_max_scroll: std::cell::Cell<u16>,
+    mcu_info_result: Option<Result<DetailPanel, String>>,
+    detail_max_scroll: std::cell::Cell<u16>,
     inspected_processor: Option<(Device, String)>,
     repeat_firmware: bool,
     upload_started: Option<Instant>,
@@ -231,7 +236,7 @@ impl App {
             report: None,
             last_failure: None,
             mcu_info_result: None,
-            mcu_info_max_scroll: std::cell::Cell::new(0),
+            detail_max_scroll: std::cell::Cell::new(0),
             inspected_processor: None,
             repeat_firmware: false,
             upload_started: None,
@@ -252,6 +257,7 @@ impl App {
             0
         };
         self.path_input = None;
+        self.detail_max_scroll.set(0);
         self.status.clear();
     }
 
@@ -402,7 +408,7 @@ impl App {
             {
                 match result {
                     Ok(plan) => {
-                        self.status = "Ready. Enter starts the upload.".into();
+                        self.status.clear();
                         self.prepared = Some(*plan);
                     }
                     Err(error) => self.status = format!("{error:#}"),
@@ -685,7 +691,7 @@ impl App {
             }
             Identification::TimedOut => {
                 self.round = None;
-                self.status = "Timed out. [ENTER] confirms; [ESC] returns home.".into();
+                self.status = "Timed out waiting for the board to reconnect.".into();
             }
         }
     }
@@ -703,7 +709,7 @@ impl App {
             self.round = None;
             self.select_device(Some(device));
         } else {
-            self.status = "The selected device changed or disconnected. Reconnect it to verify, or press [ESC] to return home.".into();
+            self.status = "The connection changed. Reconnect the same board to verify it.".into();
         }
     }
 
@@ -1199,6 +1205,8 @@ impl App {
                 key.code,
                 KeyCode::Up
                     | KeyCode::Down
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
                     | KeyCode::Left
                     | KeyCode::Right
                     | KeyCode::Home
@@ -1212,12 +1220,12 @@ impl App {
         if self.quit_confirmation {
             if key.kind == KeyEventKind::Press {
                 match key.code {
-                    KeyCode::Char('y' | 'Y') => {
+                    KeyCode::Enter => {
                         self.quit_confirmation = false;
                         self.quit_after_upload = true;
                         self.cancel.request();
                     }
-                    KeyCode::Char('n' | 'N') | KeyCode::Enter => self.quit_confirmation = false,
+                    KeyCode::Esc => self.quit_confirmation = false,
                     _ => {}
                 }
             }
@@ -1330,10 +1338,15 @@ impl App {
             self.screen = Screen::Help;
             return false;
         }
-        if self.screen == Screen::McuInfo
-            && self.mcu_info_result.is_some()
-            && self.scroll_mcu_info(key.code)
-        {
+        if self.screen == Screen::EraseReview && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            self.select_erase_mode(if key.code == KeyCode::Up {
+                flash::EraseMode::Application
+            } else {
+                flash::EraseMode::Full
+            });
+            return false;
+        }
+        if self.can_scroll_details() && self.scroll_details(key.code) {
             return false;
         }
         match key.code {
@@ -1356,16 +1369,20 @@ impl App {
             _ => {}
         }
 
-        match (self.screen, key.code) {
+        let action = if self.screen == Screen::Advanced && key.code == KeyCode::Enter {
+            self.advanced_options()
+                .get(self.index)
+                .map_or(KeyCode::Enter, |(key, _, _)| *key)
+        } else {
+            key.code
+        };
+        match (self.screen, action) {
             (Screen::Home, KeyCode::Char('e' | 'E')) => self.open_home_item(2),
             (Screen::EraseReview, KeyCode::Char('a' | 'A')) => {
-                self.erase_mode = flash::EraseMode::Application;
-                self.status.clear();
+                self.select_erase_mode(flash::EraseMode::Application);
             }
             (Screen::EraseReview, KeyCode::Char('f' | 'F')) => {
-                self.erase_mode = flash::EraseMode::Full;
-                self.settings.allow_inactive_firmware = false;
-                self.status.clear();
+                self.select_erase_mode(flash::EraseMode::Full);
             }
             (Screen::EraseReview, KeyCode::Char('i' | 'I'))
                 if self.can_install_inactive_image() =>
@@ -1375,7 +1392,9 @@ impl App {
                     "Deactivation firmware remains installed. Electrical pin safety is untested. Keep loads disconnected."
                 } else { "Blank application erase selected." }.into();
             }
-            (Screen::EraseReview, KeyCode::Char('e' | 'E')) if key.kind == KeyEventKind::Press => {
+            (Screen::EraseReview, KeyCode::Enter)
+                if key.kind == KeyEventKind::Press && self.can_confirm_erase() =>
+            {
                 self.start_erase()
             }
 
@@ -1648,8 +1667,18 @@ impl App {
             Screen::Ports => self.device.as_ref().map_or(0, |device| device.ports.len()),
             Screen::Profiles => self.profiles.len(),
             Screen::Files => self.files.len(),
+            Screen::Advanced => self.advanced_options().len(),
             _ => 0,
         }
+    }
+
+    fn select_erase_mode(&mut self, mode: flash::EraseMode) {
+        self.erase_mode = mode;
+        if mode == flash::EraseMode::Full {
+            self.settings.allow_inactive_firmware = false;
+        }
+        self.index = 0;
+        self.status.clear();
     }
 
     fn can_use_uf2(&self) -> bool {
@@ -1712,9 +1741,7 @@ impl App {
 
     fn status_text(&self) -> std::borrow::Cow<'_, str> {
         if self.quit_confirmation {
-            return "Stop the current operation and quit?
-[Y] confirms; [N] continues."
-                .into();
+            return "".into();
         }
         if self.quit_after_upload && self.operation_active() {
             return "Stopping safely. Waiting for the current transfer before quitting.".into();
@@ -1745,15 +1772,6 @@ impl App {
             return self.device_availability(device).unwrap_err().into();
         }
 
-        if self.purpose == Purpose::Erase
-            && self.screen == Screen::EraseReview
-            && self.status.is_empty()
-        {
-            return match self.erase_plan(false).and_then(|plan| plan.check()) {
-                Ok(_) => "Choose the erase scope, then press [E] to confirm.".into(),
-                Err(error) => format!("{error:#}").into(),
-            };
-        }
         if self.screen == Screen::Help {
             return "Open an offline reference with afk guide TOPIC.".into();
         }
@@ -1761,19 +1779,18 @@ impl App {
             return self.status.as_str().into();
         }
         let hint = match self.screen {
-            Screen::Home => "Choose an action, then press [ENTER].",
+            Screen::Home => "",
             Screen::Settings => "No settings available yet.",
             Screen::Devices if !self.scan_ready => "Scanning USB…",
             Screen::Devices if self.visible_devices().is_empty() => "Connect a board via USB.",
             Screen::Devices if self.purpose == Purpose::Monitor => {
                 "Select a serial device to monitor."
             }
-            Screen::Devices if self.purpose == Purpose::Rename => "Select a device to rename.",
+            Screen::Devices if self.purpose == Purpose::Rename => {
+                "Select a supported board running Klipper."
+            }
             Screen::Devices if self.purpose == Purpose::Reset => "Select a controller to reset.",
             Screen::Devices => "Select a board to begin.",
-            Screen::Identify if self.can_confirm_device() => {
-                "Unplug → reconnect at the same USB port.\nOr press [ENTER] to confirm."
-            }
             Screen::Identify => "Reconnect the selected board at the same USB port.",
             Screen::Profiles => "Select a board profile.",
             Screen::Ports => "Select a serial endpoint.",
@@ -1784,11 +1801,9 @@ impl App {
                 "No matching files. Open a folder or enter a path."
             }
             Screen::Files => FILE_HINT,
-            Screen::Review if self.purpose == Purpose::Rename => {
-                "Press [ENTER] to write the new name to the device."
+            Screen::Review if self.purpose == Purpose::Flash && self.prepared.is_none() => {
+                "Validating firmware…"
             }
-            Screen::Review if self.prepared.is_none() => "Validating firmware…",
-            Screen::Review => "Press [ENTER] to upload.",
             Screen::Advanced => "Choose a setting to edit.",
             Screen::Input => match &self.edit {
                 Some(Edit::ProgrammerPort(_)) if self.purpose == Purpose::McuInfo => {
@@ -1797,17 +1812,45 @@ impl App {
                 Some(Edit::ProgrammerPort(_)) => "Enter usb[:serial] or a serial path.",
                 Some(Edit::Offset | Edit::Baud) => "Leave empty for automatic settings.",
                 Some(Edit::MonitorLog) => "Leave empty to disable logging.",
-                _ => "Enter a value, then press [ENTER].",
+                _ => "",
             },
             Screen::Diagnostics => "See afk guide recovery or permissions.",
-            Screen::Result => match self.report.as_ref().map(|report| report.verification) {
-                Some(flash::Verification::Verified) => "✓ Upload complete · verified",
-                Some(_) => "✓ Transfer complete · readback unavailable",
-                None => "",
-            },
             _ => "",
         };
         hint.into()
+    }
+
+    fn can_confirm_erase(&self) -> bool {
+        self.purpose == Purpose::Erase && self.erase_plan(false).is_ok()
+    }
+
+    fn enter_hint(&self) -> Option<&'static str> {
+        if self.quit_confirmation {
+            return Some(ENTER_CONFIRM);
+        }
+        match self.screen {
+            Screen::EraseReview if self.can_confirm_erase() => Some(ENTER_CONFIRM),
+            Screen::Identify if self.can_confirm_device() => Some(ENTER_CONFIRM),
+            Screen::Review => match self.purpose {
+                Purpose::Flash if self.prepared.is_some() => Some(ENTER_CONFIRM),
+                Purpose::Reset | Purpose::Bootloader
+                    if self.device.is_some() && self.board.is_some() =>
+                {
+                    Some(ENTER_CONFIRM)
+                }
+                Purpose::Rename if self.device.is_some() => Some(ENTER_CONFIRM),
+                Purpose::Monitor
+                    if self.device.is_some()
+                        && (!self.klipper_owns_target || self.settings.allow_klipper_takeover) =>
+                {
+                    Some(ENTER_CONTINUE)
+                }
+                _ => None,
+            },
+            Screen::Input if self.edit.is_some() => Some(ENTER_CONTINUE),
+            Screen::Result => Some(ENTER_CONTINUE),
+            _ => None,
+        }
     }
 
     fn context_screen(&self) -> Screen {
@@ -1829,48 +1872,53 @@ impl App {
                 Purpose::Erase => "Erase",
                 Purpose::Monitor => "Monitor",
                 Purpose::Bootloader => "Bootloader",
-                Purpose::Rename => "Rename Device",
+                Purpose::Rename => home::RENAME_KLIPPER_DEVICE,
                 Purpose::McuInfo => "MCU Info",
             }),
         }
     }
 
-    fn has_flash_navigation(&self) -> bool {
-        self.purpose == Purpose::Flash
-            && !matches!(
-                self.context_screen(),
-                Screen::Home | Screen::Settings | Screen::Monitor
-            )
-    }
-
     fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
         if area.width < 40 || area.height < 15 {
-            let show_quit = area.width >= self.quit_shortcut().len() as u16 && area.height >= 2;
+            let keys = if self.quit_confirmation {
+                self.shortcuts()
+            } else {
+                Vec::new()
+            };
+            let shortcut_width = keys.first().map_or(self.quit_shortcut(), |key| *key).len() as u16;
+            let show_shortcuts = area.width >= shortcut_width && area.height >= 2;
             let [header, message, _, footer] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Min(0),
-                Constraint::Length(u16::from(show_quit && area.height >= 3)),
-                Constraint::Length(u16::from(show_quit)),
+                Constraint::Length(u16::from(show_shortcuts && area.height >= 3)),
+                Constraint::Length(u16::from(show_shortcuts)),
             ])
             .areas(area);
             render_header(frame, header, self.mode_title());
-            let message_text = if self.quit_confirmation {
-                "WARNING: Device state may be incomplete.\n[Y] Stop and quit\n[N] Continue".into()
-            } else if self.quit_after_upload && self.operation_active() {
-                "Stopping safely before exit.".into()
+            if self.quit_confirmation {
+                self.render_quit_confirmation(frame, message);
             } else {
-                format!("Resize to at least 40 × 15 cells.\n{}", self.status)
-            };
-            frame.render_widget(
-                Paragraph::new(message_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true }),
-                message,
-            );
-            if show_quit {
+                let message_text = if self.quit_after_upload && self.operation_active() {
+                    "Stopping safely before exit.".into()
+                } else {
+                    format!("Resize to at least 40 × 15 cells.\n{}", self.status)
+                };
                 frame.render_widget(
-                    shortcut_bar(shortcut_lines(&[], area.width, self.quit_shortcut(), false)),
+                    Paragraph::new(message_text)
+                        .alignment(Alignment::Center)
+                        .wrap(Wrap { trim: true }),
+                    message,
+                );
+            }
+            if show_shortcuts {
+                frame.render_widget(
+                    shortcut_bar(shortcut_lines(
+                        &keys,
+                        area.width,
+                        self.quit_shortcut(),
+                        false,
+                    )),
                     footer,
                 );
             }
@@ -1897,9 +1945,10 @@ impl App {
             })
             .sum::<usize>()
             .clamp(2, 4) as u16;
+        let workflow = self.workflow_navigation(area.width);
         let [header, navigation, _, body, status, _, footer] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(u16::from(self.has_flash_navigation())),
+            Constraint::Length(u16::from(workflow.is_some())),
             Constraint::Length(u16::from(self.screen != Screen::Settings)),
             Constraint::Min(1),
             Constraint::Length(status_height),
@@ -1908,11 +1957,11 @@ impl App {
         ])
         .areas(area);
         render_header(frame, header, self.mode_title());
-        self.render_navigation(frame, navigation);
+        if let Some(workflow) = workflow {
+            frame.render_widget(workflow, navigation);
+        }
         self.render_body(frame, body);
-        let status_style = if self.quit_confirmation {
-            Style::new().fg(Color::Yellow).bold()
-        } else if self.screen == Screen::Result {
+        let status_style = if self.screen == Screen::Result {
             let color = match self
                 .erase_report
                 .as_ref()
@@ -1962,8 +2011,13 @@ impl App {
                     Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(area);
                 let text = self.monitor_buffer.text();
                 let lines = text.lines().count();
+                let output_text = if text.is_empty() {
+                    ratatui::text::Text::styled("Waiting for serial data…", Style::new().fg(MUTED))
+                } else {
+                    ratatui::text::Text::raw(text)
+                };
                 frame.render_widget(
-                    Paragraph::new(text)
+                    Paragraph::new(output_text)
                         .scroll((
                             lines
                                 .saturating_sub(output.height.saturating_sub(2) as usize)
@@ -1981,10 +2035,24 @@ impl App {
                         ))),
                     output,
                 );
-                frame.render_widget(
-                    Paragraph::new(format!("> {}", self.monitor_input)).block(panel("Send")),
-                    input,
+                let send = panel("Send to board").border_style(Style::new().fg(Color::Cyan));
+                let inner = send.inner(input);
+                let (command, cursor) = visible_path(
+                    &self.monitor_input,
+                    self.monitor_input.len(),
+                    inner.width.saturating_sub(3),
                 );
+                frame.render_widget(send, input);
+                frame.render_widget(
+                    Line::from(vec![
+                        Span::styled("> ", Style::new().fg(Color::Cyan)),
+                        Span::raw(command),
+                    ]),
+                    inner,
+                );
+                if inner.width > 2 && inner.height > 0 {
+                    frame.set_cursor_position((inner.x + 2 + cursor, inner.y));
+                }
             }
             Screen::Programmers => self.render_list(
                 frame,
@@ -1995,17 +2063,26 @@ impl App {
                     .map(|p| format!("{} · {}", p.id, p.name))
                     .collect(),
             ),
-            Screen::Diagnostics => render_text(
-                frame,
-                area,
-                "Diagnostics",
-                &self
+            Screen::Diagnostics => {
+                let text = self
                     .diagnostics
+                    .strip_prefix("Connection diagnostics\n")
+                    .unwrap_or(&self.diagnostics);
+                let checks = text
                     .lines()
-                    .filter(|line| !line.starts_with("Run afk guide "))
+                    .take_while(|line| !line.starts_with("Run afk guide "))
                     .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+                    .join("\n");
+                self.render_detail_rows(
+                    frame,
+                    area,
+                    "Diagnostics",
+                    vec![
+                        DetailRow::Heading("Connection checks"),
+                        DetailRow::Message(ratatui::text::Text::raw(checks)),
+                    ],
+                );
+            }
             Screen::McuInfo => self.render_mcu_info(frame, area),
             Screen::Devices => self.render_devices(frame, area),
             Screen::Identify => self.render_identify(frame, area),
@@ -2042,33 +2119,7 @@ impl App {
                 self.render_path(frame, path);
             }
             Screen::Review => self.render_review(frame, area),
-            Screen::Advanced => {
-                let offset = self
-                    .offset
-                    .map(|address| format!("0x{address:08x}"))
-                    .unwrap_or_else(|| "Automatic".into());
-                let baud = self
-                    .settings
-                    .baud
-                    .map(|baud| baud.to_string())
-                    .unwrap_or_else(|| "Automatic".into());
-                let erase = if self.settings.erase == Erase::Chip {
-                    "Full chip"
-                } else {
-                    "Pages or sectors"
-                };
-                let protocol = self.board.map_or("", |board| {
-                    self.settings.protocol.unwrap_or(board.protocol).name()
-                });
-                render_text(
-                    frame,
-                    area,
-                    "Advanced settings",
-                    &format!(
-                        "Flash address   {offset}\nBaud rate       {baud}\nErase mode      {erase}\nBoard protocol  {protocol}",
-                    ),
-                );
-            }
+            Screen::Advanced => self.render_advanced(frame, area),
             Screen::Input => {
                 let title = match &self.edit {
                     Some(Edit::ProgrammerPort(_)) => "Programmer port",
@@ -2081,10 +2132,11 @@ impl App {
                     Some(Edit::SaveReport) => "Report path",
                     None => "Input",
                 };
-                let block = panel(title);
+                let block = panel(title).border_style(Style::new().fg(Color::Cyan));
                 let inner = block.inner(area);
-                let (value, cursor) = self.input.visible(inner.width);
                 frame.render_widget(block, area);
+                let inner = self.render_enter_hint(frame, inner);
+                let (value, cursor) = self.input.visible(inner.width);
                 frame.render_widget(Paragraph::new(value), inner);
                 if inner.width != 0 && inner.height != 0 {
                     frame.set_cursor_position((inner.x + cursor, inner.y));
@@ -2138,7 +2190,7 @@ impl App {
         let directory;
         let text = if let Some(input) = &self.path_input {
             let (text, cursor) = input.visible(width);
-            label = label.fg(ACCENT).add_modifier(Modifier::BOLD);
+            label = label.fg(Color::White).add_modifier(Modifier::BOLD);
             if input.selected {
                 style = style.add_modifier(Modifier::REVERSED);
             }
@@ -2159,7 +2211,9 @@ impl App {
     }
 
     fn quit_shortcut(&self) -> &'static str {
-        if self.text_entry_active() {
+        if self.quit_confirmation {
+            ""
+        } else if self.text_entry_active() {
             "[CTRL+Q] Quit"
         } else {
             QUIT_SHORTCUT
@@ -2169,7 +2223,7 @@ impl App {
     fn shortcuts(&self) -> Vec<&'static str> {
         let mut keys = Vec::new();
         if self.quit_confirmation {
-            return vec!["[N] Continue", "[Y] Stop and quit"];
+            return vec!["[ESC] Continue"];
         }
         if self.operation_active() {
             if self.purpose == Purpose::McuInfo {
@@ -2238,12 +2292,7 @@ impl App {
                 }
                 keys.push("[ESC] Back");
             }
-            Screen::Identify => {
-                if self.can_confirm_device() {
-                    keys.push("[ENTER] Verify");
-                }
-                keys.push("[ESC] Back");
-            }
+            Screen::Identify => keys.push("[ESC] Back"),
             Screen::Files if self.path_input.is_some() => {
                 keys.extend(["[TAB] Complete", "[ENTER] Open", "[SHIFT+TAB] Files"]);
             }
@@ -2279,7 +2328,7 @@ impl App {
                 keys.push("[ESC] Back");
             }
             Screen::EraseReview => {
-                keys.extend(["[A] Keep bootloader", "[F] Full flash"]);
+                keys.push("[UP/DOWN] Erase scope");
                 if self.can_install_inactive_image() {
                     keys.push(if self.settings.allow_inactive_firmware {
                         "[I] Blank application"
@@ -2287,66 +2336,29 @@ impl App {
                         "[I] Deactivation firmware"
                     });
                 }
-                if self.erase_plan(false).is_ok() {
-                    keys.push("[E] Confirm erase");
-                }
                 keys.push("[ESC] Back");
             }
             Screen::Review => {
-                match self.purpose {
-                    Purpose::Bootloader => keys.push("[ENTER] Bootloader"),
-                    Purpose::Reset => keys.push("[ENTER] Reset"),
-                    Purpose::Monitor => keys.push("[ENTER] Monitor"),
-                    Purpose::Rename => keys.push("[ENTER] Write name"),
-                    _ => {
-                        if self.prepared.is_some() {
-                            keys.push("[ENTER] Upload");
-                        }
-                        keys.push("[A] Advanced");
-                    }
+                if self.purpose == Purpose::Flash {
+                    keys.push("[A] Advanced");
                 }
                 keys.push("[ESC] Back");
             }
             Screen::Advanced => {
-                if self.source.is_some() && self.board.is_some() {
-                    keys.push("[ENTER] Review");
-                }
-                if self.can_edit_offset() {
-                    keys.push("[O] Address");
-                }
-                if self.can_edit_baud() {
-                    keys.push("[B] Baud");
-                }
-                if self.can_toggle_erase() {
-                    keys.push("[C] Erase");
-                }
-                if self.can_use_uf2() {
-                    keys.push(if self.settings.allow_unverified {
-                        "[U] Use Picoboot"
-                    } else {
-                        "[U] Allow unverified UF2"
-                    });
-                }
-                if self.flash_transport_options().len() > 1 {
-                    keys.push("[T] Transport");
-                }
-                keys.extend(["[P] Profile", "[ESC] Back"]);
-            }
-            Screen::Input => {
-                if self.edit.is_some() {
-                    keys.push(if matches!(self.edit, Some(Edit::UsbName)) {
-                        "[ENTER] Review"
-                    } else {
-                        "[ENTER] Save"
-                    });
-                }
+                keys.push("[UP/DOWN] Move");
+                keys.push(if self.index == 0 {
+                    "[ENTER] Review"
+                } else {
+                    "[ENTER] Select"
+                });
                 keys.push("[ESC] Back");
             }
+            Screen::Input => keys.push("[ESC] Back"),
             Screen::Upload => {
                 // Active operations are handled before screen shortcuts.
             }
             Screen::Result => {
-                keys.extend(["[ESC] Home", "[ENTER] Home"]);
+                keys.push("[ESC] Home");
                 if self.operation_report().is_some() {
                     keys.push("[X] Save report");
                 }
@@ -2373,6 +2385,16 @@ impl App {
                     "[T] Allow USB disconnect"
                 },
             );
+        }
+        if self.can_scroll_details()
+            && self.detail_max_scroll.get() > 0
+            && self.screen != Screen::McuInfo
+        {
+            keys.push(if self.screen == Screen::EraseReview {
+                "[PGUP/PGDN] Details"
+            } else {
+                "[UP/DOWN] Scroll"
+            });
         }
         if let Some(index) = keys.iter().position(|key| key.starts_with("[ESC]")) {
             let escape = keys.remove(index);
@@ -2438,24 +2460,24 @@ fn shortcut_lines(shortcuts: &[&str], width: u16, quit: &str, help: bool) -> Vec
         quit.to_owned()
     };
     let mut lines = Vec::new();
-    let mut line = String::new();
+    let mut line = Line::default();
     for shortcut in shortcuts {
-        if !line.is_empty() {
-            if line.len() + 2 + shortcut.len() > width {
-                lines.push(Line::from(std::mem::take(&mut line)));
+        if !line.spans.is_empty() {
+            if line.width() + 2 + shortcut.len() > width {
+                lines.push(std::mem::take(&mut line));
             } else {
-                line.push_str("  ");
+                line.spans.push(Span::raw("  "));
             }
         }
-        line.push_str(shortcut);
+        line.spans.push(Span::raw((*shortcut).to_owned()));
     }
-    if !line.is_empty() && line.len() + 2 + right.len() > width {
-        lines.push(Line::from(std::mem::take(&mut line)));
+    if !right.is_empty() && !line.spans.is_empty() && line.width() + 2 + right.len() > width {
+        lines.push(std::mem::take(&mut line));
     }
-    let padding = width.saturating_sub(line.len() + right.len());
-    line.extend(std::iter::repeat_n(' ', padding));
-    line.push_str(&right);
-    lines.push(Line::from(line));
+    let padding = width.saturating_sub(line.width() + right.len());
+    line.spans.push(Span::raw(" ".repeat(padding)));
+    line.spans.push(Span::raw(right));
+    lines.push(line);
     lines
 }
 
@@ -3057,7 +3079,7 @@ mod tests {
                 "Erase",
                 "Monitor",
                 "Bootloader",
-                "Rename Device",
+                "Rename Klipper Device",
                 "MCU Info",
                 "Settings"
             ]
@@ -3173,6 +3195,19 @@ mod tests {
     }
 
     #[test]
+    fn rename_klipper_device_cannot_open_a_due_without_running_klipper() {
+        let mut app = verification_app();
+        app.open_home_item(5);
+        klipper_due(&mut app.devices[0]);
+        app.devices[0].usb_manufacturer = Some("Arduino".into());
+        for key in [KeyCode::Enter, KeyCode::Char('n')] {
+            app.key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert!(app.screen == Screen::Devices && app.device.is_none());
+        }
+        assert!(!app.shortcuts().contains(&"[ENTER] Rename"));
+    }
+
+    #[test]
     fn mcu_info_starts_as_soon_as_the_endpoint_and_transport_are_selected() {
         let mut app = verification_app();
         app.devices = vec![Device {
@@ -3203,8 +3238,10 @@ mod tests {
         assert!(app.screen == Screen::McuInfo && !app.operation_active());
         assert!(
             app.mcu_info_result
-                .as_deref()
+                .as_ref()
                 .unwrap()
+                .as_ref()
+                .unwrap_err()
                 .contains("cancelled")
         );
         app.key(key(KeyCode::Esc));
@@ -3227,26 +3264,41 @@ mod tests {
     }
 
     #[test]
-    fn mcu_info_result_scrolls_to_the_last_wrapped_line() -> Result<()> {
-        let mut app = verification_app();
-        app.purpose = Purpose::McuInfo;
-        app.set_screen(Screen::McuInfo);
-        app.mcu_info_result = Some(format!(
-            "{}\nLast known reading",
-            "Device reading with a lengthy description\n".repeat(20)
-        ));
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 15))?;
-        terminal.draw(|frame| app.render(frame))?;
-        assert!(app.mcu_info_max_scroll.get() > 0);
-        app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
-        terminal.draw(|frame| app.render(frame))?;
+    fn shortcut_bar_is_white_on_red_even_when_wrapped() -> Result<()> {
+        let width = 28;
+        let lines = shortcut_lines(
+            &["[ESC] Back", "[ENTER] Select", "[T] Allow USB disconnect"],
+            width,
+            QUIT_SHORTCUT,
+            true,
+        );
+        let height = lines.len() as u16;
+        assert!(height > 1);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
+        terminal.draw(|frame| frame.render_widget(shortcut_bar(lines), frame.area()))?;
         let buffer = terminal.backend().buffer();
-        assert!((0..buffer.area.height).any(|row| {
-            (0..buffer.area.width)
-                .map(|col| buffer[(col, row)].symbol())
-                .collect::<String>()
-                .contains("Last known reading")
-        }));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.fg == ON_ACCENT && cell.bg == BAR_BACKGROUND)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn absolute_path_label_uses_white_only_while_the_editor_is_focused() -> Result<()> {
+        let mut app = verification_app();
+        app.directory = Some(PathBuf::from("/firmware"));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 1))?;
+        for (focused, color) in [(false, MUTED), (true, Color::White)] {
+            if focused {
+                app.focus_path();
+            }
+            terminal.draw(|frame| app.render_path(frame, frame.area()))?;
+            let buffer = terminal.backend().buffer();
+            assert!((0.."Absolute path:".len() as u16).all(|x| buffer[(x, 0)].fg == color));
+        }
         Ok(())
     }
 
@@ -3327,6 +3379,129 @@ mod tests {
 mod command_center_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn workflow_steps_use_the_same_position_and_colors_across_operations() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let mut terminal = Terminal::new(TestBackend::new(72, 20))?;
+        for (purpose, screen, workflow, current) in [
+            (
+                Purpose::Flash,
+                Screen::Files,
+                "Board › Firmware › Review › Flash › Result",
+                "Firmware",
+            ),
+            (
+                Purpose::Erase,
+                Screen::EraseReview,
+                "Board › Scope › Erase › Result",
+                "Scope",
+            ),
+            (
+                Purpose::Reset,
+                Screen::Review,
+                "Board › Review › Reset › Result",
+                "Review",
+            ),
+            (
+                Purpose::Bootloader,
+                Screen::Upload,
+                "Board › Review › Enter ROM › Result",
+                "Enter ROM",
+            ),
+            (
+                Purpose::Rename,
+                Screen::Review,
+                "Board › Name › Review › Update › Result",
+                "Review",
+            ),
+            (
+                Purpose::Monitor,
+                Screen::Monitor,
+                "Board › Connect › Monitor",
+                "Monitor",
+            ),
+            (
+                Purpose::McuInfo,
+                Screen::Upload,
+                "Board › Read › Result",
+                "Read",
+            ),
+        ] {
+            app.purpose = purpose;
+            app.set_screen(screen);
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..72).map(|column| buffer[(column, 1)].symbol()).collect();
+            assert_eq!(line.trim(), workflow);
+            let column =
+                u16::try_from(workflow[..workflow.find(current).unwrap()].chars().count())?;
+            assert_eq!(buffer[(column, 1)].fg, Color::Cyan);
+            assert!(buffer[(column, 1)].modifier.contains(Modifier::UNDERLINED));
+            assert_eq!(buffer[(0, 1)].fg, Color::Green);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flash_and_erase_always_show_a_progress_bar() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let mut terminal = Terminal::new(TestBackend::new(72, 24))?;
+        for purpose in [
+            Purpose::Flash,
+            Purpose::Erase,
+            Purpose::Bootloader,
+            Purpose::Reset,
+            Purpose::Rename,
+            Purpose::McuInfo,
+        ] {
+            app.purpose = purpose;
+            app.set_screen(Screen::Upload);
+            for fraction in [None, Some(0.42)] {
+                app.progress = Some(Progress {
+                    stage: flash::Stage::Verifying,
+                    message: "Reading device".into(),
+                    fraction,
+                });
+                terminal.draw(|frame| app.render(frame))?;
+                let buffer = terminal.backend().buffer();
+                let contains = |text| {
+                    (0..24).any(|y| {
+                        (0..72)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                            .contains(text)
+                    })
+                };
+                assert_eq!(
+                    contains("╭Progress"),
+                    fraction.is_some() || matches!(purpose, Purpose::Flash | Purpose::Erase)
+                );
+                assert_eq!(contains("42%"), fraction.is_some());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn advanced_settings_can_be_selected_from_the_panel() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.board = Some(boards::get("stm32f411ce")?);
+        app.settings.protocol = Some(Protocol::Stm32Uart);
+        app.source = Some(Source::File {
+            path: "firmware.bin".into(),
+            offset: None,
+        });
+        app.set_screen(Screen::Advanced);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.advanced_options()[app.index].0, KeyCode::Char('o'));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Input && matches!(app.edit, Some(Edit::Offset)));
+        Ok(())
+    }
     #[test]
     fn new_command_center_panels_resize_and_keep_quit_visible() {
         for (width, height) in [(45, 18), (80, 24), (130, 35)] {
@@ -3431,6 +3606,7 @@ mod erase_ui_tests {
         let mut app = App::new(sender);
         app.purpose = Purpose::Erase;
         app.device = Some(Device {
+            id: "erase-review-test-device".into(),
             board_candidates: vec!["arduino-due-native".into()],
             ports: vec!["port".into()],
             location: Some("usb:1:2".into()),
@@ -3440,11 +3616,20 @@ mod erase_ui_tests {
         assert!(app.screen == Screen::EraseReview);
         assert!(app.source.is_none());
         assert!(app.erase_plan(false).is_ok());
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.screen == Screen::EraseReview);
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        let mut repeat = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        app.key(repeat);
+        assert!(app.screen == Screen::EraseReview && !app.operation_active());
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.erase_mode, flash::EraseMode::Full);
+        app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.erase_mode, flash::EraseMode::Application);
+        assert!(!app.operation_active());
         app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
         assert_eq!(app.erase_mode, flash::EraseMode::Full);
-        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.screen == Screen::Devices);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Upload && app.operation_active());
+        app.cancel.request();
     }
 }

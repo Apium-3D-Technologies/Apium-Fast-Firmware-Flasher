@@ -1,4 +1,127 @@
 use super::*;
+use crate::flash::mcu_info::{Reading, Report};
+use ratatui::text::Text;
+
+impl DetailPanel {
+    fn from_report(report: &Report) -> Self {
+        let mut rows = vec![DetailRow::Heading("Connection")];
+        rows.extend(
+            report
+                .connection_fields()
+                .map(|(label, value)| DetailRow::Field(label.into(), Text::raw(value.to_owned()))),
+        );
+        rows.push(DetailRow::Heading("Chip readings"));
+        const CHIP_SUMMARY_FIELDS: &[&str] = &[
+            "controller",
+            "controller_family",
+            "device_id",
+            "signature",
+            "revision",
+            "unique_id",
+            "flash_capacity_bytes",
+        ];
+        let mut readings: Vec<_> = report.readings().collect();
+        readings.sort_by_key(|(key, _)| {
+            CHIP_SUMMARY_FIELDS
+                .iter()
+                .position(|field| field == key)
+                .unwrap_or(CHIP_SUMMARY_FIELDS.len())
+        });
+        rows.extend(
+            readings
+                .into_iter()
+                .map(|(key, reading)| DetailRow::Field(field_label(key), reading_text(reading))),
+        );
+        let mut notices = report.notices().peekable();
+        if notices.peek().is_some() {
+            rows.push(DetailRow::Heading("Notes"));
+            rows.extend(notices.map(|notice| {
+                DetailRow::Message(Text::styled(
+                    notice.to_owned(),
+                    Style::new().fg(Color::Yellow),
+                ))
+            }));
+        }
+        Self {
+            rows,
+            footer: report.restart_hint(),
+        }
+    }
+}
+
+fn field_label(key: &str) -> String {
+    let (key, unit) = key
+        .strip_suffix("_bytes")
+        .map_or((key, ""), |key| (key, " (bytes)"));
+    let label = key
+        .split('_')
+        .enumerate()
+        .map(|(index, word)| match word {
+            "adc" | "cpu" | "dfu" | "id" | "jedec" | "mac" | "otp" | "ram" | "rom" | "usb" => {
+                word.to_ascii_uppercase()
+            }
+            _ if word.ends_with("mhz") => format!("{} MHz", word.trim_end_matches("mhz")),
+            _ if index == 0 => {
+                let mut word = word.to_owned();
+                if let Some(first) = word.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                word
+            }
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{label}{unit}")
+}
+
+fn reading_text(reading: &Reading) -> Text<'static> {
+    let secondary = Style::new().add_modifier(Modifier::DIM);
+    match reading {
+        Reading::Read { value, source } => {
+            let mut text = Text::raw(display_value(value));
+            let source = Span::styled(format!("  [{}]", source.replace('_', " ")), secondary);
+            if let Some(line) = text.lines.last_mut() {
+                line.spans.push(source);
+            } else {
+                text.lines.push(Line::from(source));
+            }
+            text
+        }
+        Reading::Unavailable { reason } => {
+            let mut text = Text::raw(format!(" — {reason}"));
+            for line in &mut text.lines {
+                for span in &mut line.spans {
+                    span.style = secondary;
+                }
+            }
+            text.lines[0].spans.insert(
+                0,
+                Span::styled("Unavailable", Style::new().fg(Color::Yellow)),
+            );
+            text
+        }
+    }
+}
+
+fn display_value(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => if *value { "Yes" } else { "No" }.into(),
+        Value::Array(values) => values
+            .iter()
+            .map(display_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| format!("{}: {}", field_label(key), display_value(value)))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        _ => value.to_string(),
+    }
+}
 
 impl App {
     pub(super) fn select_mcu_info_target(&mut self) {
@@ -75,7 +198,7 @@ impl App {
         );
     }
 
-    pub(super) fn finish_mcu_info(&mut self, result: Result<flash::mcu_info::Report>) {
+    pub(super) fn finish_mcu_info(&mut self, result: Result<Report>) {
         let cancelled = self.cancel.requested();
         self.finish_operation();
         self.set_screen(Screen::McuInfo);
@@ -86,46 +209,39 @@ impl App {
                 {
                     self.inspected_processor = Some((target, processor.to_owned()));
                 }
-                report.text()
+                Ok(DetailPanel::from_report(&report))
             }
-            Err(_) if cancelled => {
+            Err(_) if cancelled => Err(
                 "MCU information read cancelled. The device may still be in its programming mode."
-                    .into()
-            }
-            Err(error) => format!("{error:#}"),
+                    .into(),
+            ),
+            Err(error) => Err(format!("{error:#}")),
         });
-    }
-
-    pub(super) fn scroll_mcu_info(&mut self, key: KeyCode) -> bool {
-        let limit = usize::from(self.mcu_info_max_scroll.get());
-        let index = self.index.min(limit);
-        self.index = match key {
-            KeyCode::Up => index.saturating_sub(1),
-            KeyCode::Down => (index + 1).min(limit),
-            KeyCode::PageUp => index.saturating_sub(8),
-            KeyCode::PageDown => (index + 8).min(limit),
-            KeyCode::Home => 0,
-            KeyCode::End => limit,
-            _ => return false,
-        };
-        true
     }
 
     pub(super) fn render_mcu_info(&self, frame: &mut Frame<'_>, area: Rect) {
         if let Some(result) = &self.mcu_info_result {
             let border = panel("MCU Info");
             let inner = border.inner(area);
-            let content = Paragraph::new(result.as_str()).wrap(Wrap { trim: true });
-            let max_scroll = content
-                .line_count(inner.width)
-                .saturating_sub(usize::from(inner.height))
-                .min(usize::from(u16::MAX)) as u16;
-            self.mcu_info_max_scroll.set(max_scroll);
             frame.render_widget(border, area);
-            frame.render_widget(
-                content.scroll((self.index.min(usize::from(max_scroll)) as u16, 0)),
-                inner,
-            );
+            let max_scroll = match result {
+                Ok(panel) => panel.render(frame, inner, self.index),
+                Err(error) => {
+                    let content = Paragraph::new(error.as_str())
+                        .style(Style::new().fg(Color::Yellow))
+                        .wrap(Wrap { trim: true });
+                    let max_scroll = content
+                        .line_count(inner.width)
+                        .saturating_sub(usize::from(inner.height))
+                        .min(usize::from(u16::MAX)) as u16;
+                    frame.render_widget(
+                        content.scroll((self.index.min(usize::from(max_scroll)) as u16, 0)),
+                        inner,
+                    );
+                    max_scroll
+                }
+            };
+            self.detail_max_scroll.set(max_scroll);
         } else if let Some(target) = &self.device {
             let mut text = format!("{}\n{}", self.device_name(target), target.id);
             if let Ok(port) = target.serial_path() {
@@ -154,5 +270,95 @@ impl App {
             keys.push("[B] Board profile");
         }
         keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, buffer::Buffer};
+
+    fn row(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn values_share_a_column_and_sources_and_unavailable_fields_have_distinct_styles() -> Result<()>
+    {
+        let mut terminal = Terminal::new(TestBackend::new(72, 12))?;
+        let panel = DetailPanel {
+            rows: vec![
+                DetailRow::Heading("Chip readings"),
+                DetailRow::Field(
+                    "Device ID".into(),
+                    reading_text(&Reading::Read {
+                        value: serde_json::json!("0x0431"),
+                        source: "chip_register",
+                    }),
+                ),
+                DetailRow::Field(
+                    "Flash JEDEC ID".into(),
+                    reading_text(&Reading::Unavailable {
+                        reason: "The transport does not expose it".into(),
+                    }),
+                ),
+            ],
+            footer: Some("Reset the board to start the application."),
+        };
+        terminal.draw(|frame| {
+            panel.render(frame, frame.area(), 0);
+        })?;
+        let buffer = terminal.backend().buffer();
+        let x = row(buffer, 1).find("0x0431").unwrap();
+        assert_eq!(row(buffer, 2).find("Unavailable"), Some(x));
+        assert_eq!(buffer[(0, 1)].fg, Color::Cyan);
+        assert_eq!(buffer[(x as u16, 2)].fg, Color::Yellow);
+        let source = row(buffer, 1).find("[chip register]").unwrap();
+        assert!(buffer[(source as u16, 1)].modifier.contains(Modifier::DIM));
+        let hint = panel.footer.unwrap();
+        let footer = row(buffer, 11);
+        assert_eq!(footer.trim(), hint);
+        let start = footer.find(hint).unwrap();
+        assert!((2 * start + hint.len()).abs_diff(72) <= 1);
+        Ok(())
+    }
+
+    #[test]
+    fn wrapped_readings_scroll_independently_of_the_restart_hint() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.purpose = Purpose::McuInfo;
+        app.set_screen(Screen::McuInfo);
+        app.mcu_info_result = Some(Ok(DetailPanel {
+            rows: (0..12)
+                .map(|_| {
+                    DetailRow::Field(
+                        "Test reading".into(),
+                        Text::raw("A long description that wraps within the column"),
+                    )
+                })
+                .chain([DetailRow::Field(
+                    "Final value".into(),
+                    Text::raw("Last known reading"),
+                )])
+                .collect(),
+            footer: Some("Reset the board to return to the application."),
+        }));
+        for width in [28, 72] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 15))?;
+            app.index = 0;
+            terminal.draw(|frame| app.render_mcu_info(frame, frame.area()))?;
+            assert!(app.detail_max_scroll.get() > 0);
+            let before = row(terminal.backend().buffer(), 13);
+            assert!(before.contains("application."));
+            app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+            terminal.draw(|frame| app.render_mcu_info(frame, frame.area()))?;
+            let buffer = terminal.backend().buffer();
+            assert!((0..13).any(|y| row(buffer, y).contains("Last known reading")));
+            assert_eq!(row(buffer, 13), before);
+        }
+        Ok(())
     }
 }

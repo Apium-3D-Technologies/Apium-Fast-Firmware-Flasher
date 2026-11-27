@@ -1,12 +1,101 @@
 use super::*;
 use crate::flash::{Stage, Verification};
-use ratatui::widgets::{Cell, Gauge, Row, Table, TableState};
+use ratatui::{
+    text::Text,
+    widgets::{Gauge, Row, Table, TableState},
+};
 
 const SUCCESS: Color = Color::Green;
 const WARNING: Color = Color::Yellow;
 
 impl App {
+    fn render_details(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        values: Vec<(&str, String)>,
+    ) {
+        self.render_detail_rows(
+            frame,
+            area,
+            title,
+            values.into_iter().map(detail_field).collect(),
+        );
+    }
+
+    pub(super) fn render_detail_rows(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        rows: Vec<DetailRow>,
+    ) {
+        let border = panel(title);
+        let body = border.inner(area);
+        frame.render_widget(border, area);
+        let body = self.render_enter_hint(frame, body);
+        let scrollable = !self.quit_confirmation && self.can_scroll_details();
+        let index = if scrollable { self.index } else { 0 };
+        let max_scroll = DetailPanel { rows, footer: None }.render(frame, body, index);
+        if scrollable {
+            self.detail_max_scroll.set(max_scroll);
+        }
+    }
+
+    fn render_progress_bar(&self, frame: &mut Frame<'_>, area: Rect) -> Rect {
+        let stage = self
+            .progress
+            .as_ref()
+            .map_or(Stage::Connecting, |progress| progress.stage);
+        let fraction = self
+            .progress
+            .as_ref()
+            .and_then(|progress| progress.fraction)
+            .filter(|fraction| fraction.is_finite())
+            .map(|fraction| fraction.clamp(0.0, 1.0));
+        if fraction.is_none() && !matches!(self.purpose, Purpose::Flash | Purpose::Erase) {
+            return area;
+        }
+        let [body, gauge] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(if area.height >= 6 { 3 } else { 1 }),
+        ])
+        .areas(area);
+        let phase = stage_name(stage).0;
+        let (label, style) = match fraction {
+            Some(fraction) => (
+                format!("{phase}  {:.0}%", fraction * 100.0),
+                Style::new().fg(ACCENT),
+            ),
+            None => {
+                let tick = self
+                    .upload_started
+                    .map_or(0, |started| (started.elapsed().as_millis() / 160) as usize);
+                let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][tick % 8];
+                (
+                    format!("{spinner}  {phase}"),
+                    Style::new().fg(Color::White).bg(Color::DarkGray),
+                )
+            }
+        };
+        let mut widget = Gauge::default()
+            .ratio(fraction.unwrap_or_default())
+            .label(label)
+            .gauge_style(style);
+        if gauge.height >= 3 {
+            widget = widget.block(panel("Progress"));
+        }
+        frame.render_widget(widget, gauge);
+        body
+    }
+
     pub(super) fn render_erase(&self, frame: &mut Frame<'_>, area: Rect) {
+        let area = if self.screen == Screen::Upload {
+            self.render_progress_bar(frame, area)
+        } else {
+            area
+        };
         let mut rows = Vec::new();
         if self.screen == Screen::EraseReview {
             rows.push(("Before erase", "Isolate any connected loads".into()));
@@ -19,7 +108,6 @@ impl App {
             Screen::EraseReview => {
                 match self.erase_plan(false).and_then(|plan| plan.check()) {
                     Ok(check) => {
-                        rows.push(("Scope", format!("{:?}", check.mode)));
                         rows.push((
                             "Range",
                             check
@@ -58,75 +146,155 @@ impl App {
             }
             _ => {
                 rows.push((
-                    "Phase",
-                    self.progress
-                        .as_ref()
-                        .map_or("Connecting", |p| stage_name(p.stage).0)
-                        .into(),
-                ));
-                if let Some(fraction) = self.progress.as_ref().and_then(|p| p.fraction) {
-                    rows.push((
-                        "Progress",
-                        format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0),
-                    ));
-                }
-                rows.push((
                     "Elapsed",
                     elapsed(self.upload_started.map(|start| start.elapsed())),
                 ));
                 "Erasing"
             }
         };
-        details(frame, area, title, rows);
-    }
-
-    pub(super) fn render_navigation(&self, frame: &mut Frame<'_>, area: Rect) {
-        if !self.has_flash_navigation() {
+        if self.screen != Screen::EraseReview {
+            self.render_details(frame, area, title, rows);
             return;
         }
+        let mut controls = vec![DetailRow::Heading("Erase scope")];
+        for (mode, key, caption) in [
+            (flash::EraseMode::Application, "[A]", "Application only"),
+            (flash::EraseMode::Full, "[F]", "Full flash"),
+        ] {
+            let selected = self.erase_mode == mode;
+            let label = Line::from(vec![
+                Span::styled(
+                    if selected { "● " } else { "○ " },
+                    Style::new().fg(if selected { Color::Cyan } else { MUTED }),
+                ),
+                Span::styled(
+                    key,
+                    Style::new().fg(if selected { Color::Cyan } else { MUTED }),
+                ),
+                Span::styled(
+                    format!(" {caption}"),
+                    if selected {
+                        Style::new().bold()
+                    } else {
+                        Style::new()
+                    },
+                ),
+            ]);
+            controls.push(DetailRow::Message(Text::from(label)));
+        }
+        controls.push(DetailRow::Heading("Target and effect"));
+        controls.extend(rows.into_iter().map(detail_field));
+        self.render_detail_rows(frame, area, title, controls);
+    }
+
+    pub(super) fn workflow_navigation(&self, width: u16) -> Option<Line<'static>> {
         let screen = self.context_screen();
-        let current = match screen {
-            Screen::Home | Screen::Settings => {
-                unreachable!("home screens have no upload navigation")
-            }
-            Screen::Monitor
-            | Screen::Programmers
-            | Screen::Diagnostics
-            | Screen::McuInfo
-            | Screen::Devices
-            | Screen::Identify
-            | Screen::Ports
-            | Screen::Profiles => 0,
-            Screen::Files => 1,
-            Screen::EraseReview
-            | Screen::Review
-            | Screen::Advanced
-            | Screen::Input
-            | Screen::Help => 2,
-            Screen::Upload | Screen::Result => 3,
+        if matches!(screen, Screen::Home | Screen::Settings) {
+            return None;
+        }
+        let purpose = if screen == Screen::Monitor {
+            Purpose::Monitor
+        } else {
+            self.purpose
         };
-        let mut spans = Vec::new();
-        for (index, name) in ["Board", "Firmware", "Review", "Flash"]
-            .into_iter()
-            .enumerate()
-        {
+        let (steps, current): (&[&'static str], usize) = match purpose {
+            Purpose::Flash => (
+                &["Board", "Firmware", "Review", "Flash", "Result"],
+                match screen {
+                    Screen::Files => 1,
+                    Screen::Review | Screen::Advanced => 2,
+                    Screen::Upload => 3,
+                    Screen::Result => 4,
+                    _ => 0,
+                },
+            ),
+            Purpose::Erase | Purpose::Reset | Purpose::Bootloader => {
+                let steps = match purpose {
+                    Purpose::Erase => &["Board", "Scope", "Erase", "Result"],
+                    Purpose::Reset => &["Board", "Review", "Reset", "Result"],
+                    _ => &["Board", "Review", "Enter ROM", "Result"],
+                };
+                (
+                    steps,
+                    match screen {
+                        Screen::Review | Screen::EraseReview => 1,
+                        Screen::Upload => 2,
+                        Screen::Result => 3,
+                        _ => 0,
+                    },
+                )
+            }
+            Purpose::Rename => (
+                &["Board", "Name", "Review", "Update", "Result"],
+                match screen {
+                    _ if self.screen == Screen::Input
+                        && matches!(self.edit, Some(Edit::UsbName)) =>
+                    {
+                        1
+                    }
+                    Screen::Review => 2,
+                    Screen::Upload => 3,
+                    Screen::Result => 4,
+                    _ => 0,
+                },
+            ),
+            Purpose::Monitor => (
+                &["Board", "Connect", "Monitor"],
+                match screen {
+                    Screen::Review => 1,
+                    Screen::Monitor => 2,
+                    _ => 0,
+                },
+            ),
+            Purpose::McuInfo => (
+                &["Board", "Read", "Result"],
+                match screen {
+                    Screen::Upload => 1,
+                    Screen::McuInfo if self.mcu_info_result.is_some() => 2,
+                    _ => 0,
+                },
+            ),
+        };
+        let outcome = if screen == Screen::Result {
+            self.operation_succeeded
+        } else if screen == Screen::McuInfo {
+            self.mcu_info_result.as_ref().map(Result::is_ok)
+        } else {
+            None
+        };
+        let mut spans = Vec::with_capacity(steps.len() * 2);
+        for (index, name) in steps.iter().copied().enumerate() {
             if index > 0 {
-                spans.push(Span::styled("  ›  ", Style::new().fg(MUTED)));
+                spans.push(Span::styled(" › ", Style::new().fg(MUTED)));
             }
             let style = if index == current {
-                if screen == Screen::Result && self.report.is_some() {
-                    Style::new().fg(SUCCESS).bold()
-                } else {
-                    Style::new().fg(Color::Cyan).bold()
-                }
+                let color = match outcome {
+                    Some(true) => SUCCESS,
+                    Some(false) => Color::LightRed,
+                    None => Color::Cyan,
+                };
+                Style::new()
+                    .fg(color)
+                    .bold()
+                    .add_modifier(Modifier::UNDERLINED)
             } else if index < current {
-                Style::new().fg(SUCCESS)
+                let color = if outcome == Some(false) && index + 1 == current {
+                    Color::LightRed
+                } else {
+                    SUCCESS
+                };
+                Style::new().fg(color)
             } else {
                 Style::new().fg(MUTED)
             };
+            let name = if width < 42 && name == "Firmware" {
+                "Image"
+            } else {
+                name
+            };
             spans.push(Span::styled(name, style));
         }
-        frame.render_widget(Line::from(spans), area);
+        Some(Line::from(spans))
     }
 
     pub(super) fn render_devices(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -197,7 +365,7 @@ impl App {
             );
         }
         if wide && let Some(device) = devices.get(self.index) {
-            details(
+            self.render_details(
                 frame,
                 detail,
                 "Connection",
@@ -245,7 +413,7 @@ impl App {
     }
 
     pub(super) fn render_identify(&self, frame: &mut Frame<'_>, area: Rect) {
-        details(
+        self.render_details(
             frame,
             area,
             "Confirm board",
@@ -271,9 +439,9 @@ impl App {
             area,
             "Board profiles",
             if narrow {
-                &["Board", "Upload"]
+                &["Board", "Transport"]
             } else {
-                &["Board", "Processor", "Upload"]
+                &["Board", "Processor", "Transport"]
             },
             self.profiles
                 .iter()
@@ -354,6 +522,96 @@ impl App {
         );
     }
 
+    pub(super) fn advanced_options(&self) -> Vec<(KeyCode, &'static str, String)> {
+        let mut options = vec![(KeyCode::Enter, "Review upload", String::new())];
+        if self.can_edit_offset() {
+            options.push((
+                KeyCode::Char('o'),
+                "Flash address",
+                self.offset
+                    .map_or_else(|| "Automatic".into(), |offset| format!("0x{offset:08x}")),
+            ));
+        }
+        if self.can_edit_baud() {
+            options.push((
+                KeyCode::Char('b'),
+                "Baud rate",
+                self.settings
+                    .baud
+                    .map_or_else(|| "Automatic".into(), |baud| baud.to_string()),
+            ));
+        }
+        if self.can_toggle_erase() {
+            options.push((
+                KeyCode::Char('c'),
+                "Erase mode",
+                if self.settings.erase == Erase::Chip {
+                    "Full chip"
+                } else {
+                    "Pages or sectors"
+                }
+                .into(),
+            ));
+        }
+        if self.flash_transport_options().len() > 1 {
+            options.push((
+                KeyCode::Char('t'),
+                "Transport",
+                self.settings
+                    .protocol
+                    .or_else(|| self.board.map(|board| board.protocol))
+                    .map_or("Automatic", Protocol::name)
+                    .into(),
+            ));
+        }
+        if self.can_use_uf2() {
+            options.push((
+                KeyCode::Char('u'),
+                "UF2 drive upload",
+                if self.settings.allow_unverified {
+                    "Unverified UF2"
+                } else {
+                    "Direct Picoboot"
+                }
+                .into(),
+            ));
+        }
+        options.push((
+            KeyCode::Char('p'),
+            "Board profile",
+            self.board
+                .map_or_else(|| "Not selected".into(), |board| board.id.clone()),
+        ));
+        options
+    }
+
+    pub(super) fn render_advanced(&self, frame: &mut Frame<'_>, area: Rect) {
+        let rows = self
+            .advanced_options()
+            .into_iter()
+            .map(|(key, label, value)| {
+                let shortcut = match key {
+                    KeyCode::Char(key) => format!("[{}]", key.to_ascii_uppercase()),
+                    _ => String::new(),
+                };
+                vec![label.into(), value, shortcut]
+            })
+            .collect();
+        selection_table(
+            frame,
+            area,
+            "Advanced settings",
+            &["Setting", "Value", "Key"],
+            rows,
+            vec![
+                Constraint::Min(14),
+                Constraint::Fill(1),
+                Constraint::Length(3),
+            ],
+            self.index,
+        );
+    }
+
     fn target_details(&self) -> Vec<(&'static str, String)> {
         let mut rows = vec![
             (
@@ -395,7 +653,7 @@ impl App {
                 "Action",
                 "Restart into SAM-BA and update the installed firmware".into(),
             ));
-            details(frame, area, "Review USB name", rows);
+            self.render_details(frame, area, "Review USB name", rows);
             return;
         }
         if matches!(self.purpose, Purpose::Monitor | Purpose::Reset) {
@@ -405,7 +663,7 @@ impl App {
             } else {
                 rows.push(("Before reset", "Isolate any connected loads".into()));
             }
-            details(
+            self.render_details(
                 frame,
                 area,
                 if self.purpose == Purpose::Reset {
@@ -423,7 +681,7 @@ impl App {
             if self.board.is_some_and(|b| b.protocol == Protocol::SamBa) {
                 rows.push(("Erase", "Due bootloader entry may erase firmware".into()));
             }
-            details(frame, area, "Review bootloader entry", rows);
+            self.render_details(frame, area, "Review bootloader entry", rows);
             return;
         }
         let mut rows = Vec::new();
@@ -500,10 +758,11 @@ impl App {
         if area.height >= 12 {
             rows.extend(self.target_details().into_iter().skip(2));
         }
-        details(frame, area, "Review upload", rows);
+        self.render_details(frame, area, "Review upload", rows);
     }
 
     pub(super) fn render_upload(&self, frame: &mut Frame<'_>, area: Rect) {
+        let area = self.render_progress_bar(frame, area);
         if self.purpose == Purpose::McuInfo {
             let mut rows = self.target_details();
             let action = self
@@ -511,18 +770,15 @@ impl App {
                 .as_ref()
                 .map_or("Connecting", |progress| progress.message.as_str());
             rows.push(("Phase", action.into()));
-            details(frame, area, "Reading MCU info", rows);
+            self.render_details(frame, area, "Reading MCU info", rows);
             return;
         }
         if self.purpose == Purpose::Rename {
             let mut rows = self.target_details();
             if let Some(progress) = &self.progress {
                 rows.push(("Phase", progress.message.clone()));
-                if let Some(fraction) = progress.fraction {
-                    rows.push(("Progress", format!("{:.0}%", fraction * 100.0)));
-                }
             }
-            details(frame, area, "Updating USB name", rows);
+            self.render_details(frame, area, "Updating USB name", rows);
             return;
         }
         if self.purpose == Purpose::Reset {
@@ -532,7 +788,7 @@ impl App {
                 "Elapsed",
                 elapsed(self.upload_started.map(|started| started.elapsed())),
             ));
-            details(frame, area, "Resetting board", rows);
+            self.render_details(frame, area, "Resetting board", rows);
             return;
         }
         if self.purpose == Purpose::Bootloader {
@@ -544,15 +800,11 @@ impl App {
                     .map_or("Preparing bootloader", |p| stage_name(p.stage).0)
                     .into(),
             ));
-            details(frame, area, "Entering bootloader", rows);
+            self.render_details(frame, area, "Entering bootloader", rows);
             return;
         }
-        let [info, stages, gauge] = Layout::vertical([
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(3),
-        ])
-        .areas(area);
+        let [info, stages] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
         let mut rows = vec![
             (
                 "Board",
@@ -574,12 +826,12 @@ impl App {
                     .map_or_else(|| "Bootloader".into(), endpoint),
             ));
         }
-        details(frame, info, "Flashing", rows);
+        self.render_details(frame, info, "Flashing", rows);
         let stage = self
             .progress
             .as_ref()
             .map_or(Stage::Connecting, |progress| progress.stage);
-        let (name, current) = stage_name(stage);
+        let (_, current) = stage_name(stage);
         let mut spans = Vec::new();
         let labels = if area.width < 50 {
             ["Link", "Erase", "Write", "Verify", "Run"]
@@ -600,30 +852,6 @@ impl App {
             ));
         }
         frame.render_widget(Line::from(spans), stages);
-        let fraction = self
-            .progress
-            .as_ref()
-            .and_then(|progress| progress.fraction)
-            .filter(|value| value.is_finite());
-        let label = if let Some(value) = fraction {
-            format!("{name}  {:.0}%", value.clamp(0.0, 1.0) * 100.0)
-        } else {
-            let tick = self
-                .upload_started
-                .map_or(0, |started| (started.elapsed().as_millis() / 160) as usize);
-            format!(
-                "{}  {name}",
-                ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][tick % 8]
-            )
-        };
-        frame.render_widget(
-            Gauge::default()
-                .block(panel("Progress"))
-                .ratio(fraction.unwrap_or(0.0).clamp(0.0, 1.0))
-                .label(label)
-                .gauge_style(Style::new().fg(ACCENT)),
-            gauge,
-        );
     }
 
     pub(super) fn render_result(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -635,7 +863,7 @@ impl App {
             {
                 rows.push(("USB product", device.name.clone()));
             }
-            details(
+            self.render_details(
                 frame,
                 area,
                 if self.purpose == Purpose::Reset {
@@ -648,31 +876,31 @@ impl App {
             return;
         }
         if self.purpose == Purpose::Bootloader {
-            details(frame, area, "Bootloader result", self.target_details());
+            self.render_details(frame, area, "Bootloader result", self.target_details());
             return;
         }
         let Some(report) = &self.report else {
-            details(frame, area, "Upload failed", self.target_details());
+            self.render_details(frame, area, "Upload failed", self.target_details());
             return;
         };
         let verified = report.verification == Verification::Verified;
-        details(
+        self.render_details(
             frame,
             area,
             "Upload summary",
             vec![
+                (
+                    "Readback",
+                    if verified { "Verified" } else { "Unverified" }.into(),
+                ),
+                ("Written", byte_count(report.bytes_written)),
                 (
                     "Board",
                     boards::get(report.board)
                         .map_or_else(|_| report.board.into(), |board| board.name.clone()),
                 ),
                 ("Firmware", report.firmware.clone()),
-                ("Written", byte_count(report.bytes_written)),
                 ("Elapsed", elapsed(self.upload_elapsed)),
-                (
-                    "Readback",
-                    if verified { "Verified" } else { "Unverified" }.into(),
-                ),
             ],
         );
     }
@@ -713,24 +941,14 @@ pub(super) fn stage_name(stage: Stage) -> (&'static str, usize) {
     }
 }
 
-fn details(frame: &mut Frame<'_>, area: Rect, title: &str, values: Vec<(&str, String)>) {
-    let rows = values.into_iter().map(|(label, value)| {
-        let style = if value.starts_with("FULL CHIP") || value.starts_with("Unverified") {
-            Style::new().fg(WARNING).bold()
-        } else {
-            Style::new()
-        };
-        Row::new(vec![
-            Cell::from(label.to_owned()).style(Style::new().fg(MUTED)),
-            Cell::from(value).style(style),
-        ])
-    });
-    frame.render_widget(
-        Table::new(rows, [Constraint::Length(11), Constraint::Fill(1)])
-            .column_spacing(1)
-            .block(panel(title)),
-        area,
-    );
+fn detail_field((label, value): (&str, String)) -> DetailRow {
+    let style = match value.as_str() {
+        "Verified" | "Available" => Style::new().fg(SUCCESS),
+        "Unverified" | "Unavailable" => Style::new().fg(WARNING).bold(),
+        _ if value.starts_with("FULL CHIP") => Style::new().fg(WARNING).bold(),
+        _ => Style::new(),
+    };
+    DetailRow::Field(label.to_owned(), Text::styled(value, style))
 }
 
 fn selection_table(

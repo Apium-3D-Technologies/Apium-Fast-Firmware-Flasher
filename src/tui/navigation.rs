@@ -1,6 +1,28 @@
 use super::*;
 
 impl App {
+    pub(super) fn can_scroll_details(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Review | Screen::Result | Screen::Diagnostics | Screen::EraseReview
+        ) || (self.screen == Screen::McuInfo && self.mcu_info_result.is_some())
+    }
+
+    pub(super) fn scroll_details(&mut self, key: KeyCode) -> bool {
+        let limit = usize::from(self.detail_max_scroll.get());
+        let index = self.index.min(limit);
+        self.index = match key {
+            KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Down => (index + 1).min(limit),
+            KeyCode::PageUp => index.saturating_sub(8),
+            KeyCode::PageDown => (index + 8).min(limit),
+            KeyCode::Home => 0,
+            KeyCode::End => limit,
+            _ => return false,
+        };
+        true
+    }
+
     pub(super) fn go_back(&mut self) {
         if self.path_input.take().is_some() {
             self.status = FILE_HINT.into();
@@ -108,7 +130,7 @@ impl App {
         self.report = None;
         self.last_failure = None;
         self.mcu_info_result = None;
-        self.mcu_info_max_scroll.set(0);
+        self.detail_max_scroll.set(0);
         self.repeat_firmware = false;
         self.erase_report = None;
         self.progress = None;
@@ -159,19 +181,13 @@ impl App {
             Purpose::McuInfo => "The device may remain in its programming mode.",
             _ => "Firmware may be incomplete.",
         };
-        render_text(
+        self.render_detail_rows(
             frame,
             area,
-            "Quit confirmation",
-            &format!(
-                "{risk}\nCurrent transfer finishes before exit.\n\nPhase: {}",
-                self.progress
-                    .as_ref()
-                    .map_or("Connecting", |progress| dashboard::stage_name(
-                        progress.stage
-                    )
-                    .0)
-            ),
+            "Stop and quit?",
+            vec![DetailRow::Message(ratatui::text::Text::raw(format!(
+                "Warning: {risk}\nAFK waits for the current transfer before exiting."
+            )))],
         );
     }
 }
@@ -246,18 +262,15 @@ mod tests {
             assert!(!app.key(key(KeyCode::Char('q'))));
             assert!(app.quit_confirmation && !app.cancel.requested());
             app.key(key(KeyCode::Esc));
-            assert!(app.quit_confirmation);
-            app.key(key(KeyCode::Enter));
             assert!(!app.quit_confirmation && !app.cancel.requested());
             app.key(key(KeyCode::Char('q')));
-            app.key(key(KeyCode::Char('n')));
-            assert!(!app.quit_confirmation && !app.cancel.requested());
-            app.key(key(KeyCode::Char('q')));
-            let mut repeat = key(KeyCode::Char('y'));
+            app.key(key(KeyCode::Char('y')));
+            assert!(app.quit_confirmation && !app.cancel.requested());
+            let mut repeat = key(KeyCode::Enter);
             repeat.kind = KeyEventKind::Repeat;
             app.key(repeat);
             assert!(!app.cancel.requested());
-            app.key(key(KeyCode::Char('y')));
+            app.key(key(KeyCode::Enter));
             assert!(app.quit_after_upload && app.cancel.requested() && app.operation_active());
             app.message(match purpose {
                 Purpose::Flash => Message::Finished(operation, Err(failure())),
@@ -375,7 +388,7 @@ mod tests {
         app.show_review();
         app.message(receiver.recv_timeout(Duration::from_secs(5))?);
         assert!(app.prepared.is_some(), "{}", app.status);
-        assert!(app.shortcuts().contains(&"[ENTER] Upload"));
+        assert_eq!(app.enter_hint(), Some(ENTER_CONFIRM));
         assert!(!app.operation_active());
         app.key(key(KeyCode::Esc));
         assert!(app.screen == Screen::Files && app.prepared.is_none());
@@ -383,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn instructions_stay_below_panels_even_during_erase_and_quit_confirmation() -> Result<()> {
+    fn erase_and_quit_have_one_centered_gold_confirmation_inside_the_panel() -> Result<()> {
         for (width, height) in [(120, 30), (40, 24), (40, 15)] {
             let mut app = app();
             app.purpose = Purpose::Erase;
@@ -405,21 +418,12 @@ mod tests {
                     .iter()
                     .rposition(|line| line.starts_with('╰'))
                     .unwrap();
-                let content = lines[..border].join("\n");
-                assert!(
-                    !content.contains("press [E]")
-                        && !content.contains("[Y] confirms")
-                        && !content.contains("Reflash")
-                );
-                assert!(
-                    lines[border + 1..]
-                        .iter()
-                        .any(|line| line.contains(if confirm {
-                            "Stop the current"
-                        } else {
-                            "Choose the erase"
-                        }))
-                );
+                let hint = &lines[border - 1];
+                let start = hint[..hint.find(ENTER_CONFIRM).unwrap()].chars().count();
+                assert!((2 * start + ENTER_CONFIRM.len()).abs_diff(width.into()) <= 1);
+                assert_eq!(buffer[(start as u16, border as u16 - 1)].fg, ACTION_KEY);
+                assert_eq!(lines.join("\n").matches("[ENTER]").count(), 1);
+                assert!(!lines.join("\n").contains("[E] Confirm"));
             }
         }
         Ok(())
@@ -443,11 +447,34 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(
-                text.contains("WARNING")
-                    && text.contains("[Y] Stop")
-                    && text.contains("[N] Continue")
+                text.contains("Warning")
+                    && text.contains("Stop and quit?")
+                    && text.contains("[ENTER]")
+                    && text.contains("[ESC] Continue")
             );
             assert!(!app.cancel.requested());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn input_and_result_show_a_single_gold_continue_hint_inside_the_box() -> Result<()> {
+        let mut app = app();
+        app.purpose = Purpose::Reset;
+        let mut terminal = Terminal::new(TestBackend::new(60, 20))?;
+        app.start_input(Edit::Baud, "115200".into());
+        for screen in [Screen::Input, Screen::Result] {
+            app.set_screen(screen);
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let lines: Vec<String> = (0..20)
+                .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+                .collect();
+            let border = lines.iter().position(|line| line.starts_with('╰')).unwrap();
+            let hint = &lines[border - 1];
+            let column = hint[..hint.find(ENTER_CONTINUE).unwrap()].chars().count();
+            assert_eq!(buffer[(column as u16, border as u16 - 1)].fg, ACTION_KEY);
+            assert_eq!(lines.join("\n").matches("[ENTER]").count(), 1);
         }
         Ok(())
     }

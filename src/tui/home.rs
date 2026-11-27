@@ -1,12 +1,14 @@
 use super::*;
 
+pub(super) const RENAME_KLIPPER_DEVICE: &str = "Rename Klipper Device";
+
 pub(super) const ITEMS: &[&str] = &[
     "Flash",
     "Reset",
     "Erase",
     "Monitor",
     "Bootloader",
-    "Rename Device",
+    RENAME_KLIPPER_DEVICE,
     "MCU Info",
     "Settings",
 ];

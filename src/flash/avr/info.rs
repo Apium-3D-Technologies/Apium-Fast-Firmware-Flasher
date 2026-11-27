@@ -64,12 +64,6 @@ pub(in crate::flash) fn mcu_info(
         }
         _ => bail!("This transport does not provide AVR information"),
     }
-    if matches!(
-        protocol,
-        Protocol::Avr109 | Protocol::Stk500v1 | Protocol::Stk500v2
-    ) {
-        report.note("This serial bootloader can start its application after its own timeout.");
-    }
     Ok(())
 }
 

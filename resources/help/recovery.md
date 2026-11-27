@@ -32,7 +32,7 @@ To enter a supported bootloader, replace `ID` with the detected device ID. Add `
 afk bootloader --device ID
 ```
 
-**Rename Device** edits the Klipper board name on a running Arduino Due / SAM3X8E connected through Native USB. AFK pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
+**Rename Klipper Device** changes the USB product name stored on a supported board running Klipper. The supported connection is currently Arduino Due / SAM3X8E over Native USB. AFK pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
 
 **MCU Info** reads the hardware through the selected programming connection. For a Due, select an already active SAM-BA endpoint. Use these operations while the printer is idle.
 
