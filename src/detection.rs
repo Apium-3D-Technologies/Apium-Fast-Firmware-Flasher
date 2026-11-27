@@ -1,0 +1,328 @@
+//! Passive capabilities. USB identity is evidence, never a chip readback.
+use crate::{
+    boards::{self, Board, Protocol, Reset},
+    devices::Device,
+};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootEntry {
+    Ready,
+    Touch1200,
+    PicoReset,
+    EspReset,
+    DueErase,
+    Manual,
+    Unsupported,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Capabilities {
+    pub platform: &'static str,
+    pub connection: &'static str,
+    pub board: Option<String>,
+    pub controllers: Vec<String>,
+    pub firmware_reported_controller: Option<String>,
+    pub flash: bool,
+    pub monitor: bool,
+    pub bootloader: BootEntry,
+    pub rename: bool,
+    pub identity: &'static str,
+}
+
+pub fn board(device: &Device) -> Option<&'static Board> {
+    let [id] = device.board_candidates.as_slice() else {
+        return None;
+    };
+    boards::get(id)
+        .ok()
+        .filter(|board| device.compatible(board))
+}
+
+/// Choose the same transport for both frontends. UF2 copying is an explicit choice.
+pub fn transport(board: &Board, device: Option<&Device>, requested: Option<Protocol>) -> Protocol {
+    requested.unwrap_or_else(|| {
+        if board.supports(Protocol::Picoboot) {
+            Protocol::Picoboot
+        } else if device.is_some_and(|d| d.id.starts_with("probe:"))
+            && board.supports(Protocol::Swd)
+        {
+            Protocol::Swd
+        } else {
+            device
+                .and_then(|d| d.boot_protocol)
+                .filter(|&p| board.supports(p))
+                .unwrap_or(board.protocol)
+        }
+    })
+}
+
+pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
+    if device.boot_ready(board.protocol)
+        || (board.supports(Protocol::Picoboot) && device.boot_ready(Protocol::Picoboot))
+    {
+        return BootEntry::Ready;
+    }
+    if device.can_pico_reset(board) {
+        return BootEntry::PicoReset;
+    }
+    if board.protocol == Protocol::Esp
+        && device.ports.len() == 1
+        && device.compatible_protocol(board, Protocol::Esp)
+    {
+        return BootEntry::EspReset;
+    }
+    if device.ports.len() != 1 || device.location.is_none() {
+        return BootEntry::Manual;
+    }
+    match board.reset {
+        Reset::DueNative | Reset::DueProgramming => BootEntry::DueErase,
+        Reset::Touch1200 if matches!(board.protocol, Protocol::Uf2 | Protocol::Avr109) => {
+            BootEntry::Touch1200
+        }
+        _ => BootEntry::Manual,
+    }
+}
+
+pub fn capabilities(device: &Device) -> Capabilities {
+    let profile = board(device);
+    let mut controllers: Vec<_> = device
+        .board_candidates
+        .iter()
+        .filter_map(|id| boards::get(id).ok().map(|b| b.mcu.clone()))
+        .collect();
+    controllers.sort();
+    controllers.dedup();
+    Capabilities {
+        platform: std::env::consts::OS,
+        connection: match profile.map(|b| b.reset) {
+            Some(Reset::DueProgramming) => "due_programming",
+            Some(Reset::DueNative) => "due_native",
+            _ if device.boot_protocol.is_some() => "bootloader",
+            _ if !device.ports.is_empty() => "serial",
+            _ if device.id.starts_with("probe:") => "debug_probe",
+            _ => "usb",
+        },
+        board: profile.map(|b| b.id.clone()),
+        controllers,
+        firmware_reported_controller: (device.vid == Some(0x1d50) && device.pid == Some(0x614e))
+            .then(|| device.name.clone()),
+        flash: profile.is_some(),
+        monitor: !device.ports.is_empty(),
+        bootloader: profile.map_or(BootEntry::Unsupported, |b| boot_entry(device, b)),
+        rename: device.location.is_some()
+            || (device.vid.is_some() && device.pid.is_some() && device.serial.is_some()),
+        identity: if profile.is_some() {
+            "usb_profile"
+        } else {
+            "selection_required"
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn due_ports_and_shared_bootloaders_have_different_capabilities() {
+        for (id, connection) in [
+            ("arduino-due-native", "due_native"),
+            ("arduino-due-programming", "due_programming"),
+        ] {
+            let d = Device {
+                board_candidates: vec![id.into()],
+                location: Some("usb:1:2".into()),
+                ports: vec!["port".into()],
+                ..Device::default()
+            };
+            let c = capabilities(&d);
+            assert_eq!(c.connection, connection);
+            assert_eq!(c.controllers, ["sam3x8e"]);
+            assert_eq!(c.bootloader, BootEntry::DueErase);
+            assert!(c.flash && c.monitor && c.rename);
+        }
+        let shared = Device {
+            board_candidates: vec!["arduino-uno-r3".into(), "arduino-mega-2560".into()],
+            ports: vec!["port".into()],
+            ..Device::default()
+        };
+        assert!(board(&shared).is_none());
+        assert!(!capabilities(&shared).flash);
+        assert!(capabilities(&shared).monitor);
+        assert_eq!(
+            capabilities(&Device::default()).bootloader,
+            BootEntry::Unsupported
+        );
+    }
+}
+
+/// Passive, operation-specific availability shared by the UI and discovery output.
+#[derive(Clone, Copy, Debug)]
+pub enum Operation {
+    Flash,
+    Monitor,
+    Erase,
+    Reset,
+    Bootloader,
+    Rename,
+}
+
+fn selectable_protocol(device: &Device, board: &Board, protocol: Protocol) -> bool {
+    if device.compatible_protocol(board, protocol) {
+        return true;
+    }
+    // A composite device can be selected first, then narrowed to one serial endpoint.
+    device.ports.len() > 1
+        && device.ports.iter().any(|port| {
+            let mut endpoint = device.clone();
+            endpoint.ports = vec![port.clone()];
+            endpoint.compatible_protocol(board, protocol)
+        })
+}
+
+pub(crate) fn profiles_for(
+    device: &Device,
+    operation: Operation,
+) -> impl Iterator<Item = &'static Board> + '_ {
+    boards::all().iter().filter(move |board| {
+        if device.id.starts_with("programmer:") && board.protocol != Protocol::AvrProgrammer {
+            return false;
+        }
+        let protocols = std::iter::once(board.protocol)
+            .chain(board.protocols.iter().copied())
+            .chain([Protocol::Swd, Protocol::Jtag, Protocol::AvrProgrammer]);
+        let usable = protocols.filter(|&protocol| {
+            board.supports(protocol) && selectable_protocol(device, board, protocol)
+        });
+        match operation {
+            Operation::Flash => usable.count() != 0,
+            Operation::Erase => usable.clone().any(|protocol| {
+                [
+                    crate::flash::EraseMode::Application,
+                    crate::flash::EraseMode::Full,
+                ]
+                .into_iter()
+                .any(|mode| crate::flash::erase_supported(board, protocol, mode).is_ok())
+            }),
+            Operation::Reset => {
+                if crate::flash::reset::available(board, device) {
+                    return true;
+                }
+                device.ports.len() > 1
+                    && device.ports.iter().any(|port| {
+                        let mut endpoint = device.clone();
+                        endpoint.ports = vec![port.clone()];
+                        crate::flash::reset::available(board, &endpoint)
+                    })
+            }
+            Operation::Bootloader => {
+                usable.count() != 0
+                    && match boot_entry(device, board) {
+                        BootEntry::Ready
+                        | BootEntry::Touch1200
+                        | BootEntry::PicoReset
+                        | BootEntry::EspReset
+                        | BootEntry::DueErase => true,
+                        BootEntry::Manual => {
+                            device.location.is_some()
+                                && (board.supports(Protocol::Stm32Dfu)
+                                    || board.supports(Protocol::Picoboot)
+                                    || board.protocol == Protocol::Avr109)
+                        }
+                        BootEntry::Unsupported => false,
+                    }
+            }
+            _ => false,
+        }
+    })
+}
+
+pub fn availability(device: &Device, operation: Operation) -> Result<(), String> {
+    let supported = match operation {
+        Operation::Monitor => {
+            !device.ports.is_empty()
+                && device.boot_protocol.is_none()
+                && !device.id.starts_with("programmer:")
+        }
+        Operation::Rename => capabilities(device).rename,
+        _ => profiles_for(device, operation).next().is_some(),
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(match operation {
+            Operation::Monitor => "No application serial interface on this connection",
+            Operation::Flash => "No compatible flash profile on this connection",
+            Operation::Erase => {
+                "No native erase command on this connection; use a ROM transport or programmer"
+            }
+            Operation::Reset => "Use RESET button or a compatible programming connection",
+            Operation::Bootloader => "Bootloader entry requires an identified board profile",
+            Operation::Rename => "No stable device identity for renaming",
+        }
+        .into())
+    }
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+    #[test]
+    fn availability_depends_on_the_operation_and_connection() {
+        let due = Device {
+            board_candidates: vec!["arduino-due-native".into()],
+            ports: vec!["port".into()],
+            location: Some("usb:1:2".into()),
+            ..Device::default()
+        };
+        assert!(availability(&due, Operation::Erase).is_ok());
+        assert!(availability(&due, Operation::Monitor).is_ok());
+        assert!(availability(&due, Operation::Reset).is_err());
+        let uf2 = Device {
+            board_candidates: vec!["pico".into()],
+            boot_protocol: Some(Protocol::Uf2),
+            volume: Some("mount".into()),
+            ..Device::default()
+        };
+        assert!(availability(&uf2, Operation::Flash).is_ok());
+        assert!(availability(&uf2, Operation::Erase).is_err());
+        assert!(availability(&uf2, Operation::Monitor).is_err());
+        let uno = Device {
+            board_candidates: vec!["arduino-uno-r3".into()],
+            ports: vec!["port".into()],
+            ..Device::default()
+        };
+        assert!(availability(&uno, Operation::Flash).is_ok());
+        assert!(availability(&uno, Operation::Erase).is_ok());
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperationStatus {
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+pub fn operations(device: &Device) -> std::collections::BTreeMap<&'static str, OperationStatus> {
+    [
+        ("flash", Operation::Flash),
+        ("monitor", Operation::Monitor),
+        ("erase", Operation::Erase),
+        ("reset", Operation::Reset),
+        ("bootloader", Operation::Bootloader),
+        ("rename", Operation::Rename),
+    ]
+    .into_iter()
+    .map(|(name, operation)| {
+        let reason = availability(device, operation).err();
+        (
+            name,
+            OperationStatus {
+                available: reason.is_none(),
+                reason,
+            },
+        )
+    })
+    .collect()
+}

@@ -1,0 +1,138 @@
+//! Reset a selected target without entering an erase/upload sequence.
+use std::{thread, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::{
+    boards::{Board, Protocol, Reset},
+    devices::{self, Device},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Method {
+    Dtr,
+    Esp,
+    Probe,
+    SamBootloader,
+    Caterina,
+    Picoboot,
+    PicoUsbReset,
+}
+
+fn method(board: &Board, target: &Device) -> Result<Method> {
+    if target.id.starts_with("probe:") && board.supports(Protocol::Swd) {
+        return Ok(Method::Probe);
+    }
+    ensure!(
+        target.compatible(board),
+        "The selected controller does not match the board profile"
+    );
+    if board.supports(Protocol::Picoboot) && target.boot_ready(Protocol::Picoboot) {
+        return Ok(Method::Picoboot);
+    }
+    if target.can_pico_reset(board) {
+        return Ok(Method::PicoUsbReset);
+    }
+    match board.reset {
+        Reset::Avr | Reset::DueProgramming => Ok(Method::Dtr),
+        Reset::Esp => Ok(Method::Esp),
+        Reset::DueNative if target.boot_protocol == Some(Protocol::SamBa) => {
+            Ok(Method::SamBootloader)
+        }
+        Reset::Touch1200 if board.protocol == Protocol::Avr109 => Ok(Method::Caterina),
+        Reset::DueNative => bail!(
+            "Native USB has no firmware-independent application reset; use Programming USB or the RESET button."
+        ),
+        _ => bail!("Use RESET button or a compatible debug probe."),
+    }
+}
+
+pub(crate) fn available(board: &Board, target: &Device) -> bool {
+    method(board, target).is_ok()
+}
+
+pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
+    let method = method(board, target)?;
+    let _lock = super::lock_target(target, board.protocol)?;
+    let snapshot = devices::scan()?;
+    ensure!(
+        snapshot.iter().any(|current| {
+            current.same_attachment(target)
+                && target.ports.iter().all(|port| current.ports.contains(port))
+        }),
+        "The selected device changed or disconnected. Select it again."
+    );
+    match method {
+        Method::Probe => super::probe::reset(board, target),
+        Method::Picoboot => super::pico::reset(target),
+        Method::PicoUsbReset => super::pico::request_flash_boot(target),
+        Method::SamBootloader => super::sam::reset(target),
+        Method::Caterina => super::avr::reset_caterina(board, target),
+        Method::Esp => super::esp::reset(target),
+        Method::Dtr => {
+            let path = target
+                .serial_path()?
+                .to_str()
+                .context("Unsupported serial port name")?;
+            // In particular, never use 1200 baud here: that erases a Due.
+            let mut port = serialport::new(path, 115200)
+                .timeout(Duration::from_secs(2))
+                .dtr_on_open(false)
+                .open()
+                .context("Could not open the selected serial port")?;
+            port.write_data_terminal_ready(false)?;
+            thread::sleep(Duration::from_millis(100));
+            port.write_data_terminal_ready(true)?;
+            thread::sleep(Duration::from_millis(100));
+            port.write_data_terminal_ready(false)?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(board: &Board) -> Device {
+        Device {
+            board_candidates: vec![board.id.clone()],
+            ports: vec!["selected-port".into()],
+            ..Device::default()
+        }
+    }
+
+    #[test]
+    fn due_reset_never_uses_the_erase_trigger() {
+        let programming = crate::boards::get("arduino-due-programming").unwrap();
+        assert_eq!(
+            method(programming, &target(programming)).unwrap(),
+            Method::Dtr
+        );
+        let native = crate::boards::get("arduino-due-native").unwrap();
+        let mut device = target(native);
+        assert!(method(native, &device).is_err());
+        device.vid = Some(0x1209);
+        device.pid = Some(0x0001);
+        device.name = "AFK Arduino Due Blink".into();
+        device.usb_revision = Some(0x0010);
+        assert!(method(native, &device).is_err());
+        device.usb_revision = Some(0x0101);
+        device.location = Some("usb:1:2".into());
+        device.serial = Some("chip-unique-id".into());
+        assert!(method(native, &device).is_err());
+        device.boot_protocol = Some(Protocol::SamBa);
+        assert_eq!(method(native, &device).unwrap(), Method::SamBootloader);
+    }
+
+    #[test]
+    fn reset_requires_a_matching_profile_and_supported_transport() {
+        let uno = crate::boards::get("arduino-uno-r3").unwrap();
+        let esp = crate::boards::get("esp32").unwrap();
+        assert_eq!(method(uno, &target(uno)).unwrap(), Method::Dtr);
+        assert_eq!(method(esp, &target(esp)).unwrap(), Method::Esp);
+        assert!(method(uno, &target(esp)).is_err());
+        let pico = crate::boards::get("pico").unwrap();
+        assert!(method(pico, &target(pico)).is_err());
+    }
+}

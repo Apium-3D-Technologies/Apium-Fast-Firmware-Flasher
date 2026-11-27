@@ -33,7 +33,7 @@ fn json_stdout_contains_exactly_one_result() {
         .unwrap();
     assert!(output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["schema_version"], 2);
     assert_eq!(result["status"], "ok");
     assert_eq!(result["result"]["id"], "pico-2");
 
@@ -55,6 +55,72 @@ fn json_stdout_contains_exactly_one_result() {
 }
 
 #[test]
+fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("pico.bin");
+    std::fs::write(&bin, [0x42; 256]).unwrap();
+    let uf2 = dir.path().join("pico.uf2");
+    let mut block = [0u8; 512];
+    for (offset, value) in [
+        (0, 0x0a324655u32),
+        (4, 0x9e5d5157),
+        (8, 0x2000),
+        (12, 0x10000000),
+        (16, 256),
+        (24, 1),
+        (28, 0xe48bff56),
+        (508, 0x0ab16f30),
+    ] {
+        block[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    block[32..288].fill(0x42);
+    std::fs::write(&uf2, block).unwrap();
+    for image in [&bin, &uf2] {
+        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+            .args([
+                "flash",
+                image.to_str().unwrap(),
+                "--board",
+                "pico",
+                "--dry-run",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["result"]["protocol"], "picoboot");
+        assert_eq!(json["result"]["write_ranges"][0]["start"], 0x10000000u32);
+        assert_eq!(json["result"]["erase_ranges"][0]["end"], 0x10001000u32);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .args([
+            "flash",
+            uf2.to_str().unwrap(),
+            "--board",
+            "pico-2",
+            "--protocol",
+            "picoboot",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incompatible")
+    );
+}
+
+#[test]
 fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
     let output = Command::new(env!("CARGO_BIN_EXE_afk"))
         .args([
@@ -62,6 +128,8 @@ fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
             "image.uf2",
             "--board",
             "pico",
+            "--protocol",
+            "uf2",
             "--wait-for-bootloader",
             "1",
             "--json",
@@ -98,4 +166,314 @@ fn arduino_due_erase_requires_explicit_confirmation_before_discovery() {
             .unwrap()
             .contains("--erase chip --yes")
     );
+}
+
+#[test]
+fn unsupported_probe_chip_erase_is_rejected_before_discovery() {
+    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .args([
+            "flash",
+            "missing.bin",
+            "--board",
+            "stm32f411ce",
+            "--protocol",
+            "swd",
+            "--erase",
+            "chip",
+            "--yes",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("page/sector erase")
+    );
+}
+
+#[test]
+fn dry_run_checks_images_without_opening_the_selected_port() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("blink.bin");
+    fs::write(
+        &image,
+        [
+            0x2000_5000u32.to_le_bytes(),
+            0x0800_0009u32.to_le_bytes(),
+            [0x42; 4],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .args([
+            "flash",
+            image.to_str().unwrap(),
+            "--board",
+            "stm32f103c8",
+            "--protocol",
+            "swd",
+            "--probe",
+            "not-a-probe",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["result"]["erase_ranges"][0]["end"], 0x08000400u32);
+    assert_eq!(
+        result["result"]["source_sha256"],
+        "541aa8c3bd954596ef8df34fdbf22e35cb94e2d9fcfcc80b994f3302d3047d83"
+    );
+    assert_eq!(result["result"]["hardware_validation"], "unconfirmed");
+    assert!(
+        !result["result"]["checks_pending"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn programmer_erase_cannot_silently_destroy_a_board_bootloader() {
+    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .args([
+            "flash",
+            "missing.hex",
+            "--board",
+            "arduino-leonardo",
+            "--protocol",
+            "avr-programmer",
+            "--programmer",
+            "usbasp",
+            "--port",
+            "usb",
+            "--erase",
+            "chip",
+            "--yes",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("full-controller")
+    );
+}
+
+#[test]
+fn monitor_and_active_diagnostics_require_explicit_intent() {
+    let app = env!("CARGO_BIN_EXE_afk");
+    for args in [
+        vec!["doctor", "--active", "--json"],
+        vec!["monitor", "--json"],
+    ] {
+        let output = Command::new(app).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["schema_version"], 2);
+        assert_eq!(result["status"], "error");
+    }
+    for topic in ["recovery", "monitor", "programmers"] {
+        let output = Command::new(app)
+            .args(["guide", topic, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!result["result"]["content"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn controller_profiles_and_formats_are_exposed_in_schema_two() {
+    for id in [
+        "arduino-leonardo",
+        "arduino-micro",
+        "pro-micro-8mhz",
+        "pro-micro-16mhz",
+        "stm32f103c8",
+        "stm32f103cb",
+        "stm32f401cc",
+        "stm32f411ce",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+            .args(["boards", id, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["id"], id);
+        assert!(
+            result["result"]["controller"]["flash_size"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+}
+
+#[test]
+fn runtime_failures_export_evidence_without_touching_hardware() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("application.bin");
+    let report = directory.path().join("report.json");
+    std::fs::write(&image, [0u8; 4]).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_afk"))
+            .env("XDG_CONFIG_HOME", directory.path())
+            .env("APPDATA", directory.path())
+            .args([
+                "flash",
+                image.to_str().unwrap(),
+                "--board",
+                "atmega32u4",
+                "--protocol",
+                "avr-programmer",
+                "--programmer",
+                "__nonexistent_afk_test__",
+                "--port",
+                "usb",
+                "--erase",
+                "chip",
+                "--yes",
+                "--report",
+                report.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(!output.status.success());
+    let result: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["error"]["flash_may_have_changed"], false);
+    assert_eq!(result["error"]["last_stage"], "connecting");
+    let original = std::fs::read(&report).unwrap();
+    let second = run();
+    assert_eq!(second.status.code(), Some(2));
+    assert_eq!(std::fs::read(&report).unwrap(), original);
+}
+
+#[test]
+fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
+    let app = env!("CARGO_BIN_EXE_afk");
+    let output = Command::new(app)
+        .args(["erase", "--board", "arduino-due-programming", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--yes")
+    );
+    let output = Command::new(app)
+        .args([
+            "erase",
+            "--board",
+            "arduino-due-native",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["result"]["mode"], "application");
+    assert_eq!(plan["result"]["ranges"][0]["start"], 0x80000);
+    assert_eq!(plan["result"]["ranges"][0]["end"], 0x100000);
+    assert!(
+        plan["result"]["bootloader"]
+            .as_str()
+            .unwrap()
+            .contains("ROM")
+    );
+    let output = Command::new(app)
+        .args([
+            "erase",
+            "--board",
+            "pico",
+            "--mode",
+            "full",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let check: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(check["result"]["protocol"], "picoboot");
+    assert_eq!(check["result"]["ranges"][0]["end"], 0x10200000u32);
+    assert_eq!(check["result"]["capacity_confirmed"], false);
+}
+
+#[test]
+fn active_detection_and_inactive_firmware_require_explicit_intent() {
+    let app = env!("CARGO_BIN_EXE_afk");
+    let output = Command::new(app)
+        .args(["detect", "--active", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    let output = Command::new(app)
+        .args([
+            "erase",
+            "--board",
+            "arduino-uno-r3",
+            "--allow-inactive-firmware",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    let output = Command::new(app)
+        .args([
+            "erase",
+            "--board",
+            "arduino-uno-r3",
+            "--allow-inactive-firmware",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let check: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(check["result"]["strategy"], "inactive_firmware");
+    assert_eq!(
+        check["result"]["inactive_image_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(check["result"]["ranges"][0]["end"], 0x7e00);
 }

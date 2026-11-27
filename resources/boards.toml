@@ -11,6 +11,7 @@ offset = 0
 flash_start = 0
 flash_end = 0x7e00
 elf_machine = 83
+erase_application = true
 reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
 
 [[board]]
@@ -25,6 +26,7 @@ offset = 0
 flash_start = 0
 flash_end = 0x7800
 elf_machine = 83
+erase_application = true
 reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
 
 [[board]]
@@ -39,6 +41,7 @@ offset = 0
 flash_start = 0
 flash_end = 0x3800
 elf_machine = 83
+erase_application = true
 reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
 
 [[board]]
@@ -70,6 +73,7 @@ offset = 0
 flash_start = 0
 flash_end = 0x3e000
 elf_machine = 83
+erase_application = true
 reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
 
 [[board]]
@@ -83,6 +87,7 @@ usb = [{ vid = 0x2341, pid = 0x003d }, { vid = 0x2a03, pid = 0x003d }]
 offset = 0x00080000
 flash_start = 0x00080000
 flash_end = 0x00100000
+erase_application = true
 elf_machine = 40
 chip_erase = true
 reference = "https://github.com/arduino/ArduinoCore-sam/blob/master/boards.txt"
@@ -100,6 +105,7 @@ boot_usb = [{ vid = 0x03eb, pid = 0x6124 }]
 offset = 0x00080000
 flash_start = 0x00080000
 flash_end = 0x00100000
+erase_application = true
 elf_machine = 40
 chip_erase = true
 reference = "https://github.com/arduino/ArduinoCore-sam/blob/master/boards.txt"
@@ -115,6 +121,7 @@ boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
 offset = 0x08008000
 flash_start = 0x08008000
 flash_end = 0x08080000
+erase_application = true
 elf_machine = 40
 reference = "https://github.com/Klipper3d/klipper/blob/master/config/generic-bigtreetech-octopus-v1.1.cfg"
 
@@ -129,10 +136,25 @@ baud = [115200]
 offset = 0x08000000
 flash_start = 0x08000000
 flash_end = 0x08080000
+erase_application = true
 elf_machine = 40
 chip_id = 0x0421
 chip_erase = true
 reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+
+[[board]]
+id = "esp8266"
+name = "ESP8266 (UART)"
+mcu = "esp8266"
+protocol = "esp"
+reset = "esp"
+instructions = "Connect a 3.3 V UART. If automatic entry fails, hold BOOT (GPIO0), tap RESET, then release BOOT."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 0x01000000
+chip_erase = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/esp8266/"
 
 [[board]]
 id = "esp32"
@@ -217,8 +239,11 @@ id = "pico"
 name = "Raspberry Pi Pico / Pico H (RP2040)"
 mcu = "rp2040"
 protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico Blink" }]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -231,8 +256,11 @@ id = "pico-w"
 name = "Raspberry Pi Pico W / Pico WH (RP2040)"
 mcu = "rp2040"
 protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears. Select a UF2 built for Pico W."
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico W Blink" }]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -245,9 +273,11 @@ id = "arduino-nano-rp2040-connect"
 name = "Arduino Nano RP2040 Connect"
 mcu = "rp2040"
 protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
 reset = "touch1200"
 instructions = "A 1200-baud touch requests the bootloader. If needed, double-tap RESET or briefly connect REC to GND and press RESET."
-usb = [{ vid = 0x2341, pid = 0x005e }, { vid = 0x2341, pid = 0x805e }, { vid = 0x2341, pid = 0x015e }, { vid = 0x2341, pid = 0x025e }]
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Nano RP2040 Blink" }, { vid = 0x2341, pid = 0x005e }, { vid = 0x2341, pid = 0x805e }, { vid = 0x2341, pid = 0x015e }, { vid = 0x2341, pid = 0x025e }]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x11000000
@@ -260,8 +290,11 @@ id = "btt-skr-pico-v1.0"
 name = "BTT SKR Pico v1.0 (RP2040)"
 mcu = "rp2040"
 protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
 reset = "manual"
 instructions = "Disconnect heaters and motors. Set the BOOT jumper and press RESET. Remove the jumper and reset after the UF2 copy."
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK SKR Pico Blink" }]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -271,14 +304,247 @@ reference = "https://github.com/bigtreetech/SKR-Pico/blob/master/Klipper/README.
 
 [[board]]
 id = "pico-2"
-name = "Raspberry Pi Pico 2 (RP2350)"
+name = "Raspberry Pi Pico 2 / Pico 2 with headers (RP2350)"
 mcu = "rp2350"
 protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 Blink" }]
 boot_usb = [{ vid = 0x2e8a, pid = 0x000f }]
 flash_start = 0x10000000
 flash_end = 0x10400000
 family = 0xe48bff59
 elf_machine = 40
 reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html"
+
+[[board]]
+id = "pico-2-w"
+name = "Raspberry Pi Pico 2 W / Pico 2 W with headers (RP2350)"
+mcu = "rp2350"
+protocol = "uf2"
+protocols = ["picoboot"]
+offset = 0x10000000
+reset = "manual"
+instructions = "Hold BOOTSEL while reconnecting the board, then release it. Select firmware built for Pico 2 W."
+usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 W Blink" }]
+boot_usb = [{ vid = 0x2e8a, pid = 0x000f }]
+flash_start = 0x10000000
+flash_end = 0x10400000
+family = 0xe48bff59
+elf_machine = 40
+reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html"
+
+[[board]]
+id = "arduino-leonardo"
+name = "Arduino Leonardo"
+mcu = "atmega32u4"
+protocol = "avr109"
+reset = "touch1200"
+instructions = "Double-tap RESET if the running firmware cannot request the Caterina bootloader. Use ISP recovery if the bootloader is missing."
+usb = [{ vid = 0x2341, pid = 0x8036 }, { vid = 0x2a03, pid = 0x8036 }]
+boot_usb = [{ vid = 0x2341, pid = 0x36 }, { vid = 0x2a03, pid = 0x36 }]
+baud = [57600]
+offset = 0
+flash_start = 0
+flash_end = 28672
+elf_machine = 83
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-micro"
+name = "Arduino Micro"
+mcu = "atmega32u4"
+protocol = "avr109"
+reset = "touch1200"
+instructions = "Double-tap RESET if the running firmware cannot request the Caterina bootloader. Use ISP recovery if the bootloader is missing."
+usb = [{ vid = 0x2341, pid = 0x8037 }, { vid = 0x2a03, pid = 0x8037 }]
+boot_usb = [{ vid = 0x2341, pid = 0x37 }, { vid = 0x2a03, pid = 0x37 }]
+baud = [57600]
+offset = 0
+flash_start = 0
+flash_end = 28672
+elf_machine = 83
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "pro-micro-16mhz"
+name = "Pro Micro (5 V, 16 MHz)"
+mcu = "atmega32u4"
+protocol = "avr109"
+reset = "touch1200"
+instructions = "Double-tap RESET if the running firmware cannot request the Caterina bootloader. Use ISP recovery if the bootloader is missing."
+usb = [{ vid = 0x1b4f, pid = 0x9206 }]
+boot_usb = [{ vid = 0x1b4f, pid = 0x9205 }]
+baud = [57600]
+offset = 0
+flash_start = 0
+flash_end = 28672
+elf_machine = 83
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "pro-micro-8mhz"
+name = "Pro Micro (3.3 V, 8 MHz)"
+mcu = "atmega32u4"
+protocol = "avr109"
+reset = "touch1200"
+instructions = "Double-tap RESET if the running firmware cannot request the Caterina bootloader. Use ISP recovery if the bootloader is missing."
+usb = [{ vid = 0x1b4f, pid = 0x9204 }]
+boot_usb = [{ vid = 0x1b4f, pid = 0x9203 }]
+baud = [57600]
+offset = 0
+flash_start = 0
+flash_end = 28672
+elf_machine = 83
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
+
+[[board]]
+id = "stm32f103c8"
+name = "Blue Pill (STM32F103C8)"
+mcu = "stm32f103c8"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag"]
+reset = "manual"
+instructions = "Use a debug probe, or assert BOOT0 and reset for the ROM bootloader. Clear BOOT0 after uploading."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 134283264
+erase_application = true
+elf_machine = 40
+chip_erase = true
+reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+
+[[board]]
+id = "stm32f103cb"
+name = "Blue Pill (STM32F103CB)"
+mcu = "stm32f103cb"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag"]
+reset = "manual"
+instructions = "Use a debug probe, or assert BOOT0 and reset for the ROM bootloader. Clear BOOT0 after uploading."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 134348800
+erase_application = true
+elf_machine = 40
+chip_erase = true
+reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+
+[[board]]
+id = "stm32f401cc"
+name = "Black Pill (STM32F401CC)"
+mcu = "stm32f401cc"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag", "stm32-dfu"]
+reset = "manual"
+instructions = "Use a debug probe, or assert BOOT0 and reset for the ROM bootloader. Clear BOOT0 after uploading."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 134479872
+erase_application = true
+elf_machine = 40
+chip_erase = true
+reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+
+[[board]]
+id = "stm32f411ce"
+name = "Black Pill (STM32F411CE)"
+mcu = "stm32f411ce"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag", "stm32-dfu"]
+reset = "manual"
+instructions = "Use a debug probe, or assert BOOT0 and reset for the ROM bootloader. Clear BOOT0 after uploading."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 134742016
+erase_application = true
+elf_machine = 40
+chip_erase = true
+reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+
+[[board]]
+id = "atmega328p"
+name = "ATMEGA328P (external programmer, full flash)"
+mcu = "atmega328p"
+protocol = "avr-programmer"
+reset = "manual"
+instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 32768
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "atmega168"
+name = "ATMEGA168 (external programmer, full flash)"
+mcu = "atmega168"
+protocol = "avr-programmer"
+reset = "manual"
+instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 16384
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "atmega4809"
+name = "ATMEGA4809 (external programmer, full flash)"
+mcu = "atmega4809"
+protocol = "avr-programmer"
+reset = "manual"
+instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 49152
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "atmega2560"
+name = "ATMEGA2560 (external programmer, full flash)"
+mcu = "atmega2560"
+protocol = "avr-programmer"
+reset = "manual"
+instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 262144
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "atmega32u4"
+name = "ATMEGA32U4 (external programmer, full flash)"
+mcu = "atmega32u4"
+protocol = "avr-programmer"
+reset = "manual"
+instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
+baud = [115200]
+offset = 0
+flash_start = 0
+flash_end = 32768
+elf_machine = 83
+chip_erase = true
+reference = "https://github.com/avrdudes/avrdude"

@@ -1,0 +1,181 @@
+[[controller]]
+id = "atmega328p"
+flash_start = 0
+flash_size = 32768
+architecture = "avr"
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega168"
+flash_start = 0
+flash_size = 16384
+architecture = "avr"
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega4809"
+flash_start = 0
+flash_size = 49152
+architecture = "avr"
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega2560"
+flash_start = 0
+flash_size = 262144
+architecture = "avr"
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "sam3x8e"
+ram_start = 537329664
+ram_size = 98304
+flash_start = 524288
+flash_size = 524288
+architecture = "arm"
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "stm32f446"
+flash_start = 134217728
+flash_size = 524288
+architecture = "arm"
+alignment = 4
+chip_id = 1057
+erase_sizes = [16384, 16384, 16384, 16384, 65536, 131072, 131072, 131072]
+probe_target = "STM32F446RETx"
+ram_start = 536870912
+ram_size = 131072
+
+[[controller]]
+id = "esp8266"
+flash_start = 0
+flash_size = 16777216
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32s2"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32s3"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32c3"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32c6"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32h2"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "rp2040"
+flash_start = 268435456
+flash_size = 16777216
+architecture = "arm"
+alignment = 1
+erase_size = 4096
+
+[[controller]]
+id = "rp2350"
+flash_start = 268435456
+flash_size = 16777216
+architecture = "arm"
+alignment = 1
+erase_size = 4096
+
+[[controller]]
+id = "stm32f103c8"
+flash_start = 134217728
+flash_size = 65536
+architecture = "arm"
+alignment = 4
+chip_id = 1040
+probe_target = "STM32F103C8Tx"
+ram_start = 536870912
+ram_size = 20480
+erase_size = 1024
+
+[[controller]]
+id = "stm32f103cb"
+flash_start = 134217728
+flash_size = 131072
+architecture = "arm"
+alignment = 4
+chip_id = 1040
+probe_target = "STM32F103CBTx"
+ram_start = 536870912
+ram_size = 20480
+erase_size = 1024
+
+[[controller]]
+id = "stm32f401cc"
+flash_start = 134217728
+flash_size = 262144
+architecture = "arm"
+alignment = 4
+chip_id = 1059
+probe_target = "STM32F401CCUx"
+ram_start = 536870912
+ram_size = 65536
+erase_sizes = [16384, 16384, 16384, 16384, 65536, 131072]
+
+[[controller]]
+id = "stm32f411ce"
+flash_start = 134217728
+flash_size = 524288
+architecture = "arm"
+alignment = 4
+chip_id = 1073
+probe_target = "STM32F411CEUx"
+ram_start = 536870912
+ram_size = 131072
+erase_sizes = [16384, 16384, 16384, 16384, 65536, 131072, 131072, 131072]
+
+[[controller]]
+id = "atmega32u4"
+flash_start = 0
+flash_size = 32768
+architecture = "avr"
+alignment = 1
+erase_size = 128

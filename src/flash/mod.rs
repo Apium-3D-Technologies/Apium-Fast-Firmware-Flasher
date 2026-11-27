@@ -1,6 +1,21 @@
-mod avr;
+pub(crate) mod avr;
+mod erase;
+mod identity;
+mod preflight;
+pub use erase::supported as erase_supported;
+pub use erase::{EraseCheck, EraseMode, ErasePrepared, EraseReport, execute_erase};
+pub use identity::{IdentityReport, inspect};
+mod bootloader;
+pub(crate) mod probe;
+mod recovery;
+pub(crate) mod reset;
+pub(crate) use bootloader::enter_bootloader_for;
+pub use bootloader::{BootReport, enter_bootloader};
+pub use preflight::FlashCheck;
 mod dfu;
 mod esp;
+pub(crate) mod esp8266;
+mod pico;
 mod sam;
 mod uart;
 mod uf2;
@@ -34,27 +49,60 @@ pub enum Erase {
     Chip,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub protocol: Option<Protocol>,
+    pub programmer: Option<String>,
+    pub probe: Option<String>,
     pub baud: Option<u32>,
     pub erase: Erase,
     pub confirmed_erase: bool,
     pub allow_unverified: bool,
+    pub allow_klipper_takeover: bool,
+    pub allow_inactive_firmware: bool,
     pub wait: Option<Duration>,
 }
 
 impl Settings {
-    pub fn validate(self, board: &Board) -> Result<Protocol> {
-        let protocol = self.protocol.unwrap_or(board.protocol);
+    pub fn validate(&self, board: &Board) -> Result<Protocol> {
+        let protocol = crate::detection::transport(board, None, self.protocol);
         ensure!(
-            protocol == board.protocol,
+            board.supports(protocol),
             "Protocol {} requires a matching board profile.",
             protocol.name()
         );
         ensure!(
+            protocol == Protocol::AvrProgrammer || self.programmer.is_none(),
+            "--programmer requires --protocol avr-programmer"
+        );
+        ensure!(
+            matches!(protocol, Protocol::Swd | Protocol::Jtag) || self.probe.is_none(),
+            "--probe requires SWD or JTAG"
+        );
+        if protocol == Protocol::AvrProgrammer {
+            ensure!(
+                self.programmer.as_ref().is_some_and(|s| !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')),
+                "Select a valid AVRDUDE --programmer ID"
+            );
+            ensure!(
+                self.erase == Erase::Chip && self.confirmed_erase,
+                "External AVR programming requires explicit --erase chip --yes"
+            );
+            ensure!(
+                board.flash_start == board.controller().flash_start
+                    && board.flash_end == board.controller().end(),
+                "External AVR erase requires a generic full-controller profile to avoid erasing a protected bootloader"
+            );
+        }
+        ensure!(
             self.erase != Erase::Chip || (board.chip_erase && self.confirmed_erase),
             "Full-chip erase requires a compatible board profile and explicit confirmation."
+        );
+        ensure!(
+            self.erase != Erase::Chip || !matches!(protocol, Protocol::Swd | Protocol::Jtag),
+            "Use page/sector erase for probe uploads; automatic mass-unlock is not supported"
         );
         ensure!(
             protocol != Protocol::SamBa || (self.erase == Erase::Chip && self.confirmed_erase),
@@ -64,12 +112,18 @@ impl Settings {
             protocol != Protocol::Uf2 || self.allow_unverified,
             "UF2 drive uploads require --allow-unverified because this transport cannot read back flash."
         );
+        ensure!(
+            !self.allow_inactive_firmware,
+            "Deactivation firmware requires the erase operation"
+        );
         ensure!(self.baud != Some(0), "Baud rate must be greater than zero.");
         ensure!(
             self.baud.is_none()
                 || matches!(
                     protocol,
-                    Protocol::Stk500v1
+                    Protocol::Avr109
+                        | Protocol::AvrProgrammer
+                        | Protocol::Stk500v1
                         | Protocol::Stk500v2
                         | Protocol::Jtag2Updi
                         | Protocol::Esp
@@ -87,19 +141,25 @@ pub struct Prepared {
     pub device: Option<Device>,
     pub settings: Settings,
     pub firmware: Firmware,
+    pub(crate) erase_only: Option<EraseMode>,
 }
 
 impl Prepared {
     pub fn new(
         board: &'static Board,
         device: Option<Device>,
-        settings: Settings,
+        mut settings: Settings,
         source: &Source,
     ) -> Result<Self> {
+        settings.protocol = Some(crate::detection::transport(
+            board,
+            device.as_ref(),
+            settings.protocol,
+        ));
         let protocol = settings.validate(board)?;
         if let Some(device) = &device {
             ensure!(
-                device.compatible(board),
+                device.compatible_protocol(board, protocol),
                 "The selected device is incompatible with {}.",
                 board.name
             );
@@ -108,13 +168,26 @@ impl Prepared {
         if protocol == Protocol::SamBa {
             sam::validate_boot_vectors(&firmware.segments)?;
         }
-        Ok(Self {
+        if board.mcu.starts_with("stm32")
+            && let Some(segment) = firmware.segments.first()
+            && segment.address == board.flash_start
+        {
+            board.controller().validate_boot_vectors(
+                &segment.data,
+                board.flash_start,
+                board.flash_end,
+            )?;
+        }
+        let prepared = Self {
             board,
             protocol,
             device,
             settings,
             firmware,
-        })
+            erase_only: None,
+        };
+        FlashCheck::new(&prepared)?;
+        Ok(prepared)
     }
 }
 
@@ -153,6 +226,20 @@ pub struct Report {
     pub verification: Verification,
     /// Successfully transferred firmware payload, excluding framing and page padding.
     pub bytes_written: u64,
+    pub addressed_image_sha256: String,
+    pub source_sha256: Option<String>,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Evidence {
+    pub chip_identity: Option<String>,
+    pub verification_method: Option<String>,
+    pub bytes_verified: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physical_flash_capacity: Option<u32>,
+    pub restart_requested: bool,
+    pub application_observed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -168,28 +255,35 @@ impl Cancel {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FailureKind {
     Flash,
     Target,
     Cancelled,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize)]
 #[error("{message}")]
 pub struct Failure {
     pub kind: FailureKind,
     pub message: String,
+    pub last_stage: Option<Stage>,
+    pub flash_may_have_changed: bool,
+    pub evidence: Evidence,
 }
 
 struct Job<'a> {
     cancel: &'a Cancel,
     progress: &'a mut dyn FnMut(Progress),
     changed: bool,
+    stage: Option<Stage>,
+    evidence: Evidence,
 }
 
 impl Job<'_> {
     fn emit(&mut self, stage: Stage, message: impl Into<String>, fraction: Option<f64>) {
+        self.stage = Some(stage);
         (self.progress)(Progress {
             stage,
             message: message.into(),
@@ -224,33 +318,69 @@ pub fn execute(
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<Report, Failure> {
+    assert!(
+        plan.erase_only.is_none(),
+        "Use execute_erase for erase operations"
+    );
     let mut job = Job {
         cancel,
         progress: &mut progress,
         changed: false,
+        stage: None,
+        evidence: Evidence::default(),
     };
     let run = || -> Result<Report, Failure> {
         job.check().map_err(target_failure)?;
         job.emit(Stage::Connecting, "Checking target", None);
         let (target, _lock) = find_target(&plan, &mut job).map_err(target_failure)?;
         let result = match plan.protocol {
-            Protocol::Stk500v1 | Protocol::Stk500v2 | Protocol::Jtag2Updi => {
-                avr::run(&plan, &target, &mut job)
-            }
+            Protocol::Avr109
+            | Protocol::AvrProgrammer
+            | Protocol::Stk500v1
+            | Protocol::Stk500v2
+            | Protocol::Jtag2Updi => avr::run(&plan, &target, &mut job),
+            Protocol::Swd | Protocol::Jtag => probe::run(&plan, &target, &mut job),
             Protocol::Stm32Dfu => dfu::run(&plan, &target, &mut job),
             Protocol::Stm32Uart => uart::run(&plan, &target, &mut job),
             Protocol::SamBa => sam::run(&plan, &target, &mut job),
             Protocol::Esp => esp::run(&plan, &target, &mut job),
             Protocol::Uf2 => uf2::run(&plan, &target, &mut job),
+            Protocol::Picoboot => pico::run(&plan, &target, &mut job),
         };
         let verification = result.map_err(|error| {
             let kind = if error.is::<Cancelled>() { FailureKind::Cancelled } else { FailureKind::Flash };
             let mut message = format!("{error:#}");
-            if job.changed {
+            if job.evidence.verification_method.is_some() {
+                message.push_str(" Flash verification completed before this failure.");
+            } else if job.changed {
                 message.push_str(" The target may contain an incomplete firmware image. Re-enter the bootloader before retrying.");
             }
-            Failure { kind, message }
+            Failure { kind, message, last_stage:job.stage, flash_may_have_changed:job.changed, evidence:std::mem::take(&mut job.evidence) }
         })?;
+        if job.evidence.restart_requested
+            && matches!(
+                plan.board.reset,
+                crate::boards::Reset::DueNative | crate::boards::Reset::Touch1200
+            )
+            && target.location.is_some()
+        {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline && !cancel.requested() {
+                if let Ok(snapshot) = devices::scan() {
+                    job.evidence.application_observed = snapshot.iter().any(|device| {
+                        device.location == target.location
+                            && device.boot_protocol.is_none()
+                            && !device.ports.is_empty()
+                            && device.board_candidates.contains(&plan.board.id)
+                            && !device.same_attachment(&target)
+                    });
+                    if job.evidence.application_observed {
+                        break;
+                    }
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
         let ranges = plan.firmware.ranges();
         Ok(Report {
             bytes_written: plan
@@ -259,6 +389,9 @@ pub fn execute(
                 .iter()
                 .map(|segment| segment.data.len() as u64)
                 .sum(),
+            addressed_image_sha256: plan.firmware.sha256(),
+            source_sha256: plan.firmware.source_sha256.clone(),
+            evidence: std::mem::take(&mut job.evidence),
             board: &plan.board.id,
             protocol: plan.protocol,
             device: target.id,
@@ -270,13 +403,18 @@ pub fn execute(
     run()
 }
 
-fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
+pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
     let dir = crate::aliases::location()?.join("locks");
     fs::create_dir_all(&dir)?;
     let mut hash = DefaultHasher::new();
-    if matches!(protocol, Protocol::SamBa | Protocol::Uf2)
-        && let Some(location) = &device.location
+    if protocol == Protocol::AvrProgrammer
+        && let Ok(port) = device.serial_path()
+        && port
+            .to_str()
+            .is_some_and(|p| p == "usb" || p.starts_with("usb:"))
     {
+        "avr-usb-programmer".hash(&mut hash);
+    } else if let Some(location) = &device.location {
         location.hash(&mut hash);
     } else if let [port] = device.ports.as_slice() {
         let path = fs::canonicalize(port).unwrap_or_else(|_| port.clone());
@@ -307,34 +445,47 @@ fn target_failure(error: anyhow::Error) -> Failure {
     Failure {
         kind,
         message: format!("{error:#}"),
+        last_stage: Some(Stage::Connecting),
+        flash_may_have_changed: false,
+        evidence: Evidence::default(),
     }
 }
 
 fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
-    let is_boot_volume = matches!(plan.protocol, Protocol::Uf2 | Protocol::Stm32Dfu);
+    let is_boot_volume = matches!(
+        plan.protocol,
+        Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
+    );
+    if matches!(plan.protocol, Protocol::Swd | Protocol::Jtag) {
+        return probe::select(plan);
+    }
+    if plan.protocol == Protocol::AvrProgrammer {
+        let target = plan.device.clone().ok_or_else(|| {
+            anyhow!(
+                "Select --port for serial programmers or --port usb[:serial] for USB programmers"
+            )
+        })?;
+        return Ok((target.clone(), lock_target(&target, plan.protocol)?));
+    }
     let initial = devices::scan()?;
     let selected = match &plan.device {
         Some(device) if device.id.starts_with("explicit:") => Some(device.clone()),
-        Some(device) => {
-            let current = devices::by_id(&initial, &device.id)?;
-            ensure!(
-                device.same_attachment(current),
-                "The selected connection changed. Identify the target again."
-            );
-            Some(if device.ports.len() == 1 && current.ports.len() > 1 {
-                let mut selected = current.clone();
-                selected.ports.clone_from(&device.ports);
-                selected
-            } else {
-                current.clone()
-            })
-        }
+        Some(device) => Some(device.revalidate(&initial)?),
         None => None,
     };
     let lock = selected
         .as_ref()
         .map(|device| lock_target(device, plan.protocol))
         .transpose()?;
+    let selected = selected
+        .map(|device| crate::access::prepare(&device, plan.settings.allow_klipper_takeover))
+        .transpose()?;
+    if plan.protocol == Protocol::Avr109 {
+        let device = selected.ok_or_else(|| anyhow!("Select the Caterina device"))?;
+        let lock = lock.ok_or_else(|| anyhow!("Target lock unavailable"))?;
+        let boot = recovery::caterina(plan.board, plan.settings.wait, &device, job)?;
+        return Ok((boot, lock));
+    }
     let lock_selected = |device| {
         let lock = if let Some(lock) = lock {
             lock
@@ -369,12 +520,13 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         })?;
     if let Some(device) = automatic {
         job.check()?;
-        job.emit(
-            Stage::Connecting,
-            "Requesting RP2040 BOOTSEL with a 1200-baud touch",
-            None,
-        );
-        if let Err(error) = touch_1200(device.serial_path()?) {
+        job.emit(Stage::Connecting, "Requesting Pico BOOTSEL", None);
+        let result = if device.can_pico_reset(plan.board) {
+            pico::request_bootsel(device)
+        } else {
+            touch_1200(device.serial_path()?)
+        };
+        if let Err(error) = result {
             job.emit(
                 Stage::WaitingForBootloader,
                 format!("Could not request BOOTSEL: {error:#}"),
@@ -389,7 +541,10 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         let snapshot = devices::scan()?;
         let matches: Vec<_> = snapshot
             .into_iter()
-            .filter(|device| device.boot_ready(plan.protocol) && device.compatible(plan.board))
+            .filter(|device| {
+                device.boot_ready(plan.protocol)
+                    && device.compatible_protocol(plan.board, plan.protocol)
+            })
             .filter(|device| {
                 if let Some(location) = selected
                     .as_ref()
@@ -420,10 +575,16 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
 }
 
 fn touch_1200(path: &Path) -> Result<()> {
-    let mut port = serialport::new(path.to_str().context("Unsupported serial port name")?, 1200)
+    touch_baud(path, 1200)
+}
+
+fn touch_baud(path: &Path, baud: u32) -> Result<()> {
+    let mut port = serialport::new(path.to_str().context("Unsupported serial port name")?, baud)
         .dtr_on_open(true)
         .timeout(Duration::from_millis(500))
         .open()?;
+    // Give firmware time to observe DTR asserted before sending the falling edge.
+    thread::sleep(Duration::from_millis(50));
     port.write_data_terminal_ready(false)?;
     Ok(())
 }

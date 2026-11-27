@@ -236,13 +236,30 @@ impl Aliases {
         Ok(device)
     }
 
+    pub(crate) fn resolve_endpoint(&self, name: &str, devices: &[Device]) -> Result<Device> {
+        let mut device = self.resolve(name, devices)?.clone();
+        if let Some(Binding::Hardware {
+            interface: Some(number),
+            ..
+        }) = self.aliases.get(name)
+        {
+            device
+                .ports
+                .retain(|port| device.interfaces.get(port) == Some(number));
+            device
+                .serial_path()
+                .context("The saved serial interface is unavailable or ambiguous")?;
+        }
+        Ok(device)
+    }
+
     pub fn udev_rule(&self, name: &str, devices: &[Device]) -> Result<String> {
         ensure!(
             cfg!(target_os = "linux"),
             "udev export is available on Linux."
         );
         validate_name(name)?;
-        let device = self.resolve(name, devices)?;
+        let device = self.resolve_endpoint(name, devices)?;
         let path = device.serial_path()?;
         let Some(Binding::Hardware {
             vid,

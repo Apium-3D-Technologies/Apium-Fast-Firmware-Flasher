@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
+    Avr109,
+    AvrProgrammer,
+    Swd,
+    Jtag,
     Stk500v1,
     Stk500v2,
     #[serde(rename = "jtag2updi")]
@@ -17,11 +21,16 @@ pub enum Protocol {
     SamBa,
     Esp,
     Uf2,
+    Picoboot,
 }
 
 impl Protocol {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Avr109 => "avr109",
+            Self::AvrProgrammer => "avr-programmer",
+            Self::Swd => "swd",
+            Self::Jtag => "jtag",
             Self::Stk500v1 => "stk500v1",
             Self::Stk500v2 => "stk500v2",
             Self::Jtag2Updi => "jtag2updi",
@@ -30,6 +39,7 @@ impl Protocol {
             Self::SamBa => "sam-ba",
             Self::Esp => "esp",
             Self::Uf2 => "uf2",
+            Self::Picoboot => "picoboot",
         }
     }
 }
@@ -69,6 +79,8 @@ pub struct Board {
     pub name: String,
     pub mcu: String,
     pub protocol: Protocol,
+    #[serde(default)]
+    pub protocols: Vec<Protocol>,
     pub reset: Reset,
     pub instructions: String,
     #[serde(default)]
@@ -85,7 +97,24 @@ pub struct Board {
     pub elf_machine: Option<u16>,
     #[serde(default)]
     pub chip_erase: bool,
+    /// Explicitly reviewed application bounds for standalone erase.
+    #[serde(default)]
+    pub erase_application: bool,
     pub reference: String,
+}
+
+impl Board {
+    pub fn controller(&self) -> &'static crate::controllers::Controller {
+        crate::controllers::get(&self.mcu).expect("board controller exists")
+    }
+
+    pub fn supports(&self, protocol: Protocol) -> bool {
+        protocol == self.protocol
+            || self.protocols.contains(&protocol)
+            || (protocol == Protocol::AvrProgrammer && self.controller().architecture == "avr")
+            || (matches!(protocol, Protocol::Swd | Protocol::Jtag)
+                && self.controller().probe_target.is_some())
+    }
 }
 
 #[derive(Deserialize)]
@@ -97,6 +126,11 @@ static DATABASE: LazyLock<Database> = LazyLock::new(|| {
     let database: Database = toml::from_str(include_str!("../resources/boards.toml"))
         .expect("valid embedded board profiles");
     for (index, board) in database.board.iter().enumerate() {
+        assert!(
+            board.flash_start >= board.controller().flash_start
+                && board.flash_end <= board.controller().end(),
+            "board exceeds controller flash"
+        );
         assert!(
             board.flash_start < board.flash_end,
             "invalid board flash range"
@@ -138,6 +172,23 @@ pub fn matching(vid: u16, pid: u16, product: Option<&str>) -> Vec<&'static Board
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pico_blink_profiles_use_product_names_on_the_shared_private_test_pid() {
+        for (product, id) in [
+            ("AFK Pico Blink", "pico"),
+            ("AFK Pico W Blink", "pico-w"),
+            ("AFK Pico 2 Blink", "pico-2"),
+            ("AFK Nano RP2040 Blink", "arduino-nano-rp2040-connect"),
+            ("AFK SKR Pico Blink", "btt-skr-pico-v1.0"),
+        ] {
+            let matches = matching(0x1209, 0x0001, Some(product));
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].id, id);
+            assert!(matches[0].supports(Protocol::Picoboot));
+        }
+        assert!(matching(0x1209, 0x0001, Some("Unknown firmware")).is_empty());
+    }
 
     #[test]
     fn due_detection_distinguishes_usb_ports_and_shared_klipper_ids() {

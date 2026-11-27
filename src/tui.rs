@@ -591,7 +591,7 @@ impl App {
         }
         let source = source.clone();
         let device = self.device.clone();
-        let settings = self.settings;
+        let settings = self.settings.clone();
         let sender = self.sender.clone();
         self.pending = self.pending.wrapping_add(1);
         let id = self.pending;
@@ -1584,6 +1584,9 @@ mod tests {
                 firmware: "blink.bin".into(),
                 ranges: Vec::new(),
                 verification: flash::Verification::Verified,
+                addressed_image_sha256: String::new(),
+                source_sha256: None,
+                evidence: flash::Evidence::default(),
                 bytes_written: 14336,
             })));
             terminal.draw(|frame| app.render(frame))?;

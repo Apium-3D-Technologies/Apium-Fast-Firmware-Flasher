@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use futures_core::Stream;
 use nusb::{
     MaybeFuture,
@@ -23,11 +23,15 @@ pub struct Device {
     pub name: String,
     pub vid: Option<u16>,
     pub pid: Option<u16>,
+    /// USB bcdDevice; only interpreted as a protocol revision for known AFK firmware.
+    pub usb_revision: Option<u16>,
     pub serial: Option<String>,
     pub ports: Vec<PathBuf>,
     pub volume: Option<PathBuf>,
     pub board_candidates: Vec<String>,
     pub boot_protocol: Option<Protocol>,
+    /// Pico SDK-compatible vendor reset interface (FF/00/01), discovered passively.
+    pub pico_reset_interface: Option<u8>,
     #[serde(skip)]
     pub(crate) attachment: String,
     #[serde(skip)]
@@ -38,14 +42,48 @@ pub struct Device {
 
 impl Device {
     pub fn boot_ready(&self, protocol: Protocol) -> bool {
+        if protocol == Protocol::Picoboot {
+            return self.boot_protocol == Some(Protocol::Uf2)
+                && self.vid == Some(0x2e8a)
+                && matches!(self.pid, Some(0x0003 | 0x000f));
+        }
         self.boot_protocol == Some(protocol) && (protocol != Protocol::Uf2 || self.volume.is_some())
     }
 
     pub fn compatible(&self, board: &Board) -> bool {
-        if self.boot_protocol == Some(Protocol::Uf2) {
-            return self.board_candidates.iter().any(|id| id == &board.id);
+        self.compatible_protocol(board, board.protocol)
+            || board
+                .protocols
+                .iter()
+                .any(|protocol| self.compatible_protocol(board, *protocol))
+    }
+
+    pub fn compatible_protocol(&self, board: &Board, protocol: Protocol) -> bool {
+        if !board.supports(protocol) {
+            return false;
         }
-        match board.protocol {
+        if self.boot_protocol == Some(Protocol::Uf2) {
+            return board.supports(protocol)
+                && matches!(protocol, Protocol::Uf2 | Protocol::Picoboot)
+                && self.board_candidates.iter().any(|id| id == &board.id)
+                && (protocol != Protocol::Picoboot || self.boot_ready(protocol));
+        }
+        match protocol {
+            Protocol::Swd | Protocol::Jtag => {
+                self.id.starts_with("probe:") && board.supports(protocol)
+            }
+            Protocol::AvrProgrammer => {
+                (self.id.starts_with("explicit:") || self.id.starts_with("programmer:"))
+                    && board.controller().architecture == "avr"
+            }
+            Protocol::Avr109 => {
+                (self.boot_protocol.is_none() || self.boot_protocol == Some(Protocol::Avr109))
+                    && self.ports.len() == 1
+                    && (self.board_candidates.is_empty()
+                        || self.board_candidates.iter().any(|id| {
+                            boards::get(id).is_ok_and(|candidate| candidate.mcu == board.mcu)
+                        }))
+            }
             Protocol::Stk500v1 | Protocol::Stk500v2 | Protocol::Esp | Protocol::Stm32Uart => {
                 self.boot_protocol.is_none()
                     && (self.ports.len() == 1 || self.id.starts_with("explicit:"))
@@ -63,26 +101,38 @@ impl Device {
                         || (board.reset == Reset::DueNative
                             && self.boot_protocol == Some(Protocol::SamBa)))
             }
-            Protocol::Uf2 => {
+            Protocol::Uf2 | Protocol::Picoboot => {
                 self.boot_protocol.is_none()
                     && self.location.is_some()
                     && (self.board_candidates.is_empty()
                         || self.board_candidates.contains(&board.id))
             }
             Protocol::Stm32Dfu => {
-                self.boot_protocol.is_none() && self.location.is_some()
-                    || self.boot_protocol == Some(board.protocol)
+                board.supports(protocol)
+                    && ((self.boot_protocol.is_none() && self.location.is_some())
+                        || self.boot_protocol == Some(protocol))
             }
         }
     }
 
     pub fn can_restart_into_uf2(&self, board: &Board) -> bool {
+        if self.can_pico_reset(board) {
+            return true;
+        }
         board.protocol == Protocol::Uf2
             && board.reset == Reset::Touch1200
             && self.boot_protocol.is_none()
             && self.location.is_some()
             && self.ports.len() == 1
             && self.board_candidates.contains(&board.id)
+    }
+
+    pub fn can_pico_reset(&self, board: &Board) -> bool {
+        board.supports(Protocol::Picoboot)
+            && self.boot_protocol.is_none()
+            && self.location.is_some()
+            && self.pico_reset_interface.is_some()
+            && (self.board_candidates.is_empty() || self.board_candidates.contains(&board.id))
     }
 
     pub fn serial_path(&self) -> Result<&Path> {
@@ -122,7 +172,26 @@ impl Device {
             && self.attachment == other.attachment
             && self.vid == other.vid
             && self.pid == other.pid
+            && self.usb_revision == other.usb_revision
             && self.serial == other.serial
+    }
+
+    pub(crate) fn revalidate(&self, snapshot: &[Self]) -> Result<Self> {
+        let current = by_id(snapshot, &self.id)?;
+        ensure!(
+            self.same_attachment(current),
+            "The selected connection changed. Identify the target again."
+        );
+        let mut selected = current.clone();
+        if let [port] = self.ports.as_slice() {
+            ensure!(
+                current.ports.contains(port)
+                    && self.interfaces.get(port) == current.interfaces.get(port),
+                "The selected serial interface changed. Select the port again."
+            );
+            selected.ports.clone_from(&self.ports);
+        }
+        Ok(selected)
     }
 }
 
@@ -154,16 +223,29 @@ fn usb_profiles(
     let mut profiles = boards::matching(vid, pid, product);
     let boot = boot_profile(vid, pid, product);
     let protocol = boot.first().map(|board| board.protocol);
-    if matches!(protocol, Some(Protocol::Uf2 | Protocol::SamBa)) {
+    if matches!(
+        protocol,
+        Some(Protocol::Uf2 | Protocol::SamBa | Protocol::Avr109)
+    ) {
         profiles.extend(boot);
     }
     (profiles, protocol)
 }
 
 pub fn scan() -> Result<Vec<Device>> {
+    scan_with_diagnostics().map(|(devices, _)| devices)
+}
+
+pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
+    let mut warnings = Vec::new();
     let usb: Vec<_> = nusb::list_devices()
         .wait()
-        .context("Could not enumerate USB devices")?
+        .map(|devices| devices.collect())
+        .unwrap_or_else(|error| {
+            warnings.push(format!("Could not enumerate USB devices: {error}"));
+            Vec::new()
+        })
+        .into_iter()
         .filter(|info| info.class() != 9)
         .collect();
     let mut devices: Vec<_> = usb
@@ -189,12 +271,21 @@ pub fn scan() -> Result<Vec<Device>> {
                     }),
                 vid: Some(info.vendor_id()),
                 pid: Some(info.product_id()),
+                usb_revision: Some(info.device_version()),
                 serial: info
                     .serial_number()
                     .filter(|s| !s.trim().is_empty())
                     .map(str::to_owned),
                 board_candidates: profiles.into_iter().map(|board| board.id.clone()).collect(),
                 boot_protocol,
+                pico_reset_interface: info
+                    .interfaces()
+                    .find(|interface| {
+                        interface.class() == 0xff
+                            && interface.subclass() == 0
+                            && interface.protocol() == 1
+                    })
+                    .map(|interface| interface.interface_number()),
                 ..Device::default()
             }
         })
@@ -203,7 +294,11 @@ pub fn scan() -> Result<Vec<Device>> {
     #[cfg(target_os = "windows")]
     let serial_instances = windows_serial_instances();
 
-    for port in serialport::available_ports().context("Could not enumerate serial ports")? {
+    let serial = serialport::available_ports().unwrap_or_else(|error| {
+        warnings.push(format!("Could not enumerate serial ports: {error}"));
+        Vec::new()
+    });
+    for port in serial {
         let path = PathBuf::from(&port.port_name);
         let serialport::SerialPortType::UsbPort(ref meta) = port.port_type else {
             // Built-in and virtual ports can still be selected explicitly.
@@ -338,8 +433,37 @@ pub fn scan() -> Result<Vec<Device>> {
         device.ports.sort();
         device.ports.dedup();
     }
+    for probe in crate::flash::probe::list() {
+        let vid = Some(probe.vendor_id);
+        let pid = Some(probe.product_id);
+        let serial = probe.serial_number;
+        let parents: Vec<_> = devices
+            .iter()
+            .filter(|d| {
+                !d.id.starts_with("probe:") && d.vid == vid && d.pid == pid && d.serial == serial
+            })
+            .collect();
+        let location = if let [parent] = parents.as_slice() {
+            parent.location.clone()
+        } else {
+            None
+        };
+        devices.push(Device {
+            id: format!("probe:{}", probe.selector),
+            attachment: format!("probe:{}", probe.selector),
+            name: probe.name,
+            vid,
+            pid,
+            serial,
+            location,
+            ..Device::default()
+        });
+    }
     devices.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(devices)
+    if devices.is_empty() && warnings.len() == 2 {
+        bail!(warnings.join(". "));
+    }
+    Ok((devices, warnings))
 }
 
 fn clean_label(text: &str) -> String {
@@ -499,7 +623,7 @@ fn linux_class_path(path: &Path, class: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_usb_parent(path: &Path, class: &str) -> Option<PathBuf> {
+pub(crate) fn linux_usb_parent(path: &Path, class: &str) -> Option<PathBuf> {
     linux_class_path(path, class)?
         .ancestors()
         .find(|parent| parent.join("idVendor").is_file() && parent.join("idProduct").is_file())
@@ -796,6 +920,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picoboot_needs_a_physical_rom_connection_but_no_mounted_drive() -> Result<()> {
+        let pico = boards::get("pico")?;
+        let mut device = Device {
+            vid: Some(0x2e8a),
+            pid: Some(0x0003),
+            boot_protocol: Some(Protocol::Uf2),
+            board_candidates: vec![pico.id.clone()],
+            ..Device::default()
+        };
+        assert!(device.boot_ready(Protocol::Picoboot));
+        assert!(!device.boot_ready(Protocol::Uf2));
+        assert!(device.compatible_protocol(pico, Protocol::Picoboot));
+        assert!(!device.compatible_protocol(boards::get("pico-2")?, Protocol::Picoboot));
+        assert!(!device.compatible_protocol(pico, Protocol::Stm32Dfu));
+        device.vid = None;
+        device.pid = None;
+        device.volume = Some("drive-only".into());
+        assert!(device.boot_ready(Protocol::Uf2));
+        assert!(!device.compatible_protocol(pico, Protocol::Picoboot));
+        Ok(())
+    }
+
+    #[test]
+    fn pico_sdk_reset_does_not_require_a_serial_port_and_respects_selected_board() -> Result<()> {
+        let mut device = Device {
+            location: Some("usb:1:2".into()),
+            pico_reset_interface: Some(2),
+            board_candidates: vec!["pico".into()],
+            ..Device::default()
+        };
+        let pico = boards::get("pico")?;
+        assert!(device.can_restart_into_uf2(pico));
+        assert_eq!(
+            crate::detection::boot_entry(&device, pico),
+            crate::detection::BootEntry::PicoReset
+        );
+        assert!(!device.can_pico_reset(boards::get("pico-2")?));
+        device.location = None;
+        assert!(!device.can_pico_reset(pico));
+        Ok(())
+    }
+
+    #[test]
+    fn dfu_endpoint_accepts_alternate_dfu_profiles_without_guessing_the_mcu() {
+        let (_, boot_protocol) = usb_profiles(0x0483, 0xdf11, None);
+        assert_eq!(boot_protocol, Some(Protocol::Stm32Dfu));
+        let endpoint = Device {
+            boot_protocol,
+            ..Device::default()
+        };
+        for profile in ["btt-octopus-v1.1-f446", "stm32f401cc", "stm32f411ce"] {
+            let board = boards::get(profile).unwrap();
+            assert!(endpoint.compatible_protocol(board, Protocol::Stm32Dfu));
+            assert!(endpoint.compatible(board));
+        }
+        assert!(
+            !endpoint.compatible_protocol(boards::get("stm32f103c8").unwrap(), Protocol::Stm32Dfu)
+        );
+    }
+
+    #[test]
     fn due_application_and_rom_bootloader_resolve_to_the_same_native_profile() {
         let (application, protocol) = usb_profiles(0x1209, 0x0001, Some("AFK Arduino Due Blink"));
         assert_eq!(protocol, None);
@@ -947,5 +1132,33 @@ mod tests {
             round.observe(&[device], now + IDENTIFY_TIMEOUT),
             Identification::TimedOut
         ));
+    }
+
+    #[test]
+    fn revalidation_never_substitutes_a_different_serial_interface() -> Result<()> {
+        let a = PathBuf::from("first-port");
+        let b = PathBuf::from("second-port");
+        let mut selected = Device {
+            id: "usb:1".into(),
+            attachment: "same-attachment".into(),
+            ports: vec![a.clone()],
+            interfaces: BTreeMap::from([(a.clone(), 0), (b.clone(), 1)]),
+            ..Device::default()
+        };
+        let mut current = selected.clone();
+        current.ports.push(b.clone());
+        assert_eq!(
+            selected
+                .revalidate(std::slice::from_ref(&current))?
+                .ports
+                .as_slice(),
+            std::slice::from_ref(&a)
+        );
+        current.ports = vec![b];
+        assert!(selected.revalidate(std::slice::from_ref(&current)).is_err());
+        current.ports.push(a.clone());
+        selected.interfaces.insert(a, 2);
+        assert!(selected.revalidate(&[current]).is_err());
+        Ok(())
     }
 }

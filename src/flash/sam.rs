@@ -34,8 +34,9 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
     let pages = firmware_pages(&plan.firmware.segments)?;
-    let mut monitor = enter_bootloader(plan, target, job)?;
+    let mut monitor = enter_bootloader(plan.board, plan.settings.wait, target, job)?;
     monitor.check_chip()?;
+    job.evidence.chip_identity = Some("SAM3X8E (CHIPID verified)".into());
 
     job.mutate()?;
     job.emit(Stage::Erasing, "Erasing both SAM3X8E flash banks", None);
@@ -44,6 +45,33 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         // The SAM3X programming erratum requires six flash wait states.
         monitor.write_word(controller, 6 << 8)?;
         monitor.flash_command(controller, ERASE_ALL, 0)?;
+    }
+
+    if plan.erase_only.is_some() {
+        let mut address = FLASH_BASE;
+        while address < FLASH_END {
+            job.check()?;
+            let mut data = [0; PAGE_SIZE];
+            monitor.read_bytes(address, &mut data)?;
+            super::erase::verify_blank(address, &data)?;
+            address += PAGE_SIZE as u32;
+            job.evidence.bytes_verified += PAGE_SIZE as u64;
+            job.emit(
+                Stage::Verifying,
+                "Verifying erased Due flash",
+                Some(f64::from(address - FLASH_BASE) / f64::from(FLASH_END - FLASH_BASE)),
+            );
+        }
+        monitor.flash_command(EEFC[0], CLEAR_BOOT_BIT, 1)?;
+        monitor.flash_command(EEFC[0], READ_BOOT_BITS, 0)?;
+        ensure!(
+            monitor.read_word(EEFC[0] + 0x0c)? & 2 == 0,
+            "Could not select ROM boot"
+        );
+        job.evidence.verification_method = Some("blank-readback".into());
+        job.evidence.restart_requested = true;
+        monitor.send_word(RESET_CONTROL, 0xa500_000d)?;
+        return Ok(Verification::Verified);
     }
 
     let total = pages.len();
@@ -67,6 +95,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         );
     }
 
+    job.evidence.verification_method = Some("readback".into());
+    job.evidence.bytes_verified = (pages.len() * PAGE_SIZE) as u64;
+
     job.emit(
         Stage::Restarting,
         "Booting the Arduino Due from flash",
@@ -81,12 +112,62 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         "SAM3X8E did not select flash bank 0 for boot."
     );
     // USB can disconnect as soon as the reset command reaches the monitor.
+    job.evidence.restart_requested = true;
     monitor.send_word(RESET_CONTROL, 0xa500_000d)?;
     Ok(Verification::Verified)
 }
 
-fn enter_bootloader(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<SerialMonitor> {
-    let native = plan.board.reset == Reset::DueNative;
+pub(super) fn reset(target: &Device) -> Result<()> {
+    ensure!(
+        target.boot_protocol == Some(Protocol::SamBa),
+        "Reset requires an active SAM-BA bootloader"
+    );
+    let mut monitor = SerialMonitor::connect(target.serial_path()?, true)?;
+    monitor.check_chip()?;
+    let mut vectors = [0; 8];
+    monitor.read_bytes(FLASH_BASE, &mut vectors)?;
+    let valid_application = crate::controllers::get("sam3x8e")?
+        .validate_boot_vectors(&vectors, FLASH_BASE, FLASH_END)
+        .is_ok();
+    if valid_application {
+        monitor.flash_command(EEFC[0], CLEAR_BOOT_BIT, 2)?;
+        monitor.flash_command(EEFC[0], SET_BOOT_BIT, 1)?;
+    } else {
+        // After Erase, reset back into ROM rather than jumping into empty flash.
+        monitor.flash_command(EEFC[0], CLEAR_BOOT_BIT, 1)?;
+    }
+    monitor.flash_command(EEFC[0], READ_BOOT_BITS, 0)?;
+    let bits = monitor.read_word(EEFC[0] + 0x0c)?;
+    ensure!(
+        if valid_application {
+            bits & 0b110 == 0b010
+        } else {
+            bits & 0b010 == 0
+        },
+        "Could not select a valid Due reset boot source"
+    );
+    monitor.send_word(RESET_CONTROL, 0xa500_000d)
+}
+
+pub(super) fn boot_only(
+    board: &crate::boards::Board,
+    target: &Device,
+    job: &mut Job<'_>,
+) -> Result<()> {
+    enter_bootloader(board, None, target, job)?.check_chip()
+}
+
+pub(super) fn inspect(target: &Device, native: bool) -> Result<()> {
+    SerialMonitor::connect(target.serial_path()?, native)?.check_chip()
+}
+
+fn enter_bootloader(
+    board: &crate::boards::Board,
+    wait: Option<Duration>,
+    target: &Device,
+    job: &mut Job<'_>,
+) -> Result<SerialMonitor> {
+    let native = board.reset == Reset::DueNative;
     let path = target.serial_path()?;
     if native && target.boot_protocol == Some(Protocol::SamBa) {
         return SerialMonitor::connect(path, true)
@@ -112,20 +193,20 @@ fn enter_bootloader(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Resu
         return Err(error).context("Could not trigger the Programming port reset");
     }
 
-    job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
-    let deadline = Instant::now() + plan.settings.wait.unwrap_or(BOOT_TIMEOUT);
+    job.emit(Stage::WaitingForBootloader, &board.instructions, None);
+    let deadline = Instant::now() + wait.unwrap_or(BOOT_TIMEOUT);
     loop {
         job.wait()?;
         let devices = devices::scan()?;
-        if let Some(device) = devices.iter().find(|device| {
-            if native {
-                device.location == target.location
-                    && device.boot_protocol == Some(Protocol::SamBa)
-                    && device.ports.len() == 1
-            } else {
-                device.same_attachment(target) && device.matches_port(path)
-            }
-        }) {
+        let candidate = if native {
+            super::recovery::boot_candidate(&devices, target, board, Protocol::SamBa)?
+        } else {
+            devices
+                .iter()
+                .find(|device| device.same_attachment(target) && device.matches_port(path))
+                .cloned()
+        };
+        if let Some(device) = candidate {
             let boot_port = if native { device.serial_path()? } else { path };
             if let Ok(monitor) = SerialMonitor::connect(boot_port, native) {
                 return Ok(monitor);
@@ -134,7 +215,7 @@ fn enter_bootloader(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Resu
         if Instant::now() >= deadline {
             let message = format!(
                 "Timed out waiting for the selected Arduino Due. {}",
-                plan.board.instructions
+                board.instructions
             );
             return match touch_error {
                 Some(error) => Err(error).context(message),
@@ -150,6 +231,15 @@ pub(super) fn validate_boot_vectors(segments: &[Segment]) -> Result<()> {
             .first()
             .is_some_and(|segment| segment.address == FLASH_BASE && segment.data.len() >= 8),
         "Arduino Due firmware must begin with the boot vectors at 0x00080000."
+    );
+    let vectors = &segments[0].data;
+    crate::controllers::get("sam3x8e")?.validate_boot_vectors(vectors, FLASH_BASE, FLASH_END)?;
+    let reset = u32::from_le_bytes(vectors[4..8].try_into()?) & !1;
+    ensure!(
+        segments
+            .iter()
+            .any(|s| reset >= s.address && s.end().is_ok_and(|end| reset < end)),
+        "Due reset handler is missing from the image; chip erase would remove it"
     );
     Ok(())
 }
@@ -251,6 +341,25 @@ impl<T: Read + Write> Monitor<T> {
         let mut bytes = [0; 4];
         self.port.read_exact(&mut bytes)?;
         Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn read_bytes(&mut self, address: u32, data: &mut [u8]) -> Result<()> {
+        if self.native {
+            // SAM ROM USB bulk reads have a power-of-two length erratum above 32
+            // bytes. Small non-power-of-two requests also bound cancellation latency.
+            for (index, chunk) in data.chunks_mut(63).enumerate() {
+                let address = address + (index * 63) as u32;
+                self.port
+                    .write_all(format!("R{address:08X},{:08X}#", chunk.len()).as_bytes())?;
+                self.port.read_exact(chunk)?;
+            }
+        } else {
+            ensure!(data.len().is_multiple_of(4), "SAM UART read alignment");
+            for (index, chunk) in data.chunks_mut(4).enumerate() {
+                chunk.copy_from_slice(&self.read_word(address + (index * 4) as u32)?.to_le_bytes());
+            }
+        }
+        Ok(())
     }
 
     fn wait_ready(&mut self, controller: u32) -> Result<()> {
@@ -374,7 +483,11 @@ mod tests {
         let image = [
             Segment {
                 address: FLASH_BASE,
-                data: vec![1; 8],
+                data: [
+                    0x2008_8000u32.to_le_bytes(),
+                    (FLASH_BASE + 257).to_le_bytes(),
+                ]
+                .concat(),
             },
             Segment {
                 address: FLASH_BASE + 255,
@@ -384,9 +497,30 @@ mod tests {
         validate_boot_vectors(&image)?;
         assert!(validate_boot_vectors(&image[1..]).is_err());
         let pages = firmware_pages(&image)?;
-        assert_eq!(&pages[&FLASH_BASE][..9], &[1, 1, 1, 1, 1, 1, 1, 1, 0xff]);
+        assert_eq!(&pages[&FLASH_BASE][..8], &image[0].data);
+        assert_eq!(pages[&FLASH_BASE][8], 0xff);
         assert_eq!(pages[&FLASH_BASE][255], 2);
         assert_eq!(pages[&(FLASH_BASE + 256)][0], 3);
+        Ok(())
+    }
+    #[test]
+    fn native_blank_readback_avoids_rom_bulk_length_erratum_and_rejects_short_reads() -> Result<()>
+    {
+        let mut due = Monitor {
+            port: Wire {
+                replies: Cursor::new(vec![0xff; 128]),
+                commands: Vec::new(),
+            },
+            native: true,
+        };
+        let mut data = [0; 128];
+        due.read_bytes(FLASH_BASE, &mut data)?;
+        assert_eq!(
+            due.port.commands,
+            b"R00080000,0000003F#R0008003F,0000003F#R0008007E,00000002#"
+        );
+        super::super::erase::verify_blank(FLASH_BASE, &data)?;
+        assert!(due.read_bytes(FLASH_BASE, &mut data).is_err());
         Ok(())
     }
 }

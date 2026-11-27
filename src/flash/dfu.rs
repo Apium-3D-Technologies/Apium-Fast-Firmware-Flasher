@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     thread,
     time::{Duration, Instant},
 };
@@ -9,7 +8,7 @@ use dfu_core::{DfuIo, DfuProtocol};
 use dfu_nusb::DfuNusb;
 use nusb::{MaybeFuture, transfer::TransferError};
 
-use super::{Job, Prepared, Stage, Verification};
+use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::devices::Device;
 
 const DOWNLOAD: u8 = 1;
@@ -27,7 +26,7 @@ const MANIFEST_WAIT_RESET: u8 = 8;
 const UPLOAD_IDLE: u8 = 9;
 const ERROR: u8 = 10;
 
-pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+fn connect(target: &Device) -> Result<DfuNusb> {
     let candidate = nusb::list_devices()
         .wait()?
         .find(|info| {
@@ -60,11 +59,30 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .claim_interface(interface_number)
         .wait()
         .with_context(|| format!("Could not claim STM32 DFU. {diagnostic}"))?;
-    let dfu = pollster::block_on(DfuNusb::open(device, interface, 0))?;
+    Ok(pollster::block_on(DfuNusb::open(device, interface, 0))?)
+}
+
+pub(super) fn inspect(target: &Device) -> Result<(u32, Vec<u32>)> {
+    let dfu = connect(target)?;
+    if let DfuProtocol::Dfuse {
+        address,
+        memory_layout,
+    } = dfu.protocol()
+    {
+        return Ok((*address, memory_layout.to_vec()));
+    }
+    bail!("Target does not expose a DfuSe flash map")
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    let dfu = connect(target)?;
     let descriptor = dfu.functional_descriptor();
-    let transfer = usize::from(descriptor.transfer_size);
+    let transfer = usize::from(descriptor.transfer_size).min(2048) / 4 * 4;
     ensure!(
-        descriptor.can_upload && descriptor.can_download && transfer >= 5,
+        descriptor.can_upload
+            && descriptor.can_download
+            && descriptor.transfer_size >= 5
+            && transfer >= 4,
         "The DFU interface cannot support verified uploads."
     );
 
@@ -75,28 +93,26 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     else {
         bail!("Target does not expose a DfuSe flash map.");
     };
-    let expected = [16384, 16384, 16384, 16384, 65536, 131072, 131072, 131072];
+    let controller = plan.board.controller();
+    let expected: Vec<_> = controller
+        .sectors()
+        .iter()
+        .map(|r| r.end - r.start)
+        .collect();
     ensure!(
-        *address == 0x08000000 && memory_layout.as_ref() == expected,
-        "STM32 DFU flash geometry does not match the selected profile."
+        *address == controller.flash_start && memory_layout.as_ref() == expected,
+        "DFU flash geometry does not match the selected controller"
     );
-
-    let mut sectors = BTreeSet::new();
-    let mut start = *address;
-    for size in expected {
-        let end = start + size;
-        for segment in &plan.firmware.segments {
-            if segment.address < end && segment.end()? > start {
-                ensure!(
-                    start >= plan.board.flash_start && end <= plan.board.flash_end,
-                    "DFU erase would touch a protected sector."
-                );
-                sectors.insert(start);
-            }
-        }
-        start = end;
-    }
-
+    let sectors = if plan.erase_only.is_some() {
+        plan.erase_sectors()?
+    } else {
+        controller.erase_sectors(
+            &plan.firmware.segments,
+            plan.board.flash_start,
+            plan.board.flash_end,
+            plan.settings.erase == Erase::Chip,
+        )?
+    };
     let (_, state, _) = status(&dfu)?;
     if state == ERROR {
         send(&dfu, CLEAR_STATUS, 0, &[])?;
@@ -105,30 +121,86 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     }
     wait_for(&dfu, IDLE)?;
 
+    if plan.erase_only.is_some() {
+        job.evidence.chip_identity = Some(format!(
+            "{} (DFU geometry match; silicon not independently identified)",
+            controller.id
+        ));
+        for (_, range) in &sectors {
+            job.mutate()?;
+            job.emit(
+                Stage::Erasing,
+                format!("Erasing STM32 sector at 0x{:08x}", range.start),
+                None,
+            );
+            addressed(&dfu, 0x41, range.start)?;
+        }
+        for (_, range) in sectors {
+            let mut address = range.start;
+            while address < range.end {
+                job.check()?;
+                let mut data = vec![0; (range.end - address).min(transfer as u32) as usize];
+                read_chunk(&dfu, address, &mut data)?;
+                super::erase::verify_blank(address, &data)?;
+                address += data.len() as u32;
+                job.evidence.bytes_verified += data.len() as u64;
+                send(&dfu, ABORT, 0, &[])?;
+                wait_for(&dfu, IDLE)?;
+                job.emit(Stage::Verifying, "Verifying erased STM32 flash", None);
+            }
+        }
+        job.evidence.verification_method = Some("blank-readback".into());
+        return Ok(Verification::Verified);
+    }
+    let mut segments = Vec::new();
+    if plan.settings.erase == Erase::Page {
+        job.emit(
+            Stage::Connecting,
+            "Reading erase sectors to preserve existing data",
+            None,
+        );
+        for (_, range) in &sectors {
+            let mut original = vec![0; (range.end - range.start) as usize];
+            for (index, chunk) in original.chunks_mut(transfer).enumerate() {
+                job.check()?;
+                read_chunk(&dfu, range.start + (index * transfer) as u32, chunk)?;
+            }
+            segments.push(crate::controllers::preserve_sector(
+                range.start,
+                original,
+                &plan.firmware.segments,
+            )?);
+        }
+    } else {
+        segments.clone_from(&plan.firmware.segments);
+        for segment in &mut segments {
+            segment
+                .data
+                .resize(segment.data.len().next_multiple_of(4), 0xff);
+        }
+    }
+    job.evidence.chip_identity = Some(format!(
+        "{} (DFU geometry match; exact silicon not independently identified)",
+        controller.id
+    ));
     job.mutate()?;
-    for (index, address) in sectors.iter().enumerate() {
+    for (index, (_, range)) in sectors.iter().enumerate() {
+        let address = range.start;
         job.check()?;
         job.emit(
             Stage::Erasing,
             format!("Erasing STM32 sector at 0x{address:08x}"),
             Some(index as f64 / sectors.len() as f64),
         );
-        addressed(&dfu, 0x41, *address)?;
+        addressed(&dfu, 0x41, address)?;
     }
-    let total: usize = plan
-        .firmware
-        .segments
-        .iter()
-        .map(|segment| segment.data.len())
-        .sum();
+    let total: usize = segments.iter().map(|segment| segment.data.len()).sum();
     let mut written = 0;
-    for segment in &plan.firmware.segments {
+    for segment in &segments {
         job.check()?;
-        addressed(&dfu, 0x21, segment.address)?;
         for (index, data) in segment.data.chunks(transfer).enumerate() {
             job.check()?;
-            send(&dfu, DOWNLOAD, u16::try_from(index + 2)?, data)?;
-            wait_for(&dfu, DOWNLOAD_IDLE)?;
+            write_chunk(&dfu, segment.address + (index * transfer) as u32, data)?;
             written += data.len();
             job.emit(
                 Stage::Writing,
@@ -140,15 +212,12 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
 
     let mut checked = 0;
     let mut buffer = vec![0; transfer];
-    for segment in &plan.firmware.segments {
+    for segment in &segments {
         job.check()?;
-        addressed(&dfu, 0x21, segment.address)?;
-        send(&dfu, ABORT, 0, &[])?;
-        wait_for(&dfu, IDLE)?;
         for (index, expected) in segment.data.chunks(transfer).enumerate() {
             job.check()?;
             let data = &mut buffer[..expected.len()];
-            let size = dfu.read_control(0xa1, UPLOAD, u16::try_from(index + 2)?, data)?;
+            let size = read_chunk(&dfu, segment.address + (index * transfer) as u32, data)?;
             ensure!(
                 size == expected.len() && data == expected,
                 "STM32 verification mismatch at 0x{:08x}.",
@@ -161,38 +230,49 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 Some(checked as f64 / total as f64),
             );
         }
-        send(&dfu, ABORT, 0, &[])?;
-        wait_for(&dfu, IDLE)?;
     }
 
+    job.evidence.bytes_verified = checked as u64;
+    job.evidence.verification_method = Some("readback".into());
+    let mut vectors = [0; 8];
+    read_chunk(&dfu, plan.board.flash_start, &mut vectors)?;
+    if controller
+        .validate_boot_vectors(&vectors, plan.board.flash_start, plan.board.flash_end)
+        .is_err()
+    {
+        job.emit(
+            Stage::Restarting,
+            "Flash verified; no valid application vectors. Staying in DFU.",
+            None,
+        );
+        return Ok(Verification::Verified);
+    }
+    job.evidence.restart_requested = true;
     job.emit(Stage::Restarting, "Leaving STM32 DFU", None);
     addressed(&dfu, 0x21, plan.board.flash_start)?;
-    send(&dfu, DOWNLOAD, 2, &[])?;
-    match status(&dfu) {
-        Ok((0, MANIFEST_SYNC | MANIFEST | MANIFEST_WAIT_RESET | IDLE, _))
-        | Err(dfu_nusb::Error::Transfer(TransferError::Disconnected)) => {}
-        Ok((code, state, _)) => bail!("STM32 DFU restart returned status {code}, state {state}."),
-        Err(error) => return Err(error).context("Could not complete the STM32 DFU restart"),
+    if leave(&dfu)? {
+        dfu.usb_reset()
+            .context("DFU requires a USB reset; clear BOOT0 before restarting")?;
     }
     Ok(Verification::Verified)
 }
 
-fn send(dfu: &DfuNusb, request: u8, value: u16, data: &[u8]) -> Result<()> {
-    let written = dfu.write_control(0x21, request, value, data)?;
+fn send(dfu: &impl Transport, request: u8, value: u16, data: &[u8]) -> Result<()> {
+    let written = dfu.write(request, value, data)?;
     ensure!(written == data.len(), "Short STM32 DFU control write.");
     Ok(())
 }
 
-fn addressed(dfu: &DfuNusb, command: u8, address: u32) -> Result<()> {
+fn addressed(dfu: &impl Transport, command: u8, address: u32) -> Result<()> {
     let mut bytes = [command; 5];
     bytes[1..].copy_from_slice(&address.to_le_bytes());
     send(dfu, DOWNLOAD, 0, &bytes)?;
     wait_for(dfu, DOWNLOAD_IDLE)
 }
 
-fn status(dfu: &DfuNusb) -> Result<(u8, u8, Duration), dfu_nusb::Error> {
+fn status(dfu: &impl Transport) -> Result<(u8, u8, Duration), dfu_nusb::Error> {
     let mut bytes = [0; 6];
-    let length = dfu.read_control(0xa1, GET_STATUS, 0, &mut bytes)?;
+    let length = dfu.read(GET_STATUS, 0, &mut bytes)?;
     if length != bytes.len() {
         return Err(dfu_core::Error::ResponseTooShort {
             got: length,
@@ -208,7 +288,7 @@ fn status(dfu: &DfuNusb) -> Result<(u8, u8, Duration), dfu_nusb::Error> {
     ))
 }
 
-fn wait_for(dfu: &DfuNusb, expected: u8) -> Result<()> {
+fn wait_for(dfu: &impl Transport, expected: u8) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let (code, state, interval) = status(dfu)?;
@@ -228,5 +308,167 @@ fn wait_for(dfu: &DfuNusb, expected: u8) -> Result<()> {
             "STM32 DFU status polling timed out."
         );
         thread::sleep(interval.max(Duration::from_millis(1)));
+    }
+}
+
+trait Transport {
+    fn read(&self, request: u8, value: u16, data: &mut [u8]) -> Result<usize, dfu_nusb::Error>;
+    fn write(&self, request: u8, value: u16, data: &[u8]) -> Result<usize, dfu_nusb::Error>;
+}
+
+impl Transport for DfuNusb {
+    fn read(&self, request: u8, value: u16, data: &mut [u8]) -> Result<usize, dfu_nusb::Error> {
+        self.read_control(0xa1, request, value, data)
+    }
+    fn write(&self, request: u8, value: u16, data: &[u8]) -> Result<usize, dfu_nusb::Error> {
+        self.write_control(0x21, request, value, data)
+    }
+}
+
+fn read_chunk(dfu: &impl Transport, address: u32, bytes: &mut [u8]) -> Result<usize> {
+    send(dfu, ABORT, 0, &[])?;
+    wait_for(dfu, IDLE)?;
+    addressed(dfu, 0x21, address)?;
+    send(dfu, ABORT, 0, &[])?;
+    wait_for(dfu, IDLE)?;
+    let count = dfu.read(UPLOAD, 2, bytes)?;
+    ensure!(count == bytes.len(), "Short STM32 DFU read");
+    send(dfu, ABORT, 0, &[])?;
+    wait_for(dfu, IDLE)?;
+    Ok(count)
+}
+
+fn write_chunk(dfu: &impl Transport, address: u32, bytes: &[u8]) -> Result<()> {
+    // A short final DfuSe transfer must not change the offset calculation.
+    addressed(dfu, 0x21, address)?;
+    send(dfu, DOWNLOAD, 2, bytes)?;
+    wait_for(dfu, DOWNLOAD_IDLE)
+}
+
+/// True means the device requires a host USB reset to finish manifestation.
+fn leave(dfu: &impl Transport) -> Result<bool> {
+    send(dfu, DOWNLOAD, 2, &[])?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match status(dfu) {
+            Ok((0, MANIFEST, _)) => return Ok(false),
+            Ok((0, MANIFEST_WAIT_RESET, _)) => return Ok(true),
+            Err(dfu_nusb::Error::Transfer(TransferError::Disconnected)) => return Ok(false),
+            Ok((0, MANIFEST_SYNC | BUSY, interval)) => {
+                ensure!(
+                    Instant::now() + interval <= deadline,
+                    "STM32 DFU restart timed out"
+                );
+                thread::sleep(interval.max(Duration::from_millis(1)));
+            }
+            Ok((code, state, _)) => {
+                bail!("STM32 DFU restart returned status {code}, state {state}")
+            }
+            Err(error) => return Err(error).context("Could not complete the STM32 DFU restart"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    struct Rom {
+        pointer: Cell<u32>,
+        state: Cell<u8>,
+        memory: RefCell<Vec<u8>>,
+        statuses: RefCell<VecDeque<u8>>,
+        short_status: Cell<bool>,
+    }
+    impl Rom {
+        fn new() -> Self {
+            Self {
+                pointer: Cell::new(0x08000000),
+                state: Cell::new(IDLE),
+                memory: RefCell::new(vec![0xff; 1024]),
+                statuses: RefCell::new(VecDeque::new()),
+                short_status: Cell::new(false),
+            }
+        }
+    }
+    impl Transport for Rom {
+        fn read(
+            &self,
+            request: u8,
+            value: u16,
+            bytes: &mut [u8],
+        ) -> Result<usize, dfu_nusb::Error> {
+            if request == GET_STATUS {
+                let state = self
+                    .statuses
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(self.state.get());
+                if state == 255 {
+                    return Err(dfu_nusb::Error::Transfer(TransferError::Disconnected));
+                }
+                bytes.fill(0);
+                bytes[4] = state;
+                return Ok(if self.short_status.get() { 5 } else { 6 });
+            }
+            assert_eq!(request, UPLOAD);
+            let offset =
+                (self.pointer.get() - 0x08000000) as usize + usize::from(value - 2) * bytes.len();
+            bytes.copy_from_slice(&self.memory.borrow()[offset..offset + bytes.len()]);
+            self.state.set(UPLOAD_IDLE);
+            Ok(bytes.len())
+        }
+        fn write(&self, request: u8, value: u16, bytes: &[u8]) -> Result<usize, dfu_nusb::Error> {
+            if request == ABORT {
+                self.state.set(IDLE);
+            } else {
+                assert_eq!(request, DOWNLOAD);
+                if value == 0 {
+                    assert_eq!(bytes[0], 0x21);
+                    self.pointer
+                        .set(u32::from_le_bytes(bytes[1..5].try_into().unwrap()));
+                    self.state.set(DOWNLOAD_IDLE);
+                } else if bytes.is_empty() {
+                    self.state.set(MANIFEST_SYNC);
+                } else {
+                    let offset = (self.pointer.get() - 0x08000000) as usize
+                        + usize::from(value - 2) * bytes.len();
+                    self.memory.borrow_mut()[offset..offset + bytes.len()].copy_from_slice(bytes);
+                    self.state.set(DOWNLOAD_IDLE);
+                }
+            }
+            Ok(bytes.len())
+        }
+    }
+    #[test]
+    fn short_final_transfer_uses_the_correct_address_for_write_and_readback() -> Result<()> {
+        let rom = Rom::new();
+        let image = (0..260).map(|n| n as u8).collect::<Vec<_>>();
+        for (i, chunk) in image.chunks(256).enumerate() {
+            write_chunk(&rom, 0x08000000 + (i * 256) as u32, chunk)?;
+        }
+        let mut found = vec![0; image.len()];
+        for (i, chunk) in found.chunks_mut(256).enumerate() {
+            read_chunk(&rom, 0x08000000 + (i * 256) as u32, chunk)?;
+        }
+        assert_eq!(found, image);
+        assert!(rom.memory.borrow()[260..].iter().all(|b| *b == 0xff));
+        Ok(())
+    }
+    #[test]
+    fn manifestation_waits_for_completion_and_rejects_idle_or_short_status() {
+        let rom = Rom::new();
+        rom.statuses.borrow_mut().extend([MANIFEST_SYNC, MANIFEST]);
+        assert!(!leave(&rom).unwrap());
+        rom.statuses.borrow_mut().push_back(MANIFEST_WAIT_RESET);
+        assert!(leave(&rom).unwrap());
+        rom.statuses.borrow_mut().push_back(255);
+        assert!(!leave(&rom).unwrap());
+        rom.statuses.borrow_mut().push_back(IDLE);
+        assert!(leave(&rom).is_err());
+        rom.short_status.set(true);
+        assert!(status(&rom).is_err());
     }
 }

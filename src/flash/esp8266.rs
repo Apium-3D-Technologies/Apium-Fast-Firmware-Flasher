@@ -1,0 +1,415 @@
+//! ESP8266 ROM transport using espflash framing and Espressif's pinned RAM stub.
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use espflash::{
+    command::Command,
+    connection::{Connection, ResetBeforeOperation},
+    flasher::{SpiAttachParams, SpiSetParams},
+};
+use md5::{Digest, Md5};
+use serde::Deserialize;
+
+use super::{Erase, Job, Prepared, Stage, Verification};
+use crate::{devices::Device, firmware::Segment};
+
+const STUB: &[u8] = include_bytes!("../../resources/esp8266/esp8266.json");
+const STUB_SHA256: &str = "107d561df88f60efae8d4ebf404e8adc68aa4d289f1d8532608c4452740085d3";
+const ROM_MAGIC: u32 = 0xfff0_c101;
+const DETECT_REGISTER: u32 = 0x4000_1000;
+
+#[derive(Deserialize)]
+struct Stub<'a> {
+    entry: u32,
+    text: &'a str,
+    text_start: u32,
+    data: &'a str,
+    data_start: u32,
+}
+
+pub(crate) fn validate_boot_image(image: &[u8]) -> Result<()> {
+    let Some(header) = image.get(..8) else {
+        bail!("Truncated ESP8266 boot image");
+    };
+    ensure!(
+        header[0] == 0xe9 && (1..=16).contains(&header[1]),
+        "Offset zero requires an ESP8266 E9 boot image"
+    );
+    ensure!(
+        header[2] <= 3
+            && matches!(header[3] >> 4, 0..=6 | 8 | 9)
+            && matches!(header[3] & 15, 0..=2 | 15),
+        "Invalid ESP8266 flash settings"
+    );
+    let entry = word(&header[4..8]);
+    ensure!(
+        (0x4010_0000..0x4030_0000).contains(&entry),
+        "Invalid ESP8266 entry point"
+    );
+
+    let mut offset = 8;
+    let mut checksum = 0xef;
+    for _ in 0..header[1] {
+        let segment = image
+            .get(offset..offset + 8)
+            .context("Truncated ESP8266 segment header")?;
+        let address = word(&segment[..4]);
+        let length = word(&segment[4..]);
+        let end = address
+            .checked_add(length)
+            .context("ESP8266 segment address overflow")?;
+        ensure!(
+            [
+                (0x3ffe_8000, 0x4000_0000),
+                (0x4010_0000, 0x4011_0000),
+                (0x4020_0000, 0x4030_0000)
+            ]
+            .iter()
+            .any(|&(first, last)| address >= first && end <= last),
+            "Invalid ESP8266 segment address"
+        );
+        offset += 8;
+        let end = offset
+            .checked_add(length as usize)
+            .context("ESP8266 segment length overflow")?;
+        let data = image
+            .get(offset..end)
+            .context("Truncated ESP8266 segment data")?;
+        checksum = data.iter().fold(checksum, |value, byte| value ^ byte);
+        offset = end;
+    }
+    ensure!(
+        image.get(offset | 15) == Some(&checksum),
+        "ESP8266 boot image checksum mismatch"
+    );
+    Ok(())
+}
+
+fn word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().expect("a four-byte word"))
+}
+
+pub(super) fn identify(connection: &mut Connection) -> Result<bool> {
+    Ok(connection.read_reg(DETECT_REGISTER)? == ROM_MAGIC)
+}
+
+fn load_stub(connection: &mut Connection, job: &Job<'_>) -> Result<()> {
+    ensure!(
+        format!("{:x}", sha2::Sha256::digest(STUB)) == STUB_SHA256,
+        "Embedded ESP8266 stub checksum mismatch"
+    );
+    let stub: Stub<'_> = serde_json::from_slice(STUB)?;
+    let block_size = 0x1800usize;
+    for (address, data) in [(stub.text_start, stub.text), (stub.data_start, stub.data)] {
+        let decoded = STANDARD.decode(data)?;
+        send(
+            connection,
+            Command::MemBegin {
+                size: decoded.len().try_into()?,
+                blocks: decoded.len().div_ceil(block_size).try_into()?,
+                block_size: block_size.try_into()?,
+                offset: address,
+                supports_encryption: false,
+            },
+            decoded.len() as u32,
+        )?;
+        for (index, chunk) in decoded.chunks(block_size).enumerate() {
+            job.check()?;
+            send(
+                connection,
+                Command::MemData {
+                    data: chunk,
+                    pad_to: chunk.len(),
+                    pad_byte: 0,
+                    sequence: index.try_into()?,
+                },
+                chunk.len() as u32,
+            )?;
+        }
+    }
+    send(
+        connection,
+        Command::MemEnd {
+            no_entry: false,
+            entry: stub.entry,
+        },
+        0,
+    )?;
+    let greeting: Vec<u8> = connection
+        .read_flash_response()?
+        .context("ESP8266 stub did not answer")?
+        .value
+        .try_into()?;
+    ensure!(greeting == b"OHAI", "Unexpected ESP8266 stub greeting");
+    Ok(())
+}
+
+fn send(connection: &mut Connection, command: Command<'_>, size: u32) -> Result<()> {
+    connection.with_timeout(command.timeout_for_size(size), |connection| {
+        connection.command(command)
+    })?;
+    Ok(())
+}
+
+fn flash_capacity(connection: &mut Connection) -> Result<u32> {
+    const BASE: u32 = 0x6000_0200;
+    let jedec = super::esp::read_jedec(
+        connection,
+        BASE,
+        BASE + 0x40,
+        [
+            (BASE + 0x1c, (1 << 31) | (1 << 28)),
+            (BASE + 0x20, 23 << 8),
+            (BASE + 0x24, (7 << 28) | 0x9f),
+            (BASE + 0x40, 0),
+        ],
+    )?;
+    jedec_capacity(jedec)
+}
+
+fn jedec_capacity(jedec: u32) -> Result<u32> {
+    let manufacturer = jedec as u8;
+    let exponent = (jedec >> 16) as u8;
+    ensure!(
+        !matches!(manufacturer, 0 | 255) && (18..=24).contains(&exponent),
+        "Unrecognized ESP8266 JEDEC ID {jedec:06x}; flash capacity is unknown"
+    );
+    Ok(1 << exponent)
+}
+
+fn read_flash(
+    connection: &mut Connection,
+    address: u32,
+    length: u32,
+    job: &Job<'_>,
+) -> Result<Vec<u8>> {
+    let block_size = 1024;
+    send(
+        connection,
+        Command::ReadFlash {
+            offset: address,
+            size: length,
+            block_size,
+            max_in_flight: 1,
+        },
+        length,
+    )?;
+    let mut data = Vec::with_capacity(length as usize);
+    while data.len() < length as usize {
+        job.check()?;
+        let packet: Vec<u8> = connection
+            .read_flash_response()?
+            .context("Missing ESP8266 flash data")?
+            .value
+            .try_into()?;
+        ensure!(
+            packet.len() == (length as usize - data.len()).min(block_size as usize),
+            "Incomplete ESP8266 flash readback"
+        );
+        data.extend_from_slice(&packet);
+        connection.write_raw(data.len().try_into()?)?;
+    }
+    let digest: Vec<u8> = connection
+        .read_flash_response()?
+        .context("Missing ESP8266 flash checksum")?
+        .value
+        .try_into()?;
+    ensure!(
+        digest == Md5::digest(&data)[..],
+        "ESP8266 readback checksum mismatch"
+    );
+    Ok(data)
+}
+
+fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>) -> Result<()> {
+    let block_size = 1024usize;
+    let size = segment.data.len().try_into()?;
+    job.mutate()?;
+    send(
+        connection,
+        Command::FlashBegin {
+            size,
+            blocks: segment.data.len().div_ceil(block_size).try_into()?,
+            block_size: block_size.try_into()?,
+            offset: segment.address,
+            supports_encryption: true,
+        },
+        size,
+    )?;
+    job.emit(
+        Stage::Writing,
+        format!("Writing ESP8266 flash at 0x{:08x}", segment.address),
+        None,
+    );
+    for (index, chunk) in segment.data.chunks(block_size).enumerate() {
+        job.check()?;
+        send(
+            connection,
+            Command::FlashData {
+                data: chunk,
+                pad_to: chunk.len(),
+                pad_byte: 0xff,
+                sequence: index.try_into()?,
+            },
+            chunk.len() as u32,
+        )?;
+    }
+    send(connection, Command::FlashEnd { reboot: false }, 0)
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    let deadline = Instant::now() + plan.settings.wait.unwrap_or(Duration::from_secs(15));
+    let mut before = ResetBeforeOperation::DefaultReset;
+    let mut connection = loop {
+        job.check()?;
+        let mut connection = super::esp::connect(target, before)?;
+        match connection.begin() {
+            Ok(()) => break connection,
+            Err(error) if Instant::now() >= deadline => {
+                return Err(error).context(plan.board.instructions.clone());
+            }
+            Err(_) => {
+                before = ResetBeforeOperation::NoReset;
+                job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
+                job.wait()?;
+            }
+        }
+    };
+    ensure!(
+        identify(&mut connection)?,
+        "ROM signature does not match ESP8266"
+    );
+    job.evidence.chip_identity = Some("ESP8266 family (ROM signature)".into());
+    load_stub(&mut connection, job)?;
+    send(
+        &mut connection,
+        Command::SpiAttachStub {
+            spi_params: SpiAttachParams::default(),
+        },
+        0,
+    )?;
+    let capacity = flash_capacity(&mut connection)?;
+    job.evidence.physical_flash_capacity = Some(capacity);
+    send(
+        &mut connection,
+        Command::SpiSetParams {
+            spi_params: SpiSetParams::default(capacity),
+        },
+        0,
+    )?;
+    if let Some(baud) = plan.settings.baud.filter(|&baud| baud != 115200) {
+        send(
+            &mut connection,
+            Command::ChangeBaudrate {
+                new_baud: baud,
+                prior_baud: 115200,
+            },
+            0,
+        )?;
+        connection.set_baud(baud)?;
+        std::thread::sleep(Duration::from_millis(50));
+        connection.flush()?;
+    }
+    if plan.erase_only.is_some() {
+        job.mutate()?;
+        job.emit(Stage::Erasing, "Erasing the full ESP8266 flash", None);
+        send(&mut connection, Command::EraseFlash, capacity)?;
+        for address in (0..capacity).step_by(65536) {
+            let size = (capacity - address).min(65536);
+            job.emit(
+                Stage::Verifying,
+                "Verifying blank ESP8266 flash",
+                Some(f64::from(address) / f64::from(capacity)),
+            );
+            super::erase::verify_blank(address, &read_flash(&mut connection, address, size, job)?)?;
+            job.evidence.bytes_verified += u64::from(size);
+        }
+        job.evidence.verification_method = Some("blank-readback".into());
+        return Ok(Verification::Verified);
+    }
+
+    let sectors = plan.board.controller().erase_sectors(
+        &plan.firmware.segments,
+        0,
+        capacity,
+        plan.settings.erase == Erase::Chip,
+    )?;
+    let touched = plan
+        .board
+        .controller()
+        .touched_sectors(&plan.firmware.segments, 0, capacity)?;
+    let mut desired = Vec::with_capacity(touched.len());
+    for (_, range) in touched {
+        let length = range.end - range.start;
+        let original = if plan.settings.erase == Erase::Chip {
+            vec![0xff; length as usize]
+        } else {
+            read_flash(&mut connection, range.start, length, job)?
+        };
+        desired.push(crate::controllers::preserve_sector(
+            range.start,
+            original,
+            &plan.firmware.segments,
+        )?);
+    }
+    if plan.settings.erase == Erase::Chip {
+        ensure!(
+            sectors
+                .last()
+                .is_some_and(|(_, range)| range.end == capacity),
+            "Invalid ESP8266 erase range"
+        );
+        job.mutate()?;
+        job.emit(Stage::Erasing, "Erasing the full ESP8266 flash", None);
+        send(&mut connection, Command::EraseFlash, capacity)?;
+    }
+    for segment in &desired {
+        write_flash(&mut connection, segment, job)?;
+    }
+    for segment in desired {
+        let size = segment.data.len().try_into()?;
+        job.emit(
+            Stage::Verifying,
+            format!("Verifying ESP8266 sector at 0x{:08x}", segment.address),
+            None,
+        );
+        let actual = read_flash(&mut connection, segment.address, size, job)?;
+        ensure!(
+            actual == segment.data,
+            "ESP8266 flash verification failed at 0x{:08x}",
+            segment.address
+        );
+        job.evidence.bytes_verified += u64::from(size);
+    }
+    job.evidence.verification_method = Some("esp8266-readback".into());
+    job.check()?;
+    job.emit(Stage::Restarting, "Starting ESP8266 application", None);
+    connection.reset()?;
+    job.evidence.restart_requested = true;
+    Ok(Verification::Verified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_boot_header_segments_and_checksum() {
+        let image = [
+            0xe9, 1, 2, 0x40, 0, 0, 0x10, 0x40, 0, 0, 0x10, 0x40, 3, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0xef,
+        ];
+        assert!(validate_boot_image(&image).is_ok());
+        assert!(validate_boot_image(&image[..31]).is_err());
+        let mut changed = image;
+        changed[16] ^= 0x80;
+        assert!(validate_boot_image(&changed).is_err());
+    }
+
+    #[test]
+    fn unknown_flash_ids_have_no_default_capacity() {
+        assert_eq!(jedec_capacity(0x0016_40ef).unwrap(), 4 * 1024 * 1024);
+        assert!(jedec_capacity(0x00ff_ffff).is_err());
+        assert!(jedec_capacity(0x0019_40ef).is_err());
+    }
+}

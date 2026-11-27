@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use object::{
-    elf,
+    Object, ObjectSection, elf,
     read::elf::{ElfFile32, FileHeader, ProgramHeader},
 };
 use serde::Serialize;
@@ -41,15 +41,28 @@ pub struct Firmware {
     pub segments: Vec<Segment>,
     pub uf2: Option<Vec<u8>>,
     pub name: String,
+    pub source_sha256: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Range {
     pub start: u32,
     pub end: u32,
 }
 
 impl Firmware {
+    /// Hash the normalized, addressed image; segment boundaries are included.
+    pub fn sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for segment in &self.segments {
+            hash.update(segment.address.to_le_bytes());
+            hash.update((segment.data.len() as u64).to_le_bytes());
+            hash.update(&segment.data);
+        }
+        format!("{:x}", hash.finalize())
+    }
+
     pub fn ranges(&self) -> Vec<Range> {
         self.segments
             .iter()
@@ -65,6 +78,10 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
     let mut firmware = match source {
         Source::File { path, offset } => {
             let bytes = read(path)?;
+            let source_sha256 = {
+                use sha2::{Digest, Sha256};
+                format!("{:x}", Sha256::digest(&bytes))
+            };
             let extension = extension(path);
             let name = path
                 .file_name()
@@ -100,7 +117,7 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                     );
                     (elf_segments(&bytes, board)?, None)
                 }
-                "uf2" if protocol == Protocol::Uf2 => {
+                "uf2" if matches!(protocol, Protocol::Uf2 | Protocol::Picoboot) => {
                     ensure!(
                         offset.is_none(),
                         "UF2 already specifies its flash addresses."
@@ -116,6 +133,7 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 segments,
                 uf2,
                 name,
+                source_sha256: Some(source_sha256),
             }
         }
         Source::Segments(paths) => {
@@ -135,22 +153,37 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 segments,
                 uf2: None,
                 name: format!("{} image segments", paths.len()),
+                source_sha256: None,
             }
         }
     };
     normalize(&mut firmware.segments, board, protocol)?;
+    if protocol == Protocol::Esp {
+        if board.mcu == "esp8266" {
+            if let Some(boot) = firmware.segments.first().filter(|s| s.address == 0) {
+                crate::flash::esp8266::validate_boot_image(&boot.data)?;
+            }
+        } else {
+            validate_esp_headers(&firmware.segments, board.mcu.parse()?)?;
+        }
+    }
     Ok(firmware)
 }
 
 fn supports_elf_hex(protocol: Protocol) -> bool {
     matches!(
         protocol,
-        Protocol::Stk500v1
+        Protocol::Avr109
+            | Protocol::AvrProgrammer
+            | Protocol::Swd
+            | Protocol::Jtag
+            | Protocol::Stk500v1
             | Protocol::Stk500v2
             | Protocol::Jtag2Updi
             | Protocol::Stm32Dfu
             | Protocol::Stm32Uart
             | Protocol::SamBa
+            | Protocol::Picoboot
     )
 }
 
@@ -337,7 +370,19 @@ pub fn write_hex(mut writer: impl std::io::Write, segments: &[Segment]) -> Resul
 fn elf_segments(bytes: &[u8], board: &Board) -> Result<Vec<Segment>> {
     let elf_file = ElfFile32::<object::LittleEndian>::parse(bytes)
         .context("Expected a little-endian 32-bit ELF image")?;
+    if board.elf_machine == Some(40)
+        && let Some(section) = elf_file.section_by_name(".ARM.attributes")
+    {
+        validate_arm_attributes(section.data()?, &board.mcu)?;
+    }
     let header = elf_file.elf_header();
+    if board.mcu == "rp2040" || board.mcu == "sam3x8e" || board.mcu.starts_with("stm32f103") {
+        ensure!(
+            header.e_flags(elf_file.endian()).0 & elf::EF_ARM_ABI_FLOAT_HARD == 0,
+            "ELF hard-float ABI is incompatible with {}",
+            board.mcu
+        );
+    }
     let endian = elf_file.endian();
     let architecture = header.e_machine(endian).0;
     ensure!(
@@ -514,5 +559,171 @@ mod tests {
             assert!(normalize(&mut uf2_segments(&high, board)?, board, Protocol::Uf2).is_err());
         }
         Ok(())
+    }
+}
+
+fn validate_arm_attributes(bytes: &[u8], mcu: &str) -> Result<()> {
+    use object::read::elf::AttributesSection;
+    let attributes = AttributesSection::<elf::FileHeader32<object::LittleEndian>>::new(
+        object::LittleEndian,
+        bytes,
+    )?;
+    let mut architecture = None;
+    let mut profile = None;
+    let mut fp = 0;
+    for subsection in attributes.subsections()? {
+        let subsection = subsection?;
+        if subsection.vendor() != b"aeabi" {
+            continue;
+        }
+        for file in subsection.subsubsections() {
+            let file = file?;
+            if file.tag() != elf::Tag_File {
+                continue;
+            }
+            let mut reader = file.attributes();
+            while let Some(tag) = reader.read_tag()? {
+                if tag == 4 || tag == 5 || (tag >= 32 && tag % 2 == 1) {
+                    reader.read_string()?;
+                    continue;
+                }
+                let value = reader.read_integer()?;
+                if tag == 32 {
+                    reader.read_string()?;
+                }
+                match tag {
+                    6 => architecture = Some(value),
+                    7 => profile = Some(value),
+                    10 => fp = value,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some(profile) = profile {
+        ensure!(
+            profile == 0 || profile == u64::from(b'M'),
+            "ELF requires a non-M-profile ARM core"
+        );
+    }
+    if let Some(arch) = architecture {
+        let compatible = if mcu == "rp2040" {
+            matches!(arch, 0..=6 | 11 | 12)
+        } else if mcu == "sam3x8e" || mcu.starts_with("stm32f103") {
+            matches!(arch, 0..=6 | 10 | 11 | 12)
+        } else if mcu == "rp2350" {
+            matches!(arch, 0..=6 | 10 | 11 | 12 | 13 | 16 | 17)
+        } else {
+            matches!(arch, 0..=6 | 10 | 11 | 12 | 13)
+        };
+        ensure!(
+            compatible,
+            "ELF ARM instruction set is incompatible with {mcu}"
+        );
+    }
+    if mcu == "rp2040" || mcu == "sam3x8e" || mcu.starts_with("stm32f103") {
+        ensure!(
+            fp == 0,
+            "ELF requires floating-point instructions unavailable on {mcu}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+    fn attributes(values: &[u8]) -> Vec<u8> {
+        let mut file = vec![1];
+        file.extend_from_slice(&((values.len() + 5) as u32).to_le_bytes());
+        file.extend_from_slice(values);
+        let mut bytes = vec![b'A'];
+        bytes.extend_from_slice(&((4 + 6 + file.len()) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"aeabi\0");
+        bytes.extend_from_slice(&file);
+        bytes
+    }
+    #[test]
+    fn wrong_arm_core_and_fpu_are_rejected() {
+        let m4f = attributes(&[6, 13, 7, b'M', 10, 6]);
+        assert!(validate_arm_attributes(&m4f, "stm32f411ce").is_ok());
+        assert!(validate_arm_attributes(&m4f, "stm32f103c8").is_err());
+        assert!(validate_arm_attributes(&m4f, "sam3x8e").is_err());
+        assert!(validate_arm_attributes(&attributes(&[6, 10, 7, b'A']), "stm32f411ce").is_err());
+        assert!(validate_arm_attributes(&[b'A', 0, 0, 0, 0], "stm32f103c8").is_err());
+    }
+}
+
+fn validate_esp_headers(segments: &[Segment], chip: espflash::target::Chip) -> Result<()> {
+    for segment in segments {
+        let boot = chip.boot_address();
+        for address in [segment.address, boot] {
+            let Some(offset) = address.checked_sub(segment.address).map(|v| v as usize) else {
+                continue;
+            };
+            let Some(header) = segment.data.get(offset..) else {
+                continue;
+            };
+            if header.first() != Some(&0xe9) {
+                continue;
+            }
+            ensure!(header.len() >= 24, "Truncated ESP image header");
+            ensure!(
+                header[1] > 0 && header[1] <= 16,
+                "Invalid ESP image segment count"
+            );
+            let id = u16::from_le_bytes([header[12], header[13]]);
+            ensure!(
+                id == chip.id(),
+                "ESP image chip ID {id} does not match {chip}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod esp_header_tests {
+    use super::*;
+    #[test]
+    fn merged_and_application_images_must_match_the_selected_esp_chip() {
+        let mut header = vec![0; 24];
+        header[0] = 0xe9;
+        header[1] = 1;
+        header[12] = 9;
+        let application = Segment {
+            address: 0x10000,
+            data: header.clone(),
+        };
+        assert!(
+            validate_esp_headers(
+                std::slice::from_ref(&application),
+                espflash::target::Chip::Esp32s3
+            )
+            .is_ok()
+        );
+        assert!(validate_esp_headers(&[application], espflash::target::Chip::Esp32c3).is_err());
+        let mut merged = vec![0xff; 0x1000];
+        merged.extend(header);
+        assert!(
+            validate_esp_headers(
+                &[Segment {
+                    address: 0,
+                    data: merged
+                }],
+                espflash::target::Chip::Esp32
+            )
+            .is_err()
+        );
+        assert!(
+            validate_esp_headers(
+                &[Segment {
+                    address: 0x10000,
+                    data: vec![0xe9]
+                }],
+                espflash::target::Chip::Esp32
+            )
+            .is_err()
+        );
     }
 }

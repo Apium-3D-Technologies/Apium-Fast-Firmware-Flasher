@@ -93,76 +93,536 @@ pub(super) fn smoke_test() -> Result<()> {
             .all(|part| text.contains(part)),
         "Embedded AVRDUDE did not load the expected configuration."
     );
+    let catalog = programmers()?;
+    ensure!(
+        catalog.len() > 30
+            && catalog.iter().any(|p| p.id == "usbasp")
+            && catalog.iter().any(|p| p.id == "atmelice_isp"),
+        "Embedded AVRDUDE programmer catalog is incomplete"
+    );
+    simulator_smoke_test()?;
     Ok(())
 }
 
-pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+pub(super) fn reset_caterina(board: &crate::boards::Board, target: &Device) -> Result<()> {
     let helper = Helper::open()?;
-    let port = target.serial_path()?;
-    let filename = "firmware.hex";
-    let mut file = File::create(helper.directory.path().join(filename))?;
-    firmware::write_hex(&mut file, &plan.firmware.segments)?;
-    drop(file);
-    let programmer = match plan.protocol {
+    let cancel = super::Cancel::default();
+    let mut progress = |_| {};
+    let mut job = Job {
+        cancel: &cancel,
+        progress: &mut progress,
+        changed: false,
+        stage: None,
+        evidence: super::Evidence::default(),
+    };
+    let boot = super::recovery::caterina(board, None, target, &mut job)?;
+    let mut command = helper.command();
+    command
+        .args([
+            "-c",
+            "avr109",
+            "-p",
+            &board.mcu,
+            "-b",
+            &board.baud[0].to_string(),
+            "-P",
+        ])
+        .arg(boot.serial_path()?)
+        .args(["-n", "-D", "-U", "signature:r:identity.bin:r"]);
+    // Closing a successful AVR109 session sends Exit Bootloader, starting the sketch.
+    let mut session = Session::start(&mut command)?;
+    session.child.stdin.take();
+    ensure!(
+        session.finish(Duration::from_secs(30), &mut job)?,
+        "Could not leave Caterina bootloader. {}",
+        session.output()?
+    );
+    Ok(())
+}
+
+pub(super) fn inspect(
+    board: &crate::boards::Board,
+    target: &Device,
+    protocol: Protocol,
+    programmer: Option<&str>,
+    job: &mut Job<'_>,
+) -> Result<[u8; 3]> {
+    let helper = Helper::open()?;
+    let programmer = match protocol {
+        Protocol::Avr109 => "avr109",
         Protocol::Stk500v1 => "arduino",
         Protocol::Stk500v2 => "wiring",
         Protocol::Jtag2Updi => "nanoevery",
-        _ => unreachable!("AVRDUDE transport"),
+        Protocol::AvrProgrammer => {
+            let id =
+                programmer.context("Specify --programmer for the AVR programmer connection")?;
+            ensure!(
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                "Invalid AVRDUDE programmer ID"
+            );
+            id
+        }
+        _ => bail!(
+            "Select an AVR bootloader profile or identify the chip with an ISP/UPDI programmer"
+        ),
     };
-    let bauds = plan
-        .settings
-        .baud
-        .map_or_else(|| plan.board.baud.clone(), |baud| vec![baud]);
-    let command = |baud: u32| {
+    let selected = if protocol == Protocol::Avr109 {
+        super::recovery::caterina(board, None, target, job)?
+    } else {
+        if protocol == Protocol::Jtag2Updi {
+            super::touch_1200(target.serial_path()?)?;
+        }
+        target.clone()
+    };
+    let identity = helper.directory.path().join("identity.bin");
+    let mut diagnostic = String::new();
+    for baud in &board.baud {
+        job.check()?;
         let mut command = helper.command();
         command
             .args([
                 "-c",
                 programmer,
                 "-p",
-                &plan.board.mcu,
+                &board.mcu,
                 "-b",
                 &baud.to_string(),
                 "-P",
             ])
-            .arg(port);
-        if plan.protocol == Protocol::Jtag2Updi {
-            command.arg("-r");
+            .arg(selected.serial_path()?)
+            // The only operation is a signature read, including for mismatched profiles.
+            .args(["-n", "-F", "-D", "-U", "signature:r:identity.bin:r"]);
+        let mut session = Session::start(&mut command)?;
+        session.child.stdin.take();
+        if session.finish(Duration::from_secs(8), job)? {
+            let data = fs::read(&identity)?;
+            return data
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("Incomplete AVR signature"));
         }
-        command
-    };
+        diagnostic = session.output()?;
+        if diagnostic
+            .to_ascii_lowercase()
+            .contains("expected signature")
+        {
+            break;
+        }
+    }
+    bail!(
+        "Could not read the AVR signature. {} {diagnostic}",
+        board.instructions
+    )
+}
 
+pub(super) fn controller_for_signature(signature: [u8; 3]) -> Option<&'static str> {
+    match signature {
+        [0x1e, 0x94, 0x06] => Some("atmega168"),
+        [0x1e, 0x95, 0x0f] => Some("atmega328p"),
+        [0x1e, 0x98, 0x01] => Some("atmega2560"),
+        [0x1e, 0x96, 0x51] => Some("atmega4809"),
+        [0x1e, 0x95, 0x87] => Some("atmega32u4"),
+        _ => None,
+    }
+}
+
+fn simulator_smoke_test() -> Result<()> {
+    use crate::{
+        boards,
+        firmware::{Segment, Source},
+        flash::{Cancel, Evidence, Settings},
+    };
+    for (board_id, generic_id) in [
+        ("arduino-nano-atmega168", "atmega168"),
+        ("arduino-uno-r3", "atmega328p"),
+        ("arduino-mega-2560", "atmega2560"),
+        ("arduino-nano-every", "atmega4809"),
+        ("arduino-leonardo", "atmega32u4"),
+    ] {
+        for (erase, erase_only, inactive) in [
+            (Erase::Page, false, false),
+            (Erase::Chip, false, false),
+            (Erase::Chip, true, false),
+            (Erase::Page, true, false),
+            (Erase::Page, true, true),
+        ] {
+            if (erase_only && erase == Erase::Page && board_id == "arduino-nano-every")
+                || (inactive && board_id != "arduino-uno-r3")
+            {
+                continue;
+            }
+            let helper = Helper::open()?;
+            let board = boards::get(if erase == Erase::Chip {
+                generic_id
+            } else {
+                board_id
+            })?;
+            let page_size = board.controller().erase_size.expect("AVR page size") as usize;
+            let mut image = vec![Segment {
+                address: 32,
+                data: vec![0x42; 4],
+            }];
+            if board.mcu == "atmega2560" {
+                image.push(Segment {
+                    address: 0x20020,
+                    data: vec![0x24; 4],
+                });
+            }
+            let input = helper.directory.path().join("input.hex");
+            firmware::write_hex(File::create(&input)?, &image)?;
+            let mut plan = Prepared::new(
+                board,
+                None,
+                Settings {
+                    erase,
+                    confirmed_erase: erase == Erase::Chip,
+                    programmer: (erase == Erase::Chip).then(|| "dryrun".into()),
+                    ..Settings::default()
+                },
+                &Source::File {
+                    path: input,
+                    offset: None,
+                },
+            )?;
+            if erase_only {
+                plan.erase_only = Some(if erase == Erase::Chip {
+                    super::EraseMode::Full
+                } else {
+                    super::EraseMode::Application
+                });
+                plan.settings.allow_inactive_firmware = inactive;
+            }
+            let mut command = helper.command();
+            // Both programmers are in-memory simulators. The UPDI simulator has no serial
+            // bridge, so its command sequence omits only the physical 1200-baud reconnect.
+            command.args([
+                "-c",
+                if board.mcu == "atmega4809" || erase == Erase::Chip {
+                    "dryrun"
+                } else {
+                    "dryboot"
+                },
+                "-p",
+                &board.mcu,
+            ]);
+            let seed = vec![Segment {
+                address: 0,
+                data: vec![0x55; page_size],
+            }];
+            firmware::write_hex(
+                File::create(helper.directory.path().join("seed.hex"))?,
+                &seed,
+            )?;
+            command.args(["-A", "-T", "restore flash seed.hex:i"]);
+            let mut arguments = Command::new("unused");
+            session_arguments(&mut arguments, plan.protocol, erase, erase_only);
+            command.args(arguments.get_args().filter(|arg| *arg != "-r"));
+            let cancel = Cancel::default();
+            let mut progress = |_| {};
+            let mut job = Job {
+                cancel: &cancel,
+                progress: &mut progress,
+                changed: false,
+                stage: None,
+                evidence: Evidence::default(),
+            };
+            let mut session = Session::start(&mut command)?;
+            ensure!(
+                session.wait_for_file(
+                    &helper.directory.path().join("ready.bin"),
+                    3,
+                    Duration::from_secs(10),
+                    &job
+                )?,
+                "AVR simulator did not reach the read/write barrier: {}",
+                session.output()?
+            );
+            let segments = if erase_only && erase == Erase::Page {
+                vec![application_erase_image(&plan)?]
+            } else if erase == Erase::Page {
+                preserved_pages(
+                    &plan,
+                    &fs::read(helper.directory.path().join("preserve.bin"))?,
+                )?
+            } else {
+                image
+            };
+            ensure!(
+                erase_only || erase != Erase::Page || segments[0].data[31] == 0x55,
+                "AVR simulator preservation failed"
+            );
+            firmware::write_hex(
+                File::create(helper.directory.path().join("firmware.hex"))?,
+                &segments,
+            )?;
+            session.child.stdin.take();
+            ensure!(
+                session.finish(Duration::from_secs(10), &mut job)?,
+                "AVR simulator write/verify failed for {board_id}: {}",
+                session.output()?
+            );
+            if erase_only {
+                let blank = fs::read(helper.directory.path().join("blank.bin"))?;
+                ensure!(
+                    blank.len() == board.controller().flash_size as usize,
+                    "Incomplete simulated blank readback"
+                );
+                if erase == Erase::Page {
+                    let original = fs::read(helper.directory.path().join("preserve.bin"))?;
+                    let end = board.flash_end as usize;
+                    ensure!(
+                        blank[..end] == segments[0].data,
+                        "Incomplete simulated application erase"
+                    );
+                    ensure!(
+                        blank[end..] == original[end..],
+                        "Simulated erase touched the bootloader"
+                    );
+                } else {
+                    super::erase::verify_blank(0, &blank)?;
+                }
+            }
+        }
+    }
+    // A cancelled preparation must kill the child before EOF can release queued work.
+    let helper = Helper::open()?;
+    let mut command = helper.command();
+    command.args([
+        "-c",
+        "dryrun",
+        "-p",
+        "atmega328p",
+        "-D",
+        "-U",
+        "signature:r:ready.bin:r",
+        "-t",
+        "-U",
+        "signature:r:released.bin:r",
+    ]);
+    let cancel = Cancel::default();
+    let mut progress = |_| {};
+    let job = Job {
+        cancel: &cancel,
+        progress: &mut progress,
+        changed: false,
+        stage: None,
+        evidence: Evidence::default(),
+    };
+    let mut session = Session::start(&mut command)?;
+    ensure!(
+        session.wait_for_file(
+            &helper.directory.path().join("ready.bin"),
+            3,
+            Duration::from_secs(10),
+            &job
+        )?,
+        "AVR cancellation simulator did not reach its barrier"
+    );
+    cancel.request();
+    ensure!(job.check().is_err(), "Cancellation was ignored");
+    drop(session);
+    ensure!(
+        !helper.directory.path().join("released.bin").exists(),
+        "Cancelled AVR session released queued work"
+    );
+    Ok(())
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    let helper = Helper::open()?;
+    let port = target.serial_path()?;
+    let programmer = match plan.protocol {
+        Protocol::Avr109 => "avr109",
+        Protocol::AvrProgrammer => plan
+            .settings
+            .programmer
+            .as_deref()
+            .expect("validated programmer"),
+        Protocol::Stk500v1 => "arduino",
+        Protocol::Stk500v2 => "wiring",
+        Protocol::Jtag2Updi => "nanoevery",
+        _ => unreachable!("AVRDUDE transport"),
+    };
+    if plan.protocol == Protocol::AvrProgrammer {
+        ensure!(
+            programmers()?.iter().any(|p| p.id == programmer),
+            "Programmer {programmer} is unavailable in this platform bundle"
+        );
+    }
+    let bauds = plan
+        .settings
+        .baud
+        .map_or_else(|| plan.board.baud.clone(), |baud| vec![baud]);
     let deadline = plan.settings.wait.map(|duration| Instant::now() + duration);
-    let baud = loop {
-        let mut connected = None;
+    loop {
         let mut last_error = String::new();
         for baud in &bauds {
             job.check()?;
+            for name in [
+                "identity.bin",
+                "ready.bin",
+                "preserve.bin",
+                "firmware.hex",
+                "blank.bin",
+            ] {
+                let path = helper.directory.path().join(name);
+                if path.exists() {
+                    fs::remove_file(path)?;
+                }
+            }
+            let mut command = helper.command();
+            command
+                .args([
+                    "-c",
+                    programmer,
+                    "-p",
+                    &plan.board.mcu,
+                    "-b",
+                    &baud.to_string(),
+                    "-P",
+                ])
+                .arg(port);
+            session_arguments(
+                &mut command,
+                plan.protocol,
+                plan.settings.erase,
+                plan.erase_only.is_some(),
+            );
             job.emit(
                 Stage::Connecting,
-                format!("Checking the AVR bootloader at {baud} baud"),
+                format!("Connecting with AVRDUDE at {baud} baud"),
                 None,
             );
-            let result = run_child(
-                command(*baud).args(["-n", "-U", "signature:r:-:h"]),
+            let mut session = Session::start(&mut command)?;
+            if !session.wait_for_file(
+                &helper.directory.path().join("identity.bin"),
+                3,
                 Duration::from_secs(30),
                 job,
-                false,
-            )?;
-            if result.0 {
-                connected = Some(*baud);
-                break;
+            )? {
+                last_error = session.output()?;
+                let message = last_error.to_ascii_lowercase();
+                ensure!(
+                    !(message.contains("signature")
+                        && (message.contains("expected") || message.contains("invalid device"))),
+                    "AVR device signature check failed. {last_error}"
+                );
+                continue;
             }
-            last_error = result.1;
-            let message = last_error.to_ascii_lowercase();
-            if message.contains("signature")
-                && (message.contains("expected") || message.contains("invalid device"))
-            {
-                bail!("AVR device signature check failed. {last_error}");
+            let signature = fs::read(helper.directory.path().join("identity.bin"))?;
+            ensure!(signature.len() == 3, "Incomplete AVR signature");
+            job.evidence.chip_identity = Some(format!(
+                "{} (AVR signature {:02x}{:02x}{:02x} verified)",
+                plan.board.mcu, signature[0], signature[1], signature[2]
+            ));
+            job.emit(Stage::Connecting, "Checking AVR preparation", None);
+            ensure!(
+                session.wait_for_file(
+                    &helper.directory.path().join("ready.bin"),
+                    3,
+                    Duration::from_secs(120),
+                    job
+                )?,
+                "AVR preservation read failed. {}",
+                session.output()?
+            );
+            let serial_erase = plan.erase_only.is_some() && super::erase::avr_serial(plan.protocol);
+            let original = if serial_erase {
+                let bytes = fs::read(helper.directory.path().join("preserve.bin"))?;
+                ensure!(
+                    bytes.len() == plan.board.controller().flash_size as usize,
+                    "Incomplete AVR flash read before erase"
+                );
+                Some(bytes)
+            } else {
+                None
+            };
+            let segments = if serial_erase {
+                vec![application_erase_image(plan)?]
+            } else if plan.erase_only.is_some() {
+                Vec::new()
+            } else if plan.settings.erase == Erase::Page {
+                let original = fs::read(helper.directory.path().join("preserve.bin"))?;
+                preserved_pages(plan, &original)?
+            } else {
+                plan.firmware.segments.clone()
+            };
+            let verified_bytes = segments
+                .iter()
+                .map(|segment| segment.data.len() as u64)
+                .sum();
+            let mut file = File::create(helper.directory.path().join("firmware.hex"))?;
+            firmware::write_hex(&mut file, &segments)?;
+            file.sync_all()?;
+            drop(file);
+            job.mutate()?;
+            job.emit(
+                if plan.erase_only.is_some() {
+                    Stage::Erasing
+                } else {
+                    Stage::Writing
+                },
+                if plan.erase_only.is_some() {
+                    "Erasing and reading back AVR flash"
+                } else {
+                    "Uploading and verifying AVR flash"
+                },
+                None,
+            );
+            // EOF releases the terminal barrier. AVRDUDE then runs the remaining -T/-U
+            // operations before closing the transport and leaving the bootloader once.
+            session.child.stdin.take();
+            ensure!(
+                session.finish(Duration::from_secs(240), job)?,
+                "AVRDUDE failed. {}",
+                session.output()?
+            );
+            if plan.erase_only.is_some() {
+                let blank = fs::read(helper.directory.path().join("blank.bin"))?;
+                ensure!(
+                    blank.len() == plan.board.controller().flash_size as usize,
+                    "Incomplete AVR blank readback"
+                );
+                let range = plan.erase_range(None)?;
+                let base = plan.board.controller().flash_start;
+                let start = (range.start - base) as usize;
+                let end = (range.end - base) as usize;
+                if plan.settings.allow_inactive_firmware {
+                    ensure!(
+                        segments[0].data == blank[start..end],
+                        "Deactivation firmware readback did not match"
+                    );
+                } else {
+                    super::erase::verify_blank(range.start, &blank[start..end])?;
+                }
+                if let Some(original) = original {
+                    ensure!(
+                        blank[..start] == original[..start] && blank[end..] == original[end..],
+                        "AVR data outside the application range changed"
+                    );
+                }
+                job.evidence.bytes_verified = u64::from(range.end - range.start);
+                job.evidence.verification_method = Some(
+                    if plan.settings.allow_inactive_firmware {
+                        "inactive-image-readback"
+                    } else {
+                        "blank-readback"
+                    }
+                    .into(),
+                );
+                return Ok(Verification::Verified);
             }
-        }
-        if let Some(baud) = connected {
-            break baud;
+            job.evidence.verification_method = Some("avrdude-readback".into());
+            job.evidence.bytes_verified = verified_bytes;
+            job.evidence.restart_requested = plan.protocol != Protocol::AvrProgrammer;
+            job.emit(
+                Stage::Restarting,
+                "AVRDUDE finished and released the target",
+                Some(1.0),
+            );
+            return Ok(Verification::Verified);
         }
         if deadline.is_none_or(|end| Instant::now() >= end) {
             bail!(
@@ -171,97 +631,185 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             );
         }
         job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
-    };
-
-    job.mutate()?;
-    job.emit(Stage::Writing, "Uploading and verifying with AVRDUDE", None);
-    let operation = format!("flash:w:{filename}:i");
-    let mut upload = command(baud);
-    match (plan.protocol, plan.settings.erase) {
-        (Protocol::Jtag2Updi, Erase::Page) => {}
-        (Protocol::Jtag2Updi, Erase::Chip) => {
-            upload.args(["-e", "-D"]);
-        }
-        _ => {
-            upload.arg("-D");
-        }
+        job.wait()?;
     }
-    let (success, output) = run_child(
-        upload.args(["-U", &operation]),
-        Duration::from_secs(240),
-        job,
-        true,
-    )?;
-    if !success {
-        job.check()?;
-        bail!("AVRDUDE failed. {output}");
-    }
-    Ok(Verification::Verified)
 }
 
-fn run_child(
-    command: &mut Command,
-    timeout: Duration,
-    job: &mut Job<'_>,
-    writing: bool,
-) -> Result<(bool, String)> {
-    let stdout = tempfile::NamedTempFile::new()?;
-    let mut stderr = tempfile::NamedTempFile::new()?;
-    let mut child = command
-        .stdout(Stdio::from(stdout.reopen()?))
-        .stderr(Stdio::from(stderr.reopen()?))
-        .spawn()
-        .context("Could not launch embedded AVRDUDE")?;
-    let end = Instant::now() + timeout;
-    let mut last_progress = None;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error).context("Could not monitor AVRDUDE");
-            }
-        }
-        if Instant::now() >= end || (!writing && job.cancel.requested()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            job.check()?;
-            bail!("AVRDUDE timed out.");
-        }
-        if writing {
-            let log = stderr.as_file_mut();
-            if let Ok(size) = log.metadata().map(|metadata| metadata.len()) {
-                let mut bytes = Vec::new();
-                // Reopened log handles keep reads independent of the child's write position.
-                if log.seek(SeekFrom::Start(size.saturating_sub(4096))).is_ok()
-                    && log.take(4096).read_to_end(&mut bytes).is_ok()
-                    && let Some(progress) = avr_progress(&String::from_utf8_lossy(&bytes))
-                    && last_progress != Some(progress)
-                {
-                    job.emit(
-                        progress.0,
-                        match progress.0 {
-                            Stage::Writing => "Writing AVR flash",
-                            _ => "Verifying AVR flash",
-                        },
-                        Some(progress.1),
-                    );
-                    last_progress = Some(progress);
-                }
-            }
-        }
-        thread::sleep(Duration::from_millis(100));
-    };
-    let mut bytes = Vec::new();
-    for mut log in [stdout, stderr] {
-        let size = log.as_file().metadata()?.len();
-        log.seek(SeekFrom::Start(size.saturating_sub(4096)))?;
-        log.read_to_end(&mut bytes)?;
+fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, erase_only: bool) {
+    let serial_erase = erase_only && super::erase::avr_serial(protocol);
+    command.arg("-A");
+    if protocol != Protocol::Jtag2Updi || erase == Erase::Chip || erase_only {
+        command.arg("-D");
     }
-    let text = String::from_utf8_lossy(&bytes).trim().to_owned();
-    Ok((status.success(), text))
+    if protocol == Protocol::Jtag2Updi {
+        command.arg("-r");
+    }
+    command.args(["-U", "signature:r:identity.bin:r"]);
+    if (erase == Erase::Page && !erase_only) || serial_erase {
+        command.args(["-U", "flash:r:preserve.bin:r"]);
+    }
+    command.args(["-U", "signature:r:ready.bin:r", "-t"]);
+    if serial_erase {
+        command.args(["-U", "flash:w:firmware.hex:i"]);
+    } else if erase == Erase::Chip || erase_only {
+        command.args(["-T", "erase"]);
+    }
+    if erase_only {
+        command.args(["-U", "flash:r:blank.bin:r"]);
+    } else {
+        command.args(["-U", "flash:w:firmware.hex:i"]);
+    }
+}
+
+fn application_erase_image(plan: &Prepared) -> Result<firmware::Segment> {
+    let range = plan.erase_range(None)?;
+    let mut data = vec![0xff; (range.end - range.start) as usize];
+    if plan.settings.allow_inactive_firmware {
+        let image = super::erase::inactive_image(plan.board, plan.protocol)
+            .expect("validated inactive image");
+        ensure!(
+            data.len() >= image.len(),
+            "Deactivation image exceeds the application area"
+        );
+        data[..image.len()].copy_from_slice(image);
+    }
+    Ok(firmware::Segment {
+        address: range.start,
+        data,
+    })
+}
+
+fn preserved_pages(plan: &Prepared, original: &[u8]) -> Result<Vec<crate::firmware::Segment>> {
+    let controller = plan.board.controller();
+    controller
+        .touched_sectors(
+            &plan.firmware.segments,
+            plan.board.flash_start,
+            plan.board.flash_end,
+        )?
+        .into_iter()
+        .map(|(_, range)| {
+            let from = (range.start - controller.flash_start) as usize;
+            let to = (range.end - controller.flash_start) as usize;
+            ensure!(
+                to <= original.len(),
+                "AVR flash read did not cover a complete erase page"
+            );
+            crate::controllers::preserve_sector(
+                range.start,
+                original[from..to].to_vec(),
+                &plan.firmware.segments,
+            )
+        })
+        .collect()
+}
+
+struct Session {
+    child: std::process::Child,
+    stdout: tempfile::NamedTempFile,
+    stderr: tempfile::NamedTempFile,
+}
+
+impl Session {
+    fn start(command: &mut Command) -> Result<Self> {
+        let stdout = tempfile::NamedTempFile::new()?;
+        let stderr = tempfile::NamedTempFile::new()?;
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(stdout.reopen()?))
+            .stderr(Stdio::from(stderr.reopen()?))
+            .spawn()
+            .context("Could not launch embedded AVRDUDE")?;
+        Ok(Self {
+            child,
+            stdout,
+            stderr,
+        })
+    }
+
+    fn wait_for_file(
+        &mut self,
+        path: &std::path::Path,
+        length: u64,
+        timeout: Duration,
+        job: &Job<'_>,
+    ) -> Result<bool> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            job.check()?;
+            if self.child.try_wait()?.is_some() {
+                return Ok(false);
+            }
+            if path.metadata().is_ok_and(|m| m.len() == length) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                self.child.kill()?;
+                self.child.wait()?;
+                return Ok(false);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn finish(&mut self, timeout: Duration, job: &mut Job<'_>) -> Result<bool> {
+        let deadline = Instant::now() + timeout;
+        let mut last_progress = None;
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                if !status.success() {
+                    job.check()?;
+                }
+                return Ok(status.success());
+            }
+            if Instant::now() >= deadline {
+                self.child.kill()?;
+                self.child.wait()?;
+                job.check()?;
+                bail!("AVRDUDE timed out");
+            }
+            if let Some(progress) = avr_progress(&read_tail(&self.stderr)?)
+                && last_progress != Some(progress)
+            {
+                job.emit(
+                    progress.0,
+                    if progress.0 == Stage::Writing {
+                        "Writing AVR flash"
+                    } else {
+                        "Verifying AVR flash"
+                    },
+                    Some(progress.1),
+                );
+                last_progress = Some(progress);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn output(&self) -> Result<String> {
+        Ok(
+            format!("{}\n{}", read_tail(&self.stdout)?, read_tail(&self.stderr)?)
+                .trim()
+                .to_owned(),
+        )
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Kill before closing stdin: an error must never release a paused write.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_tail(file: &tempfile::NamedTempFile) -> Result<String> {
+    let mut file = file.reopen()?;
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(8192)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn avr_progress(log: &str) -> Option<(Stage, f64)> {
@@ -286,6 +834,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn erase_and_write_are_queued_after_the_identity_barrier() {
+        for erase_only in [false, true] {
+            let mut command = Command::new("avrdude");
+            session_arguments(
+                &mut command,
+                Protocol::AvrProgrammer,
+                Erase::Chip,
+                erase_only,
+            );
+            let args = command
+                .get_args()
+                .map(|a| a.to_str().unwrap())
+                .collect::<Vec<_>>();
+            let barrier = args.iter().position(|a| *a == "-t").unwrap();
+            assert!(args.iter().position(|a| *a == "erase").unwrap() > barrier);
+            assert!(!args.contains(&"-e"));
+            assert!(!args.contains(&"-V"));
+            assert!(args[..barrier].contains(&"signature:r:identity.bin:r"));
+            assert_eq!(args.contains(&"flash:w:firmware.hex:i"), !erase_only);
+            assert_eq!(args.contains(&"flash:r:blank.bin:r"), erase_only);
+        }
+        let mut command = Command::new("avrdude");
+        session_arguments(&mut command, Protocol::Jtag2Updi, Erase::Page, false);
+        let args = command
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(args.contains(&"-r"));
+        assert!(!args.contains(&"-D"));
+        assert!(args.contains(&"flash:r:preserve.bin:r"));
+    }
+
+    #[test]
     fn parses_avrdude_progress_without_inventing_percentages() {
         assert_eq!(
             avr_progress("Writing | ####   | 25% 0.5s\rWriting | ###### | 50%"),
@@ -297,5 +878,59 @@ mod tests {
         );
         assert_eq!(avr_progress("Writing | ###"), None);
         assert_eq!(avr_progress("Writing | ### | NaN%"), None);
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Programmer {
+    pub id: String,
+    pub name: String,
+    pub hardware_validation: &'static str,
+}
+
+pub fn programmers() -> Result<Vec<Programmer>> {
+    let helper = Helper::open()?;
+    let result = helper.command().arg("-c?").output()?;
+    let text = String::from_utf8_lossy(&result.stderr).to_string()
+        + &String::from_utf8_lossy(&result.stdout);
+    parse_programmers(&text)
+}
+
+fn parse_programmers(text: &str) -> Result<Vec<Programmer>> {
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        if let Some((id, name)) = line.trim().split_once(" = ")
+            && id
+                .trim()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            let id = id.trim();
+            if !cfg!(target_os = "linux") && matches!(id, "linuxgpio" | "linuxspi") {
+                continue;
+            }
+            entries.push(Programmer {
+                id: id.into(),
+                name: name.into(),
+                hardware_validation: "unconfirmed",
+            });
+        }
+    }
+    ensure!(
+        !entries.is_empty(),
+        "Could not read the AVRDUDE programmer catalog"
+    );
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    #[test]
+    fn padded_programmer_columns_are_not_discarded() {
+        let entries=super::parse_programmers("Valid programmers are:\n  usbasp                 = USBasp ISP\n  atmelice_isp            = Atmel-ICE (ISP)\n  serialupdi             = Serial UPDI\n").unwrap();
+        assert_eq!(
+            entries.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["usbasp", "atmelice_isp", "serialupdi"]
+        );
     }
 }
