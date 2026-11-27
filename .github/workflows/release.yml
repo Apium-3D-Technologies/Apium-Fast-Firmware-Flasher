@@ -16,24 +16,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: x86_64-pc-windows-msvc, artifact: apium_afk_windows_x86_64 }
-          - { os: macos-15-intel, target: x86_64-apple-darwin, artifact: apium_afk_macos_x86_64 }
-          - { os: macos-15, target: aarch64-apple-darwin, artifact: apium_afk_macos_aarch64 }
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, artifact: apium_afk_linux_x86_64 }
-          - { os: ubuntu-24.04, target: aarch64-unknown-linux-musl, artifact: apium_afk_linux_aarch64 }
-          - { os: ubuntu-24.04, target: armv7-unknown-linux-musleabihf, artifact: apium_afk_linux_armv7 }
-    runs-on: ${{ matrix.os }}
+          - { target: x86_64-pc-windows-msvc, artifact: apium_afk_windows_x86_64 }
+          - { target: x86_64-apple-darwin, artifact: apium_afk_macos_x86_64, native_os: macos-15-intel }
+          - { target: aarch64-apple-darwin, artifact: apium_afk_macos_aarch64, native_os: macos-15 }
+          - { target: x86_64-unknown-linux-musl, artifact: apium_afk_linux_x86_64 }
+          - { target: aarch64-unknown-linux-musl, artifact: apium_afk_linux_aarch64 }
+          - { target: armv7-unknown-linux-musleabihf, artifact: apium_afk_linux_armv7 }
+    # Trusted builds use Ubuntu for macOS when a pinned SDK is configured.
+    runs-on: ${{ matrix.native_os && (github.event_name == 'pull_request' || vars.AFK_MACOS_SDK_SHA256 == '') && matrix.native_os || 'ubuntu-24.04' }}
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: go-task/setup-task@v2
-        with:
-          version: '3.54.0'
       - run: rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
-      - name: Install Linux build tools
-        if: runner.os == 'Linux'
+      - name: Install Zig build tools
+        if: runner.os == 'Linux' && matrix.target != 'x86_64-pc-windows-msvc'
         shell: bash
         run: |
           sudo apt-get update
@@ -45,27 +45,44 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
           cargo install cargo-zigbuild --version 0.24.1 --locked
       - name: Install native macOS build tools
-        if: matrix.target == 'aarch64-apple-darwin'
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
         run: brew install cmake flex bison pkgconf
       - name: Install Windows cross-build tools
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        shell: bash
         run: |
-          brew install llvm lld
-          xwin_dir="$RUNNER_TEMP/cargo-xwin"
-          mkdir -p "$xwin_dir"
-          curl --fail --location --retry 3 'https://github.com/rust-cross/cargo-xwin/releases/download/v0.23.1/cargo-xwin-v0.23.1.universal2-apple-darwin.tar.gz' --output "$xwin_dir/release.tar.gz"
-          printf '%s  %s\n' '1d74345d23ec744728124a0244696e9f21340fbb4b8a59cc1e39ba4ab18d8113' "$xwin_dir/release.tar.gz" | shasum -a 256 --check
-          tar -xzf "$xwin_dir/release.tar.gz" -C "$xwin_dir"
-          printf '%s\n' "$xwin_dir" "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          cargo install cargo-xwin --version 0.23.1 --locked
           echo 'XWIN_ARCH=x86_64' >> "$GITHUB_ENV"
+      - name: Install macOS SDK and bundle signer
+        if: runner.os == 'Linux' && endsWith(matrix.target, 'apple-darwin')
+        env:
+          SDK_URL: ${{ secrets.AFK_MACOS_SDK_URL }}
+          SDK_SHA256: ${{ vars.AFK_MACOS_SDK_SHA256 }}
+        run: |
+          if [[ -z "$SDK_URL" || ! "$SDK_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "::error::Configure AFK_MACOS_SDK_URL and AFK_MACOS_SDK_SHA256 for macOS cross-builds."
+            exit 1
+          fi
+          sdk_archive="$RUNNER_TEMP/macos-sdk.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --silent --show-error --fail --location --retry 3 "$SDK_URL" --output "$sdk_archive"
+          printf '%s  %s\n' "$SDK_SHA256" "$sdk_archive" | sha256sum --check
+          tar -xzf "$sdk_archive" -C "$RUNNER_TEMP"
+          test -f "$RUNNER_TEMP/MacOSX.sdk/usr/lib/libSystem.tbd"
+          echo "SDKROOT=$RUNNER_TEMP/MacOSX.sdk" >> "$GITHUB_ENV"
+
+          signer=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          curl --fail --location --retry 3 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$signer.tar.gz" --output "$RUNNER_TEMP/$signer.tar.gz"
+          printf '%s  %s\n' 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002' "$RUNNER_TEMP/$signer.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$signer.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$signer" >> "$GITHUB_PATH"
       - name: Check release tag
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           AFK_TAG: ${{ github.ref_name }}
         run: cargo xtask check-tag "$AFK_TAG"
-      - run: task bundle -- --target ${{ matrix.target }} --skip-checksums
+      - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
@@ -93,9 +110,43 @@ jobs:
           path: dist
       - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/apium_afk_windows_x86_64.exe
 
+  smoke-macos:
+    name: Smoke test on ${{ matrix.target }}
+    if: github.event_name != 'pull_request' && vars.AFK_MACOS_SDK_SHA256 != ''
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: x86_64-apple-darwin, artifact: apium_afk_macos_x86_64 }
+          - { os: macos-15, target: aarch64-apple-darwin, artifact: apium_afk_macos_aarch64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      AFK_TARGET: ${{ matrix.target }}
+      AFK_ARTIFACT: ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Verify signature and run native smoke test
+        run: |
+          ditto -x -k "dist/$AFK_ARTIFACT.app.zip" dist
+          app="dist/$AFK_ARTIFACT.app"
+          codesign --verify --strict "$app"
+          cargo xtask smoke --target "$AFK_TARGET" "$app/Contents/MacOS/afk"
+
   assemble:
     name: Assemble release metadata
-    needs: [bundle, smoke-windows]
+    needs: [bundle, smoke-windows, smoke-macos]
+    if: >-
+      ${{ !cancelled() && needs.bundle.result == 'success' &&
+          needs.smoke-windows.result == 'success' &&
+          (needs.smoke-macos.result == 'success' || needs.smoke-macos.result == 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

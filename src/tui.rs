@@ -2402,7 +2402,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, mode: Option<&str>) {
     frame.render_widget(Block::default().style(style), area);
     let version = format!("v{VERSION}");
     let title_width = DISPLAY_NAME.len() as u16;
-    let version_width = if area.width >= title_width + version.len() as u16 + 1 {
+    let version_width = if area.width > title_width + version.len() as u16 {
         version.len() as u16 + 1
     } else {
         0

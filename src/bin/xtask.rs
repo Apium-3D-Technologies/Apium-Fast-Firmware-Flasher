@@ -14,6 +14,7 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use object::{
     Architecture, BinaryFormat, Object, elf,
     read::elf::{Dyn, ProgramHeader},
+    read::macho::MachHeader,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -287,14 +288,20 @@ impl Workspace {
             target.contains("linux") && (host.contains("linux") || host.ends_with("apple-darwin"))
                 || target.ends_with("apple-darwin") && host.ends_with("apple-darwin")
                 || target.ends_with("windows-msvc") && host.ends_with("windows-msvc")
-                || self.windows_cross_build(&target),
+                || self.windows_cross_build(&target)
+                || self.macos_cross_build(&target),
             "Build this target on its operating system. GitHub Actions provides the full release matrix."
         );
         Ok(target)
     }
 
     fn windows_cross_build(&self, target: &str) -> bool {
-        self.host.ends_with("apple-darwin") && target.ends_with("windows-msvc")
+        target.ends_with("windows-msvc")
+            && (self.host.contains("linux") || self.host.ends_with("apple-darwin"))
+    }
+
+    fn macos_cross_build(&self, target: &str) -> bool {
+        target.ends_with("apple-darwin") && self.host.contains("linux")
     }
 
     fn check_tools(&self, target: &str, dev: bool) -> Result<()> {
@@ -305,12 +312,12 @@ impl Workspace {
                 "Run `rustup target add {target}` for the pinned Rust toolchain."
             );
         }
-        if target.contains("linux") {
+        if target.contains("linux") || self.macos_cross_build(target) {
             let zig = output(Command::new("zig").arg("version"))
-                .context("Install Zig 0.15.2 for Linux musl builds.")?;
+                .context("Install Zig 0.15.2 for cross-platform builds.")?;
             ensure!(
                 zig.trim() == "0.15.2",
-                "Linux release builds use Zig 0.15.2, found {}.",
+                "Zig release builds use version 0.15.2, found {}.",
                 zig.trim()
             );
             if !dev {
@@ -318,9 +325,23 @@ impl Workspace {
                     .context("Install cargo-zigbuild 0.24.1 with `cargo install cargo-zigbuild --version 0.24.1 --locked`.")?;
                 ensure!(
                     zigbuild.trim().ends_with(" 0.24.1"),
-                    "Linux release builds use cargo-zigbuild 0.24.1."
+                    "Zig release builds use cargo-zigbuild 0.24.1."
                 );
             }
+        }
+        if self.macos_cross_build(target) {
+            let sdk = env::var_os("SDKROOT")
+                .map(PathBuf::from)
+                .context("Set SDKROOT to the macOS SDK before building macOS binaries on Linux.")?;
+            ensure!(
+                sdk.join("System/Library/Frameworks/IOKit.framework")
+                    .is_dir()
+                    && sdk.join("usr/lib/libSystem.tbd").is_file(),
+                "SDKROOT does not contain a usable macOS SDK: {}",
+                sdk.display()
+            );
+            output(Command::new("rcodesign").arg("--version"))
+                .context("Install rcodesign to sign macOS bundles on Linux.")?;
         }
         if self.windows_cross_build(target) {
             output(Command::new("cargo").args(["xwin", "--version"])).context(
@@ -412,7 +433,7 @@ impl Workspace {
                 Ok(()) => true,
                 Err(error) if self.windows_cross_build(target) => {
                     return Err(error).context(
-                        "The macOS-to-Windows build requires the verified prebuilt AVRDUDE package",
+                        "Cross-building Windows requires the verified prebuilt AVRDUDE package",
                     );
                 }
                 Err(error) => {
@@ -501,10 +522,13 @@ impl Workspace {
         let mut cargo = Command::new("cargo");
         if self.windows_cross_build(target) {
             cargo.args(["xwin", "build"]);
-        } else if target.contains("linux") {
+        } else if target.contains("linux") || self.macos_cross_build(target) {
             cargo.arg("zigbuild");
         } else {
             cargo.arg("build");
+        }
+        if self.macos_cross_build(target) {
+            cargo.env("MACOSX_DEPLOYMENT_TARGET", "11.0");
         }
         let outputs = env::var_os("CARGO_TARGET_DIR")
             .map(|path| self.root.join(path))
@@ -532,6 +556,10 @@ impl Workspace {
             eprintln!(
                 "Verified PE architecture and DLL imports for {target}. Run the standalone smoke test on Windows."
             );
+            return Ok(());
+        }
+        if self.macos_cross_build(target) {
+            eprintln!("Verified Mach-O architecture and libraries for {target}.");
             return Ok(());
         }
         if target.contains("linux") && !self.host.contains("linux") {
@@ -709,12 +737,16 @@ impl Workspace {
 
         self.package_support(target, &support, helper)?;
         if names.platform == "macos" {
-            run(Command::new("codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&direct))?;
-            run(Command::new("codesign")
-                .args(["--verify", "--strict"])
-                .arg(&direct))?;
+            if self.macos_cross_build(target) {
+                run(Command::new("rcodesign").arg("sign").arg(&direct))?;
+            } else {
+                run(Command::new("codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(&direct))?;
+                run(Command::new("codesign")
+                    .args(["--verify", "--strict"])
+                    .arg(&direct))?;
+            }
         }
         let archive = staging.join(&names.archive);
         let mut archive_file = File::create(&archive)?;
@@ -1308,10 +1340,17 @@ fn verify_binary(path: &Path, target: &str) -> Result<()> {
                 );
             }
         }
-        object::File::MachO64(_) => {
-            let linked = output(Command::new("otool").arg("-L").arg(path))?;
-            for line in linked.lines().skip(1) {
-                let library = line.trim();
+        object::File::MachO64(macho_file) => {
+            let endian = macho_file.endian();
+            let mut commands =
+                macho_file
+                    .macho_header()
+                    .load_commands(endian, bytes.as_slice(), 0)?;
+            while let Some(command) = commands.next()? {
+                let Some(dylib) = command.dylib()? else {
+                    continue;
+                };
+                let library = String::from_utf8_lossy(command.string(endian, dylib.dylib.name)?);
                 ensure!(
                     library.starts_with("/usr/lib/") || library.starts_with("/System/Library/"),
                     "{} imports non-system macOS library {library}.",

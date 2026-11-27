@@ -13,6 +13,7 @@ mkdir -p "$build_dir/native-prefix" "$build_dir/libusb"
 prefix=$(CDPATH= cd -- "$build_dir/native-prefix" && pwd)
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+darwin_cross=false
 case "$target" in
   *-unknown-linux-musl|*-unknown-linux-musleabihf)
     case "$target" in
@@ -30,12 +31,23 @@ case "$target" in
     ;;
   *-apple-darwin)
     export MACOSX_DEPLOYMENT_TARGET=11.0
-    case "$target" in x86_64-*) dep_arch=x86_64; dep_host=x86_64-apple-darwin ;; *) dep_arch=arm64; dep_host=aarch64-apple-darwin ;; esac
-    export CFLAGS="${CFLAGS:-} -arch $dep_arch"
-    export LDFLAGS="${LDFLAGS:-} -arch $dep_arch"
-    (cd "$build_dir/libusb"; "$AFK_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static; make -j4; make install) >&2
+    case "$target" in x86_64-*) dep_arch=x86_64; zig_arch=x86_64 ;; *) dep_arch=arm64; zig_arch=aarch64 ;; esac
     set -- -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_OSX_ARCHITECTURES=$dep_arch" \
       "-DCMAKE_EXE_LINKER_FLAGS=-framework IOKit -framework CoreFoundation -framework Security -framework Foundation"
+    if [ "$(uname -s)" = Darwin ]; then
+      export CFLAGS="${CFLAGS:-} -arch $dep_arch"
+      export LDFLAGS="${LDFLAGS:-} -arch $dep_arch"
+    else
+      darwin_cross=true
+      : "${SDKROOT:?Set SDKROOT to the macOS SDK for a Darwin cross-build}"
+      export AFK_ZIG_TARGET="$zig_arch-macos.11.0"
+      export CC="$script_dir/zig-cc.sh" CXX="$script_dir/zig-cxx.sh" AR="$script_dir/zig-ar.sh" RANLIB="$script_dir/zig-ranlib.sh"
+      export CFLAGS="${CFLAGS:-} -isysroot \"$SDKROOT\""
+      export LDFLAGS="${LDFLAGS:-} -isysroot \"$SDKROOT\""
+      set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" "-DCMAKE_OSX_SYSROOT=$SDKROOT"
+    fi
+    dep_host="$target"
+    (cd "$build_dir/libusb"; "$AFK_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static; make -j4; make install) >&2
     ;;
   *) printf 'Unsupported native dependency build target: %s\n' "$target" >&2;exit 1 ;;
 esac
@@ -95,6 +107,9 @@ case "$target" in
     ;;
   *) printf 'Unsupported AVRDUDE build target: %s\n' "$target" >&2; exit 1 ;;
 esac
+if [ "$darwin_cross" = true ]; then
+  set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" "-DCMAKE_OSX_SYSROOT=$SDKROOT"
+fi
 
 cmake "$@" >&2
 cmake --build "$build_dir" --config Release --target avrdude conf --parallel >&2
@@ -103,7 +118,11 @@ cp "$build_dir/src/avrdude" "$output_dir/avrdude"
 cp "$build_dir/src/avrdude.conf" "$output_dir/avrdude.conf"
 case "$target" in
   *-apple-darwin)
-    strip -x -S "$output_dir/avrdude"
-    codesign --force --sign - "$output_dir/avrdude" >&2
+    if [ "$darwin_cross" = true ]; then
+      rcodesign sign "$output_dir/avrdude" >&2
+    else
+      strip -x -S "$output_dir/avrdude"
+      codesign --force --sign - "$output_dir/avrdude" >&2
+    fi
     ;;
 esac

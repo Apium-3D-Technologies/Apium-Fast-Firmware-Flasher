@@ -19,3 +19,25 @@ task bundle -- --target x86_64-unknown-linux-musl
 ```
 
 For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf`. The bundle includes a static executable at `dist/apium_afk_linux_<architecture>.bin`.
+
+## Cross-build Windows and macOS
+
+- Windows x64 needs Clang, LLVM, LLD, and [cargo-xwin](https://github.com/rust-cross/cargo-xwin). The release workflow downloads the pinned AVRDUDE executable.
+- macOS needs Zig, cargo-zigbuild, [rcodesign](https://github.com/indygreg/apple-platform-rs), and a macOS SDK at `SDKROOT`. The SDK must include headers and framework stubs for both architectures.
+
+```sh
+cargo install cargo-xwin --version 0.23.1 --locked
+rustup target add x86_64-pc-windows-msvc
+task bundle -- --target x86_64-pc-windows-msvc
+```
+
+```sh
+export SDKROOT=/path/to/MacOSX.sdk
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+task bundle -- --target x86_64-apple-darwin
+task bundle -- --target aarch64-apple-darwin
+```
+
+### GitHub Actions
+
+To build macOS on Ubuntu, configure a repository secret `AFK_MACOS_SDK_URL` with the HTTPS URL of your SDK archive and a repository variable `AFK_MACOS_SDK_SHA256` with its SHA-256 digest. Use a tar.gz with `MacOSX.sdk/` at its root. Pull requests and builds without the SDK variable use native macOS runners for the two macOS bundles.
