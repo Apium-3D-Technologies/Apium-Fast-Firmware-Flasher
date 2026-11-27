@@ -134,7 +134,7 @@ pub(super) fn reset_caterina(board: &crate::boards::Board, target: &Device) -> R
         .args(["-n", "-D", "-U", "signature:r:identity.bin:r"]);
     // Closing a successful AVR109 session sends Exit Bootloader, starting the sketch.
     let mut session = Session::start(&mut command)?;
-    session.child.stdin.take();
+    session.close_input();
     ensure!(
         session.finish(Duration::from_secs(30), &mut job)?,
         "Could not leave Caterina bootloader. {}",
@@ -199,7 +199,7 @@ pub(super) fn inspect(
             // The only operation is a signature read, including for mismatched profiles.
             .args(["-n", "-F", "-D", "-U", "signature:r:identity.bin:r"]);
         let mut session = Session::start(&mut command)?;
-        session.child.stdin.take();
+        session.close_input();
         if session.finish(Duration::from_secs(8), job)? {
             let data = fs::read(&identity)?;
             return data
@@ -361,7 +361,7 @@ fn simulator_smoke_test() -> Result<()> {
                 &segments,
             )?;
             fs::write(helper.directory.path().join(WRITE_APPROVAL), b"")?;
-            session.child.stdin.take();
+            session.close_input();
             ensure!(
                 session.finish(Duration::from_secs(10), &mut job)?,
                 "AVR simulator write/verify failed for {board_id}: {}",
@@ -579,7 +579,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             fs::write(helper.directory.path().join(WRITE_APPROVAL), b"")?;
             // EOF releases the terminal barrier. AVRDUDE then runs the remaining -T/-U
             // operations before closing the transport and leaving the bootloader once.
-            session.child.stdin.take();
+            session.close_input();
             ensure!(
                 session.finish(Duration::from_secs(240), job)?,
                 "AVRDUDE failed. {}",
@@ -716,6 +716,7 @@ fn preserved_pages(plan: &Prepared, original: &[u8]) -> Result<Vec<crate::firmwa
 
 struct Session {
     child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
     stdout: tempfile::NamedTempFile,
     stderr: tempfile::NamedTempFile,
 }
@@ -724,17 +725,30 @@ impl Session {
     fn start(command: &mut Command) -> Result<Self> {
         let stdout = tempfile::NamedTempFile::new()?;
         let stderr = tempfile::NamedTempFile::new()?;
-        let child = command
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::from(stdout.reopen()?))
             .stderr(Stdio::from(stderr.reopen()?))
             .spawn()
             .context("Could not launch embedded AVRDUDE")?;
         Ok(Self {
+            // Child::wait closes its stdin before waiting. Keep the pipe open
+            // here until the session explicitly releases it or the child exits.
+            stdin: child.stdin.take(),
             child,
             stdout,
             stderr,
         })
+    }
+
+    fn close_input(&mut self) {
+        self.stdin.take();
+    }
+
+    fn terminate(&mut self) -> std::io::Result<()> {
+        self.child.kill()?;
+        self.child.wait()?;
+        Ok(())
     }
 
     fn wait_for_file(
@@ -754,8 +768,7 @@ impl Session {
                 return Ok(true);
             }
             if Instant::now() >= deadline {
-                self.child.kill()?;
-                self.child.wait()?;
+                self.terminate()?;
                 return Ok(false);
             }
             thread::sleep(Duration::from_millis(25));
@@ -773,8 +786,7 @@ impl Session {
                 return Ok(status.success());
             }
             if Instant::now() >= deadline {
-                self.child.kill()?;
-                self.child.wait()?;
+                self.terminate()?;
                 job.check()?;
                 bail!("AVRDUDE timed out");
             }
@@ -807,9 +819,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Kill before closing stdin: an error must never release a paused write.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Wait for termination before dropping stdin. Sending the kill alone
+        // does not mean the child has stopped processing input.
+        let _ = self.terminate();
     }
 }
 
