@@ -10,12 +10,14 @@ erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 2. Select **Flash**, the device, and a local firmware image.
 3. Check the target, connection, and flash scope in the preview, then start.
 
-Use **Check MCU** to inspect a selected connection and **Erase** to remove an
-application with readback verification. 
+Use **MCU Info** to read chip identity, flash information, and supported status
+fields from a selected connection. Use **Erase** to remove an application with
+readback verification.
 Inspect the available transports in the [board list](doc/supported_devices.md).
 
 ```sh
 afk detect
+afk mcu-info --device DEVICE_ID --allow-reset
 afk flash image.uf2 --board pico --dry-run
 afk erase --board pico --dry-run
 ```

@@ -4,6 +4,7 @@
 afk boards           # List all profiles
 afk boards pico-2-w  # Show one profile and its flash layout
 afk detect           # Find attached devices
+afk mcu-info --device DEVICE_ID --allow-reset --json
 ```
 
 | Family | Boards | Flash transport and formats |
@@ -16,9 +17,10 @@ afk detect           # Find attached devices
 | ESP | ESP8266, ESP32, S2, S3, C3, C6, H2 | Serial ROM loader · BIN |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
 
-- Generic USB-serial adapters and shared BOOTSEL IDs require an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `afk boards <id>`.
+- Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `afk boards <id>`.
 - Due uploads clear both flash banks. Confirm in the TUI or pass `--erase chip --yes`.
-- STM32 DFU reports flash geometry. UART and debug transports can read chip identity.
+- **MCU Info** displays live hardware readings with their sources. Supported fields depend on the connection. For example, STM32 DFU reports ROM flash geometry, while UART and debug probes can read the silicon ID. An AVR bootloader signature comes from the bootloader.
+- MCU Info asks before opening connections that can interrupt an application. Use `--allow-reset` in the CLI. A board may remain in its ROM or bootloader after the read. On Arduino Due, select an already active SAM-BA connection.
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
 
 [Pico guide](pico.md) · [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)
