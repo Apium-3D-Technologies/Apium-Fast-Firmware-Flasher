@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use object::{
     Architecture, BinaryFormat, Object, elf,
@@ -65,6 +65,8 @@ enum Action {
         #[arg(long)]
         target: Option<String>,
     },
+    /// Build and install the native release executable for the current user.
+    Install,
     Bundle {
         #[arg(long)]
         target: Option<String>,
@@ -87,6 +89,12 @@ enum Action {
         #[arg(last = true)]
         args: Vec<OsString>,
     },
+    /// Print the runtime FFF help for an optional command path.
+    CliHelp {
+        #[arg(last = true, value_name = "COMMAND")]
+        command: Vec<OsString>,
+    },
+    /// Generate the FFF manuals from the same command definitions as the CLI help.
     Man {
         #[arg(long, default_value = "target/man")]
         out: PathBuf,
@@ -137,7 +145,19 @@ struct Helper {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     match args.action {
-        Action::Man { out } => man_pages(&out),
+        Action::Man { out } => {
+            fff::manpages::generate(&out)?;
+            println!("Generated FFF man pages in {}.", out.display());
+            Ok(())
+        }
+        Action::CliHelp { command } => {
+            let args = ["fff", "help"]
+                .map(OsString::from)
+                .into_iter()
+                .chain(command);
+            fff::cli::Cli::command().get_matches_from(args);
+            Ok(())
+        }
         Action::BuildFirmware { targets } => blink::build(&targets),
         Action::Checksums => refresh_dist_checksums(false),
         Action::PrepareRelease { repository_url } => {
@@ -214,6 +234,13 @@ impl Workspace {
                 let helper = self.prepare(&target)?;
                 let executable = self.build(&target, &helper)?;
                 println!("{}", executable.display());
+            }
+            Action::Install => {
+                let target = self.target(None)?;
+                self.check_tools(&target, false)?;
+                let helper = self.prepare(&target)?;
+                let executable = self.build(&target, &helper)?;
+                self.install(&target, &executable)?;
             }
             Action::Bundle {
                 target,
@@ -561,10 +588,45 @@ impl Workspace {
         let cargo_executable = outputs.join(target).join("release").join(fff_name(target));
         verify_binary(&cargo_executable, target)?;
         let executable = outputs.join(BundleNames::new(target).executable);
-        let staged = tempfile::NamedTempFile::new_in(&outputs)?;
-        fs::copy(&cargo_executable, staged.path())?;
-        staged.persist(&executable)?;
+        copy_executable(&cargo_executable, &executable)?;
         Ok(executable)
+    }
+
+    fn install(&self, target: &str, executable: &Path) -> Result<()> {
+        if let Some(command) = dev::release_destination(fff_name(target))? {
+            let directory = command
+                .parent()
+                .context("Installation destination has no parent directory")?;
+            fs::create_dir_all(directory)
+                .with_context(|| format!("Could not create {}.", directory.display()))?;
+            copy_executable(executable, &command)
+                .with_context(|| format!("Could not update {}.", command.display()))?;
+            ensure!(
+                sha(executable)? == sha(&command)?,
+                "The installed executable at {} differs from the release build.",
+                command.display()
+            );
+            println!("Installed FFF to {}.", command.display());
+            return Ok(());
+        }
+        if cfg!(windows) {
+            run(Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(self.root.join("scripts/install.ps1"))
+                .arg("-LocalBinary")
+                .arg(executable))
+        } else {
+            run(Command::new("bash")
+                .arg(self.root.join("scripts/install.sh"))
+                .arg("--local-binary")
+                .arg(executable))
+        }
     }
 
     fn smoke(&self, target: &str, executable: &Path, helper: Option<&Helper>) -> Result<()> {
@@ -866,7 +928,7 @@ impl Workspace {
     }
 
     fn package_support(&self, target: &str, files: &Path, helper: &Helper) -> Result<()> {
-        man_pages(&files.join("share/man/man1"))?;
+        fff::manpages::generate(&files.join("share/man/man1"))?;
         let licenses = files.join("licenses");
         fs::create_dir_all(&licenses)?;
         fs::copy(self.root.join("LICENSE"), licenses.join("fff.txt"))?;
@@ -1134,6 +1196,13 @@ fn print_release_notes(download_url: &str) {
     println!("\n[SHA-256 checksums]({download_url}/checksums.json)");
 }
 
+fn copy_executable(source: &Path, destination: &Path) -> Result<()> {
+    let staged = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
+    fs::copy(source, staged.path())?;
+    staged.persist(destination)?;
+    Ok(())
+}
+
 fn fff_name(target: &str) -> &'static str {
     if target.contains("windows") {
         "fff.exe"
@@ -1148,10 +1217,6 @@ fn helper_name(target: &str) -> &'static str {
     } else {
         "avrdude"
     }
-}
-
-fn man_pages(out: &Path) -> Result<()> {
-    fff::manpages::generate(out)
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -1409,6 +1474,7 @@ fn system_dll(name: &str) -> bool {
                 | "bcrypt.dll"
                 | "bcryptprimitives.dll"
                 | "cfgmgr32.dll"
+                | "combase.dll"
                 | "comctl32.dll"
                 | "comdlg32.dll"
                 | "crypt32.dll"
@@ -1433,6 +1499,7 @@ fn system_dll(name: &str) -> bool {
                 | "userenv.dll"
                 | "version.dll"
                 | "winmm.dll"
+                | "wintrust.dll"
                 | "winusb.dll"
                 | "ws2_32.dll"
         )

@@ -1,8 +1,49 @@
 version: '3'
 
 tasks:
+  default:
+    cmds:
+      - cmd: task --list
+        silent: true
+      - cmd: printf '\nUse task --summary dev for the development workflow or task help -- info for FFF command help.\n'
+        silent: true
+
+  help:
+    desc: Show FFF CLI help. Pass -- info or another FFF command for details.
+    summary: |
+      Show FFF help from the application's command definitions.
+
+      task help
+      task help -- info
+      task help -- flash
+      task help -- alias set
+    silent: true
+    env:
+      CARGO_TERM_QUIET: 'true'
+    cmds:
+      - cargo xtask cli-help -- {{.CLI_ARGS}}
+
+  man:
+    desc: Generate FFF man pages in target/man
+    summary: |
+      Generate the same man pages included in release bundles.
+
+      task man
+      task man -- --out target/preview-man
+    silent: true
+    env:
+      CARGO_TERM_QUIET: 'true'
+    cmds:
+      - cargo xtask man {{.CLI_ARGS}}
+
   setup:
-    desc: Prepare application and firmware tools. Use -- --firmware-only for firmware alone.
+    desc: Prepare build tools and dependencies for FFF and test firmware
+    summary: |
+      Prepare this checkout for building. Run fff setup to configure host driver and USB access for an installed FFF.
+
+      task setup -- --app-only
+      task setup -- --firmware-only
+      task setup -- --help
     cmds:
       - cargo xtask setup {{.CLI_ARGS}}
 
@@ -11,6 +52,14 @@ tasks:
     cmds:
       - cargo update --workspace --offline
       - cargo xtask build {{.CLI_ARGS}}
+
+  install:
+    desc: Build the native release executable and install fff on the user PATH
+    env:
+      FFF_INSTALL_PATH: '{{.PATH | default .Path}}'
+    cmds:
+      - cargo update --workspace --offline
+      - cargo xtask install
 
   build-firmware:
     desc: Build all blink images, or pass -- --list or -- --CONTROLLER.
@@ -23,7 +72,17 @@ tasks:
       - cargo xtask bundle {{.CLI_ARGS}}
 
   dev:
-    desc: Build, expose fff on the user PATH, and run it with optional arguments
+    desc: Build and run the development CLI. Forward FFF commands after --.
+    summary: |
+      Build FFF, expose the development executable on the user PATH, and run it.
+      Arguments after -- go to FFF.
+
+      task dev -- info arduino-uno-r3
+      task dev -- info usbmodem1101 --auto --no-reset
+      task dev -- flash pico "my images/blink.uf2" --dry-run
+      task dev -- erase pico --dry-run
+
+      Use task help -- info to read the command help without installing the development executable.
     cmds:
       - cargo update --workspace --offline
       - cargo xtask dev -- {{.CLI_ARGS}}

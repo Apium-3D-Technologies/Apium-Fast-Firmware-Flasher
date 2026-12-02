@@ -1,3 +1,5 @@
+param([string]$LocalBinary)
+
 # Keep installer variables local when invoked through the README pipeline.
 & {
   $ErrorActionPreference = 'Stop'
@@ -6,43 +8,41 @@
     throw 'This installer requires Windows.'
   }
 
-  # In 32-bit PowerShell, Windows reports the native CPU in PROCESSOR_ARCHITEW6432.
-  $architecture = $env:PROCESSOR_ARCHITEW6432
-  if (-not $architecture) {
-    $architecture = $env:PROCESSOR_ARCHITECTURE
-  }
-  if ($architecture -ne 'AMD64') {
-    throw "Unsupported Windows architecture: $architecture. FFF publishes an x64 build."
-  }
+  function Get-ReleaseBinary {
+    param([string]$WorkDir)
 
-  if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-    throw 'curl.exe is required to download FFF.'
-  }
+    # In 32-bit PowerShell, Windows reports the native CPU in PROCESSOR_ARCHITEW6432.
+    $architecture = $env:PROCESSOR_ARCHITEW6432
+    if (-not $architecture) {
+      $architecture = $env:PROCESSOR_ARCHITECTURE
+    }
+    if ($architecture -ne 'AMD64') {
+      throw "Unsupported Windows architecture: $architecture. FFF publishes an x64 build."
+    }
 
-  # Ignore local curl settings and allow only HTTPS, including asset redirects.
-  function Invoke-GitHubCurl {
-    & curl.exe -q --fail --silent --show-error --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 2 @args
-    if ($LASTEXITCODE -ne 0) { throw "GitHub request failed (curl exit code $LASTEXITCODE)." }
-  }
+    if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+      throw 'curl.exe is required to download FFF.'
+    }
 
-  # Read GitHub's latest-release redirect once. Pin both downloads to its tag
-  # so publishing another release mid-install cannot mix their versions.
-  $releaseUrl = 'https://github.com/Apium-3D-Technologies/Apium-Firmware-Kit/releases'
-  $tagPrefix = "$releaseUrl/tag/"
-  $releasePage = Invoke-GitHubCurl --head --output NUL --write-out '%{redirect_url}' "$releaseUrl/latest"
-  if (-not $releasePage -or -not $releasePage.StartsWith($tagPrefix, [StringComparison]::Ordinal)) {
-    throw 'GitHub did not return an expected release URL.'
-  }
-  $tag = $releasePage.Substring($tagPrefix.Length)
-  if ($tag -cnotmatch '\Av[0-9][0-9A-Za-z.+-]*\z') { throw 'GitHub did not return an expected release tag.' }
-  $assetUrl = "$releaseUrl/download/$tag"
-  $asset = 'fff_windows_amd64.exe'
+    # Ignore local curl settings and allow only HTTPS, including asset redirects.
+    function Invoke-GitHubCurl {
+      & curl.exe -q --fail --silent --show-error --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 2 @args
+      if ($LASTEXITCODE -ne 0) { throw "GitHub request failed (curl exit code $LASTEXITCODE)." }
+    }
 
-  $binDir = Join-Path $env:LOCALAPPDATA 'FFF'
-  $destination = Join-Path $binDir 'fff.exe'
-  $workDir = Join-Path $binDir ('.install-' + [Guid]::NewGuid().ToString('N'))
-  [IO.Directory]::CreateDirectory($workDir) | Out-Null
-  try {
+    # Read GitHub's latest-release redirect once. Pin both downloads to its tag
+    # so publishing another release mid-install cannot mix their versions.
+    $releaseUrl = 'https://github.com/Apium-3D-Technologies/Apium-Firmware-Kit/releases'
+    $tagPrefix = "$releaseUrl/tag/"
+    $releasePage = Invoke-GitHubCurl --head --output NUL --write-out '%{redirect_url}' "$releaseUrl/latest"
+    if (-not $releasePage -or -not $releasePage.StartsWith($tagPrefix, [StringComparison]::Ordinal)) {
+      throw 'GitHub did not return an expected release URL.'
+    }
+    $tag = $releasePage.Substring($tagPrefix.Length)
+    if ($tag -cnotmatch '\Av[0-9][0-9A-Za-z.+-]*\z') { throw 'GitHub did not return an expected release tag.' }
+    $assetUrl = "$releaseUrl/download/$tag"
+    $asset = 'fff_windows_amd64.exe'
+
     $manifest = Join-Path $workDir 'checksums.json'
     Invoke-GitHubCurl --location --output "$manifest" "$assetUrl/checksums.json"
     $checksums = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
@@ -55,6 +55,23 @@
     Invoke-GitHubCurl --location --output "$binary" "$assetUrl/$asset"
     $actual = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
     if ($actual -ine $entry.Value) { throw "SHA-256 mismatch for $asset." }
+    return @{ Binary = $binary; Version = " $tag" }
+  }
+
+  $binDir = Join-Path $env:LOCALAPPDATA 'FFF'
+  $destination = Join-Path $binDir 'fff.exe'
+  $workDir = Join-Path $binDir ('.install-' + [Guid]::NewGuid().ToString('N'))
+  $version = ''
+  [IO.Directory]::CreateDirectory($workDir) | Out-Null
+  try {
+    if ($LocalBinary) {
+      $binary = Join-Path $workDir 'fff.exe'
+      [IO.File]::Copy($LocalBinary, $binary)
+    } else {
+      $release = Get-ReleaseBinary $workDir
+      $binary = $release.Binary
+      $version = $release.Version
+    }
 
     # Keep staging and destination on the same filesystem for atomic replacement.
     if ([IO.File]::Exists($destination)) {
@@ -105,5 +122,5 @@ public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UInt
     ) | Out-Null
   }
 
-  Write-Output "Installed FFF $tag to $destination."
+  Write-Output "Installed FFF$version to $destination. Open a new terminal to load any PATH changes."
 }

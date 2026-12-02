@@ -83,6 +83,30 @@ jobs:
           printf '%s  %s\n' 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002' "$RUNNER_TEMP/$signer.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$signer.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$signer" >> "$GITHUB_PATH"
+      - name: Prepare approved Windows driver inputs
+        if: matrix.platform == 'windows'
+        env:
+          WINUSB_CATALOG_BASE64: ${{ secrets.FFF_WINUSB_CATALOG_BASE64 }}
+          CP210X_REDISTRIBUTABLE: ${{ vars.FFF_REDISTRIBUTE_CP210X }}
+          CH340_REDISTRIBUTABLE: ${{ vars.FFF_REDISTRIBUTE_CH340 }}
+        shell: bash
+        run: |
+          driver_dir="$RUNNER_TEMP/fff-windows-drivers"
+          mkdir -p "$driver_dir"
+          if [[ -n "$WINUSB_CATALOG_BASE64" ]]; then
+            printf '%s' "$WINUSB_CATALOG_BASE64" | base64 --decode > "$driver_dir/fff-winusb.cat"
+          fi
+          if [[ "$CP210X_REDISTRIBUTABLE" == true ]]; then
+            curl --fail --proto '=https' --proto-redir '=https' --location --output "$driver_dir/cp210x.cab" \
+              'https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2025/02/c88935e9-3a58-4d62-9f2e-1e57f76f0a18_daa26e176a8b975367075ea24f0dfeeda779ef4c.cab'
+            printf '%s  %s\n' '9fd3f276f7af17e29d2ad29a1f28554c2103b3c944dfd87f6d37db45aa83cd0e' "$driver_dir/cp210x.cab" | sha256sum --check
+          fi
+          if [[ "$CH340_REDISTRIBUTABLE" == true ]]; then
+            curl --fail --proto '=https' --proto-redir '=https' --location --output "$driver_dir/ch340.cab" \
+              'https://catalog.s.download.windowsupdate.com/c/msdownload/update/driver/drvs/2024/12/d148221c-a849-4521-adab-75fe4eeaae9f_a88ef9d328c06688d2addaac6e1a501465c88326.cab'
+            printf '%s  %s\n' 'e0ad5d1fbca18e20b3a7a6befacabdc7238c95a6adbffa53e1b24614f2674929' "$driver_dir/ch340.cab" | sha256sum --check
+          fi
+          echo "FFF_WINDOWS_DRIVER_DIR=$driver_dir" >> "$GITHUB_ENV"
       - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:
@@ -114,7 +138,6 @@ jobs:
 
   smoke-macos:
     name: Smoke test on macos ${{ matrix.arch }}
-    if: (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) != ''
     needs: bundle
     strategy:
       fail-fast: false
@@ -123,7 +146,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64-apple-darwin, arch: amd64 }
           - { os: macos-15, target: aarch64-apple-darwin, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       FFF_TARGET: ${{ matrix.target }}
       FFF_ARTIFACT: fff_macos_${{ matrix.arch }}
@@ -136,12 +159,57 @@ jobs:
         with:
           name: ${{ env.FFF_ARTIFACT }}
           path: dist
+      - name: Unpack bundle
+        run: ditto -x -k "dist/$FFF_ARTIFACT.app.zip" dist
+      - name: Sign, notarize and staple the release
+        if: github.ref_name != 'v0.0.0' && vars.FFF_MACOS_SIGNING_IDENTITY != ''
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.FFF_MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.FFF_MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.FFF_MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_KEY: ${{ secrets.FFF_MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ vars.FFF_MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ vars.FFF_MACOS_NOTARY_ISSUER }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE_P12" || -z "$MACOS_SIGNING_IDENTITY" || -z "$MACOS_NOTARY_KEY" || -z "$MACOS_NOTARY_KEY_ID" || -z "$MACOS_NOTARY_ISSUER" ]]; then
+            echo '::error::Configure the FFF macOS Developer ID and Apple notarization credentials before publishing a release.'
+            exit 1
+          fi
+          umask 077
+          keychain="$RUNNER_TEMP/fff-signing.keychain-db"
+          certificate="$RUNNER_TEMP/fff-signing.p12"
+          notary_key="$RUNNER_TEMP/AuthKey_$MACOS_NOTARY_KEY_ID.p8"
+          trap 'security delete-keychain "$keychain" || true; rm -f "$certificate" "$notary_key"' EXIT
+          keychain_password=$(openssl rand -hex 32)
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 -D > "$certificate"
+          printf '%s' "$MACOS_NOTARY_KEY" | base64 -D > "$notary_key"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          app="dist/$FFF_ARTIFACT.app"
+          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$app"
+          notarization_zip="$RUNNER_TEMP/$FFF_ARTIFACT.notary.zip"
+          ditto -c -k --keepParent "$app" "$notarization_zip"
+          xcrun notarytool submit "$notarization_zip" --key "$notary_key" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER" --wait
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          rm -f "dist/$FFF_ARTIFACT.app.zip"
+          ditto -c -k --keepParent "$app" "dist/$FFF_ARTIFACT.app.zip"
       - name: Verify signature and run native smoke test
         run: |
-          ditto -x -k "dist/$FFF_ARTIFACT.app.zip" dist
           app="dist/$FFF_ARTIFACT.app"
           codesign --verify --strict "$app"
           cargo xtask smoke --target "$FFF_TARGET" "$app/Contents/MacOS/fff"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_name != 'v0.0.0'
+        with:
+          name: ${{ env.FFF_ARTIFACT }}
+          path: dist/${{ env.FFF_ARTIFACT }}.app.zip
+          overwrite: true
+          if-no-files-found: error
+          compression-level: 0
 
   assemble:
     name: Assemble release metadata
@@ -149,7 +217,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.bundle.result == 'success' &&
           needs.smoke-windows.result == 'success' &&
-          (needs.smoke-macos.result == 'success' || needs.smoke-macos.result == 'skipped') }}
+          needs.smoke-macos.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
