@@ -8,6 +8,10 @@ const PMC: usize = 0x400e_0600;
 const EFC0: usize = 0x400e_0a00;
 const EFC1: usize = 0x400e_0c00;
 const FLASH: usize = 0x0008_0000;
+const PIOA: usize = 0x400e_0e00;
+const UART: usize = 0x400e_0800;
+// SAM3X8E CMSIS UOTGHS_RAM_ADDR. Each endpoint has a 32 KiB FIFO window.
+const USB_FIFO_BASE: usize = 0x2018_0000;
 
 #[inline(always)]
 pub fn read(address: usize) -> u32 {
@@ -24,7 +28,7 @@ pub fn write(address: usize, value: u32) {
 pub fn write_fifo(index: usize, data: &[u8]) {
     for (offset, &byte) in data.iter().enumerate() {
         // SAFETY: The bus validates the endpoint and bounds against its allocated bank.
-        unsafe { ((0xa010_0000 + index * 0x8000 + offset) as *mut u8).write_volatile(byte) };
+        unsafe { ((USB_FIFO_BASE + index * 0x8000 + offset) as *mut u8).write_volatile(byte) };
     }
     cortex_m::asm::dmb();
 }
@@ -32,7 +36,7 @@ pub fn write_fifo(index: usize, data: &[u8]) {
 pub fn read_fifo(index: usize, data: &mut [u8]) {
     for (offset, byte) in data.iter_mut().enumerate() {
         // SAFETY: The bus validates the endpoint and received byte count first.
-        *byte = unsafe { ((0xa010_0000 + index * 0x8000 + offset) as *const u8).read_volatile() };
+        *byte = unsafe { ((USB_FIFO_BASE + index * 0x8000 + offset) as *const u8).read_volatile() };
     }
 }
 
@@ -70,6 +74,27 @@ pub fn init() {
     write(PMC + 0x100, 1 << (40 - 32)); // UOTGHS peripheral clock.
     write(PMC + 0x1c, (3 << 20) | (1 << 16)); // 480 MHz UTMI PLL.
     wait_set(PMC + 0x68, 1 << 6);
+}
+
+pub fn console_init(baud: u32) {
+    write(PMC + 0x10, (1 << 8) | (1 << 11)); // UART and PIOA clocks.
+    let tx = 1 << 9; // PA9, peripheral A, connected to the Programming USB bridge.
+    write(PIOA + 0x70, read(PIOA + 0x70) & !tx);
+    write(PIOA + 0x04, tx);
+    write(UART, (1 << 3) | (1 << 7)); // Reset and disable TX while configuring it.
+    write(UART + 0x04, 4 << 9); // No parity, normal mode.
+    write(UART + 0x20, (CORE_HZ + 8 * baud) / (16 * baud));
+    write(UART, 1 << 6); // Enable TX.
+}
+
+pub fn console_send(bytes: &[u8]) -> &[u8] {
+    if let Some((&byte, rest)) = bytes.split_first()
+        && read(UART + 0x14) & (1 << 1) != 0
+    {
+        write(UART + 0x1c, byte.into());
+        return rest;
+    }
+    bytes
 }
 
 // STUI temporarily maps the unique ID over flash bank 0. The entire function,

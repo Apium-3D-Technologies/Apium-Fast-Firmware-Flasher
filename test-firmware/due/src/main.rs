@@ -2,6 +2,8 @@
 #![no_main]
 
 mod hardware;
+#[path = "../../pattern.rs"]
+mod pattern;
 mod usb;
 
 use blink_due::BootloaderTouch;
@@ -14,6 +16,7 @@ const LED: u32 = 1 << 27;
 #[cortex_m_rt::entry]
 fn main() -> ! {
     hardware::init();
+    hardware::console_init(pattern::BAUD);
     hardware::write(PIOB, LED);
     hardware::write(PIOB + 0x10, LED);
     hardware::write(PIOB + 0x34, LED);
@@ -34,7 +37,11 @@ fn main() -> ! {
     let mut touch = BootloaderTouch::default();
     let mut now_ms: u32 = 0;
     let mut last_blink: u32 = 0;
+    let mut interval = 0;
+    let mut pulse = 0;
     let mut led_on = false;
+    let mut pending = None;
+    let mut uart_pending = &[][..];
     let mut packet = [0u8; 64];
     loop {
         device.poll(&mut [&mut cdc]);
@@ -43,10 +50,30 @@ fn main() -> ! {
         if systick.has_wrapped() {
             now_ms = now_ms.wrapping_add(1);
         }
-        if now_ms.wrapping_sub(last_blink) >= 500 {
+        if now_ms.wrapping_sub(last_blink) >= interval {
             last_blink = now_ms;
             led_on = !led_on;
             hardware::write(PIOB + if led_on { 0x30 } else { 0x34 }, LED);
+            let (on_ms, off_ms) = pattern::PULSES[pulse];
+            interval = if led_on {
+                on_ms
+            } else {
+                pulse = (pulse + 1) % pattern::PULSES.len();
+                off_ms
+            };
+            let message = pattern::message(led_on);
+            uart_pending = message;
+            pending = Some(message);
+        }
+        uart_pending = hardware::console_send(uart_pending);
+        if device.state() == UsbDeviceState::Configured {
+            if let Some(message) = pending
+                && cdc.write_packet(message).is_ok()
+            {
+                pending = None;
+            }
+        } else {
+            pending = None;
         }
         if touch.update(
             device.state() == UsbDeviceState::Configured,

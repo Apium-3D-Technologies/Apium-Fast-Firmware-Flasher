@@ -125,6 +125,7 @@ impl Toolchains {
                     "toolchain",
                     "install",
                     AVR_RUST,
+                    "--no-self-update",
                     "--profile",
                     "minimal",
                     "--component",

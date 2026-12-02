@@ -6,6 +6,7 @@ publish.workspace = true
 
 [features]
 esp32 = ["esp-hal/esp32", "esp-bootloader-esp-idf/esp32"]
+esp32-gpio2 = ["esp32"]
 esp32s2 = ["esp-hal/esp32s2", "esp-bootloader-esp-idf/esp32s2"]
 esp32s3 = ["esp-hal/esp32s3", "esp-bootloader-esp-idf/esp32s3"]
 esp32c3 = ["esp-hal/esp32c3", "esp-bootloader-esp-idf/esp32c3"]

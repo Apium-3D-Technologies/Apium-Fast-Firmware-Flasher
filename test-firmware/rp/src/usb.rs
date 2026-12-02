@@ -9,6 +9,7 @@ use embassy_rp::{
 use embassy_time::Timer;
 use embassy_usb::{
     Builder, Config, Handler,
+    class::cdc_acm::{CdcAcmClass, State},
     control::{OutResponse, Recipient, Request, RequestType},
     msos::{CompatibleIdFeatureDescriptor, PropertyData, RegistryPropertyFeatureDescriptor},
 };
@@ -39,7 +40,9 @@ impl Handler for Reset<'_> {
     }
 }
 
-pub fn run(usb: Peri<'static, USB>, blink: impl Future) -> ! {
+pub type Console = Cell<Option<&'static [u8]>>;
+
+pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! {
     #[cfg(feature = "pico")]
     let product = "FFF Pico Blink";
     #[cfg(feature = "pico-w")]
@@ -56,11 +59,17 @@ pub fn run(usb: Peri<'static, USB>, blink: impl Future) -> ! {
     let mut config = Config::new(0x1209, 0x0001); // private test PID, like the Due firmware
     config.manufacturer = Some("Apium");
     config.product = Some(product);
-    config.device_release = 0x0100;
-    let mut descriptor = [0; 128];
+    config.device_release = 0x0101;
+    let mut descriptor = [0; 256];
     let mut bos = [0; 64];
     let mut msos = [0; 256];
     let mut control = [0; 64];
+    let pending = Cell::new(0);
+    let mut handler = Reset {
+        interface: 0,
+        pending: &pending,
+    };
+    let mut serial_state = State::new();
     let mut builder = Builder::new(
         Driver::new(usb, Irqs),
         config,
@@ -85,12 +94,10 @@ pub fn run(usb: Peri<'static, USB>, blink: impl Future) -> ! {
         ));
         number
     };
-    let pending = Cell::new(0);
-    let mut handler = Reset {
-        interface: u8::from(number) as u16,
-        pending: &pending,
-    };
+    handler.interface = u8::from(number).into();
     builder.handler(&mut handler);
+    // Keep the WinUSB reset function first and add a separate CDC console.
+    let serial = CdcAcmClass::new(&mut builder, &mut serial_state, 64);
     let mut device = builder.build();
     let reset = async {
         loop {
@@ -110,6 +117,33 @@ pub fn run(usb: Peri<'static, USB>, blink: impl Future) -> ! {
             }
         }
     };
-    embassy_futures::block_on(embassy_futures::join::join3(device.run(), blink, reset));
+    let (mut tx, mut rx) = serial.split();
+    let output = async {
+        loop {
+            tx.wait_connection().await;
+            console.take(); // Skip activity from before the host connected.
+            loop {
+                Timer::after_millis(2).await;
+                if let Some(message) = console.take()
+                    && tx.write_packet(message).await.is_err()
+                {
+                    break;
+                }
+            }
+        }
+    };
+    let input = async {
+        let mut buffer = [0; 64];
+        loop {
+            rx.wait_connection().await;
+            while rx.read_packet(&mut buffer).await.is_ok() {}
+        }
+    };
+    embassy_futures::block_on(embassy_futures::join::join4(
+        device.run(),
+        blink,
+        reset,
+        embassy_futures::join::join(output, input),
+    ));
     unreachable!()
 }

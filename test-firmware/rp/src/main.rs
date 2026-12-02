@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+#[path = "../../pattern.rs"]
+mod pattern;
 mod usb;
 
 #[cfg(not(feature = "skr-pico"))]
@@ -23,10 +25,17 @@ fn main() -> ! {
     #[cfg(feature = "nano-connect")]
     let pin = p.PIN_6;
     let mut led = Output::new(pin, Level::Low);
-    usb::run(p.USB, async move {
+    let console = usb::Console::default();
+    usb::run(p.USB, &console, async {
         loop {
-            led.toggle();
-            Timer::after_millis(500).await;
+            for (on_ms, off_ms) in pattern::PULSES {
+                led.set_high();
+                console.set(Some(pattern::message(true)));
+                Timer::after_millis(on_ms.into()).await;
+                led.set_low();
+                console.set(Some(pattern::message(false)));
+                Timer::after_millis(off_ms.into()).await;
+            }
         }
     })
 }
@@ -56,12 +65,17 @@ fn main() -> ! {
         p.PIN_24,
         &program,
     );
-    usb::run(p.USB, async move {
+    let console = usb::Console::default();
+    usb::run(p.USB, &console, async {
         loop {
-            led.write(&[RGB8::new(12, 0, 0)]).await;
-            Timer::after_millis(500).await;
-            led.write(&[RGB8::new(0, 0, 0)]).await;
-            Timer::after_millis(500).await;
+            for (on_ms, off_ms) in pattern::PULSES {
+                led.write(&[RGB8::new(12, 0, 0)]).await;
+                console.set(Some(pattern::message(true)));
+                Timer::after_millis(on_ms.into()).await;
+                led.write(&[RGB8::new(0, 0, 0)]).await;
+                console.set(Some(pattern::message(false)));
+                Timer::after_millis(off_ms.into()).await;
+            }
         }
     })
 }

@@ -1,7 +1,13 @@
 #![no_std]
 #![no_main]
 
-use embassy_stm32::gpio::{Level, Output, Speed};
+#[path = "../../pattern.rs"]
+mod pattern;
+
+use embassy_stm32::{
+    gpio::{Level, Output, Speed},
+    usart::{Config, UartTx},
+};
 use embassy_time::Delay;
 use embedded_hal::delay::DelayNs;
 
@@ -19,11 +25,33 @@ fn main() -> ! {
         feature = "black-pill-f411"
     ))]
     let pin = p.PC13;
-    let mut led = Output::new(pin, Level::Low, Speed::Low);
+    let off = if cfg!(any(feature = "nucleo", feature = "octopus")) {
+        Level::Low
+    } else {
+        Level::High
+    };
+    let on = if off == Level::Low {
+        Level::High
+    } else {
+        Level::Low
+    };
+    let mut led = Output::new(pin, off, Speed::Low);
+    let mut config = Config::default();
+    config.baudrate = pattern::BAUD;
+    #[cfg(feature = "nucleo")]
+    let mut serial = UartTx::new_blocking(p.USART2, p.PA2, config).unwrap();
+    #[cfg(not(feature = "nucleo"))]
+    let mut serial = UartTx::new_blocking(p.USART1, p.PA9, config).unwrap();
     let mut delay = Delay;
     loop {
-        led.toggle();
-        delay.delay_ms(500);
+        for (on_ms, off_ms) in pattern::PULSES {
+            led.set_level(on);
+            serial.blocking_write(pattern::message(true)).unwrap();
+            delay.delay_ms(on_ms);
+            led.set_level(off);
+            serial.blocking_write(pattern::message(false)).unwrap();
+            delay.delay_ms(off_ms);
+        }
     }
 }
 

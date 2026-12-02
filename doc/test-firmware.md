@@ -8,6 +8,38 @@ task build-firmware
 
 Images go to `test-firmware/out/firmware_blink_<selector>.<extension>`. All targets emit BIN, HEX and ELF. Pico targets also emit UF2.
 
+The ESP8266 4 MiB test fixture uses the Arduino framework. Build it with
+`pio run -d test-firmware/esp8266` and use FFF to flash
+`test-firmware/target/esp8266/esp8266/firmware.bin` at offset zero.
+It uses the same blink pattern and console output as the Rust fixtures.
+
+## Blink pattern and serial output
+
+Every image repeats three short pulses (150 ms) followed by three long pulses
+(600 ms). The LED is off for 200 ms between pulses, 600 ms between the short and
+long groups, and 1000 ms before the pattern repeats. The console sends
+`LED ON` and `LED OFF` when the LED changes state. Set the serial monitor to
+38400 baud, 8N1.
+
+```sh
+fff monitor --port COM4 --baud 38400
+```
+
+| Target | Console |
+| --- | --- |
+| ATmega168, ATmega328P, ATmega2560, Nano Every | Board's USB serial bridge |
+| Leonardo and Pro Micro | UART1 on TX/D1 (TXO on Pro Micro) through a USB-to-TTL adapter |
+| Arduino Due | Programming USB or Native USB CDC |
+| RP2040 and RP2350 fixtures | Native USB CDC alongside the Pico reset interface |
+| Nucleo F446RE | ST-LINK virtual COM port, USART2 TX on PA2 |
+| Blue Pill, Black Pill and Octopus F446 | USART1 TX on PA9 through a 3.3 V USB-to-TTL adapter |
+| ESP32, ESP32-S2/S3, ESP32-C3/C6/H2, ESP8266 | UART0 through the onboard bridge where fitted, or a 3.3 V USB-to-TTL adapter |
+
+For adapter connections, connect the board's TX to the adapter's RX and connect
+GND to GND. Match the adapter's logic level to the board. The ESP UART0 TX pin
+is GPIO1 on ESP32 and ESP8266, GPIO43 on ESP32-S2/S3, GPIO21 on ESP32-C3,
+GPIO16 on ESP32-C6, and GPIO24 on ESP32-H2.
+
 ## Setup on a new machine
 
 Install Git, Rustup, Task, `curl`, and the host development tools. On Linux,
@@ -32,7 +64,7 @@ Cargo uses the checked-in lockfiles. Compiler archives are verified against
 `test-firmware/target/toolchains/`. The build uses those paths directly and works
 from a fresh shell without an Arduino installation or an `espup` export script.
 
-All 26 targets are supported on Apple Silicon macOS, glibc Linux amd64 or arm64,
+All 27 Rust firmware targets are supported on Apple Silicon macOS, glibc Linux amd64 or arm64,
 and Windows amd64. The pinned Xtensa Rust release has no Intel macOS or Linux
 armv7 host compiler. On those hosts, select individual non-Xtensa targets, or
 use a supported Linux host for the entire set.
@@ -48,7 +80,8 @@ use a supported Linux host for the entire set.
 | `rp2040`, `rp2350` | GPIO25 |
 | `rp2040-pico-w`, `rp2350-pico-2-w` | External LED with resistor on GPIO15 |
 | `rp2040-nano-connect` / `rp2040-skr-pico` | GPIO6 / onboard RGB on GPIO24 |
-| `esp32` variants | External LED with resistor on GPIO4 |
+| ESP32 family | External LED with resistor on GPIO4 |
+| `esp32-gpio2` (classic ESP32) / ESP8266 | GPIO2 |
 
 ## Flash and reconnect
 

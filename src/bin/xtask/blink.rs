@@ -120,6 +120,11 @@ const TARGETS: &[Target] = &[
     rp("rp2350", "pico-2", "pico-2", RP2350),
     rp("rp2350-pico-2-w", "pico-2-w", "pico-2-w", RP2350),
     esp("esp32", "esp32", "xtensa-esp32-none-elf"),
+    Target {
+        name: "esp32-gpio2",
+        board: "esp32",
+        ..esp("esp32", "esp32-gpio2", "xtensa-esp32-none-elf")
+    },
     esp("esp32-s2", "esp32s2", "xtensa-esp32s2-none-elf"),
     esp("esp32-s3", "esp32s3", "xtensa-esp32s3-none-elf"),
     esp("esp32-c3", "esp32c3", "riscv32imc-unknown-none-elf"),
