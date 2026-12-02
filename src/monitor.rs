@@ -57,7 +57,7 @@ impl Default for Options {
             line_ending: LineEnding::CrLf,
             hex: false,
             timestamps: false,
-            dtr: false,
+            dtr: true,
             rts: false,
             allow_klipper_takeover: false,
             log: None,
@@ -84,6 +84,7 @@ enum Command {
     Send(Vec<u8>),
     Hex(bool),
     Baud(u32),
+    AutoBaud,
     Log(Option<std::fs::File>),
 }
 
@@ -165,6 +166,13 @@ impl Monitor {
             .context("Monitor command queue is full or closed")?;
         self.options.baud = baud;
         self.options.detect_baud = false;
+        Ok(())
+    }
+    pub fn set_auto_baud(&mut self) -> Result<()> {
+        self.commands
+            .try_send(Command::AutoBaud)
+            .context("Monitor command queue is full or closed")?;
+        self.options.detect_baud = true;
         Ok(())
     }
     pub fn set_log(&mut self, path: Option<PathBuf>) -> Result<()> {
@@ -403,7 +411,7 @@ impl Connection {
     fn announce_test(&self, events: &SyncSender<Event>, baud: u32) {
         let _ = events.try_send(Event::TestingBaud(
             baud,
-            format!("Testing {baud} baud on {}", self.path.display()),
+            format!("Testing baud on {} [{baud} baud]", self.path.display()),
         ));
     }
 }
@@ -447,7 +455,7 @@ fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-fn restore_target(target: &Device, snapshot: &[Device]) -> Option<Device> {
+pub(crate) fn restore_target(target: &Device, snapshot: &[Device]) -> Option<Device> {
     let path = target.serial_path().ok()?;
     unique(snapshot.iter().filter_map(|device| {
         if device.boot_protocol.is_some() || target.vid != device.vid || target.pid != device.pid {
@@ -511,6 +519,15 @@ fn apply_command(
             options.baud = baud;
             options.detect_baud = false;
         }
+        Command::AutoBaud => {
+            if let Some(connection) = connection {
+                connection.port.set_baud_rate(options.baud)?;
+                connection.port.clear(ClearBuffer::Input)?;
+                connection.probe = Some(BaudProbe::new(options.baud));
+                connection.announce_test(events, options.baud);
+            }
+            options.detect_baud = true;
+        }
         Command::Log(file) => {
             if let Some(log) = log.as_mut() {
                 log.flush()?;
@@ -534,8 +551,10 @@ pub fn reconnects(original: &Device, candidate: &Device) -> bool {
 
 // Try common firmware rates first. Do not probe 1200 baud: some native USB boards
 // use that line coding to enter a bootloader.
-const COMMON_BAUD_RATES: &[u32] = &[115200, 9600, 57600, 38400, 19200, 230400, 250000];
-const OTHER_BAUD_RATES: &[u32] = &[74880, 460800, 921600, 500000, 1000000, 2000000, 4800, 2400];
+pub(crate) const BAUD_RATES: &[u32] = &[
+    115200, 9600, 57600, 38400, 19200, 230400, 250000, 74880, 460800, 921600, 500000, 1000000,
+    2000000, 4800, 2400,
+];
 const BAUD_SAMPLE_WINDOW: Duration = Duration::from_millis(1200);
 const MAX_BAUD_SAMPLE: usize = 4096;
 
@@ -550,13 +569,7 @@ impl BaudProbe {
     fn new(preferred: u32) -> Self {
         Self {
             rates: std::iter::once(preferred)
-                .chain(
-                    COMMON_BAUD_RATES
-                        .iter()
-                        .chain(OTHER_BAUD_RATES)
-                        .copied()
-                        .filter(|rate| *rate != preferred),
-                )
+                .chain(BAUD_RATES.iter().copied().filter(|rate| *rate != preferred))
                 .collect(),
             index: 0,
             deadline: Instant::now() + BAUD_SAMPLE_WINDOW,
@@ -589,13 +602,23 @@ impl BaudProbe {
             self.sample.clear();
         }
         self.sample.extend_from_slice(bytes);
-        let text = match std::str::from_utf8(&self.sample) {
-            Ok(text) => text,
-            Err(error) if error.error_len().is_none() => {
-                // A code point split across reads does not invalidate the preceding text.
-                std::str::from_utf8(&self.sample[..error.valid_up_to()]).unwrap()
+        let text = loop {
+            match std::str::from_utf8(&self.sample) {
+                Ok(text) => break text,
+                Err(error) if error.error_len().is_none() => {
+                    // A code point split across reads does not invalidate the preceding text.
+                    break std::str::from_utf8(&self.sample[..error.valid_up_to()]).unwrap();
+                }
+                Err(error) => {
+                    // Switching baud can start in the middle of a UART frame. Discard
+                    // the corrupt prefix so later text at this rate can still identify it.
+                    let end = error.valid_up_to() + error.error_len().unwrap();
+                    self.sample.drain(..end);
+                    if self.sample.is_empty() {
+                        return false;
+                    }
+                }
             }
-            Err(_) => return false,
         };
         let mut alphanumeric = text.chars().filter(|character| character.is_alphanumeric());
         let Some(first) = alphanumeric.next() else {
@@ -698,10 +721,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_baud_can_be_reenabled_after_a_fixed_rate() {
+        let (events, _) = mpsc::sync_channel(1);
+        let mut options = Options {
+            baud: 38400,
+            detect_baud: false,
+            ..Options::default()
+        };
+        apply_command(Command::AutoBaud, &mut options, None, &mut None, &events).unwrap();
+        assert!(options.detect_baud);
+        assert_eq!(options.baud, 38400);
+    }
+
+    #[test]
     fn baud_probe_tries_last_successful_rate_then_common_rates() {
         let probe = BaudProbe::new(74880);
         assert_eq!(probe.rate(), 74880);
-        assert_eq!(&probe.rates[1..=COMMON_BAUD_RATES.len()], COMMON_BAUD_RATES);
+        assert_eq!(&probe.rates[1..=7], &BAUD_RATES[..7]);
         assert_eq!(probe.rates.iter().filter(|&&rate| rate == 74880).count(), 1);
 
         let probe = BaudProbe::new(9600);
@@ -745,6 +781,11 @@ mod tests {
 
         let mut probe = BaudProbe::new(115200);
         assert!(probe.observe(b"\x1b[32mBoot complete\x1b[0m\r\n"));
+
+        let mut probe = BaudProbe::new(38400);
+        assert!(!probe.observe(&[0xff]));
+        assert!(probe.observe(b"LED ON\r\n"));
+        assert_eq!(probe.sample, b"LED ON\r\n");
     }
 
     #[test]
@@ -792,6 +833,28 @@ mod tests {
         assert!(restore_target(&target, std::slice::from_ref(&current)).is_some());
         current.location = Some("usb:1:3".into());
         assert!(restore_target(&target, &[current]).is_none());
+    }
+
+    #[test]
+    fn restore_follows_a_windows_serial_number_without_a_usb_location() {
+        let target = Device {
+            id: "serial:COM30".into(),
+            vid: Some(0x2341),
+            pid: Some(0x0042),
+            serial: Some("MEGA-1".into()),
+            ports: vec!["COM30".into()],
+            ..Device::default()
+        };
+        let current = Device {
+            id: "serial:COM31".into(),
+            ports: vec!["COM31".into()],
+            ..target.clone()
+        };
+        assert!(!reconnects(&target, &current));
+        assert_eq!(
+            restore_target(&target, &[current]).unwrap().ports,
+            vec![PathBuf::from("COM31")]
+        );
     }
 
     #[test]

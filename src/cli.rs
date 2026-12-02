@@ -508,9 +508,12 @@ struct MonitorArgs {
     hex: bool,
     #[arg(long)]
     timestamps: bool,
-    /// Assert DTR on open. This may reset the connected board.
-    #[arg(long)]
+    /// Assert DTR on open (the default). This may reset the connected board.
+    #[arg(long, conflicts_with = "no_dtr")]
     dtr: bool,
+    /// Do not assert DTR when opening the serial port.
+    #[arg(long, conflicts_with = "dtr")]
+    no_dtr: bool,
     /// Assert RTS on open.
     #[arg(long)]
     rts: bool,
@@ -2357,7 +2360,7 @@ fn monitor_stream(
             line_ending: args.line_ending,
             hex: args.hex,
             timestamps: args.timestamps,
-            dtr: args.dtr,
+            dtr: args.dtr || !args.no_dtr,
             rts: args.rts,
             allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
             log: args.log,
@@ -2440,7 +2443,11 @@ fn monitor_stream(
             }
             Ok(Event::Status(_)) => {}
             Ok(Event::TestingBaud(_, text)) if !options.concise => {
-                progress.suspend(|| eprintln!("{}", terminal::notice("•", &text, terminal::KEY)))
+                progress.update(flash::Progress {
+                    stage: flash::Stage::Connecting,
+                    message: text,
+                    fraction: None,
+                })
             }
             Ok(Event::TestingBaud(_, _)) => {}
             Ok(Event::Failed(text)) => bail!("{text}"),
