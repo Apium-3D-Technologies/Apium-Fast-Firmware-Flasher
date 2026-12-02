@@ -13,3 +13,8 @@ task bundle
 ```
 
 The Rust target is `x86_64-pc-windows-msvc`. The build writes `target/fff/build/fff_windows_amd64.exe`, and the bundle copies it to `dist/` with an `fff_windows_amd64.zip` archive.
+
+Run `task install` to build and install this checkout. It updates the first FFF
+executable on PATH in a managed user directory, including Cargo's bin directory.
+If an unrelated command shadows FFF, the task reports its path. On a first
+installation that adds a new PATH entry, open a new PowerShell window.
