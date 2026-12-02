@@ -23,7 +23,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
@@ -178,6 +178,7 @@ struct App {
     monitor_buffer: crate::monitor::Buffer,
     monitor_input: String,
     monitor_options: crate::monitor::Options,
+    monitor_baud_menu: Option<usize>,
     klipper_owns_target: bool,
     programmers: Vec<flash::avr::Programmer>,
     diagnostics: String,
@@ -230,6 +231,7 @@ impl App {
             monitor_buffer: crate::monitor::Buffer::default(),
             monitor_input: String::new(),
             monitor_options: crate::monitor::Options::default(),
+            monitor_baud_menu: None,
             klipper_owns_target: false,
             programmers: Vec::new(),
             diagnostics: String::new(),
@@ -259,6 +261,9 @@ impl App {
     fn set_screen(&mut self, screen: Screen) {
         if self.screen == Screen::Diagnostics && screen != Screen::Diagnostics {
             self.waiting_for_access = None;
+        }
+        if screen != Screen::Monitor {
+            self.monitor_baud_menu = None;
         }
         self.screen = screen;
         self.index = if screen == Screen::Home {
@@ -581,8 +586,7 @@ impl App {
                 "Klipper owns this port. Free it or approve a temporary USB disconnect.".into();
             return;
         }
-        let mut options = self.monitor_options.clone();
-        options.allow_klipper_takeover = std::mem::take(&mut self.settings.allow_klipper_takeover);
+        let options = self.monitor_start_options();
         match crate::monitor::Monitor::start(target, options) {
             Ok(monitor) => {
                 self.monitor = Some(monitor);
@@ -590,6 +594,13 @@ impl App {
             }
             Err(error) => self.status = format!("{error:#}"),
         }
+    }
+
+    fn monitor_start_options(&mut self) -> crate::monitor::Options {
+        let mut options = self.monitor_options.clone();
+        options.reconnect = crate::monitor::Reconnect::Device;
+        options.allow_klipper_takeover = std::mem::take(&mut self.settings.allow_klipper_takeover);
+        options
     }
 
     fn poll_monitor(&mut self) {
@@ -609,6 +620,38 @@ impl App {
                 }
             }
         }
+    }
+
+    fn open_monitor_baud_menu(&mut self) {
+        self.monitor_baud_menu = Some(if self.monitor_options.detect_baud {
+            0
+        } else {
+            crate::monitor::BAUD_RATES
+                .iter()
+                .position(|rate| *rate == self.monitor_options.baud)
+                .map_or(crate::monitor::BAUD_RATES.len() + 1, |index| index + 1)
+        });
+    }
+
+    fn select_monitor_baud(&mut self, index: usize) -> Result<()> {
+        if index == 0 {
+            let monitor = self.monitor.as_mut().context("Monitor is not running")?;
+            monitor.set_auto_baud()?;
+            self.monitor_options.detect_baud = true;
+            self.status = "Searching for the serial baud rate".into();
+        } else if let Some(&baud) = crate::monitor::BAUD_RATES.get(index - 1) {
+            let monitor = self.monitor.as_mut().context("Monitor is not running")?;
+            monitor.set_baud(baud)?;
+            self.monitor_options.baud = baud;
+            self.monitor_options.detect_baud = false;
+            self.status = format!("Using {baud} baud");
+        } else {
+            self.monitor_baud_menu = None;
+            self.start_input(Edit::MonitorBaud, self.monitor_options.baud.to_string());
+            return Ok(());
+        }
+        self.monitor_baud_menu = None;
+        Ok(())
     }
 
     fn detection_operation(&self) -> crate::detection::Operation {
@@ -684,9 +727,7 @@ impl App {
 
     fn can_flash_monitor(&self) -> bool {
         self.monitor.as_ref().is_some_and(|monitor| {
-            self.devices
-                .iter()
-                .any(|device| crate::monitor::reconnects(&monitor.target, device))
+            crate::monitor::restore_target(&monitor.target, &self.devices).is_some()
         })
     }
 
@@ -1376,6 +1417,27 @@ impl App {
         {
             return false;
         }
+        if self.screen == Screen::Monitor
+            && let Some(index) = self.monitor_baud_menu
+        {
+            let last = crate::monitor::BAUD_RATES.len() + 1;
+            match key.code {
+                KeyCode::Up => self.monitor_baud_menu = Some(index.saturating_sub(1)),
+                KeyCode::Down => self.monitor_baud_menu = Some((index + 1).min(last)),
+                KeyCode::PageUp => self.monitor_baud_menu = Some(index.saturating_sub(8)),
+                KeyCode::PageDown => self.monitor_baud_menu = Some((index + 8).min(last)),
+                KeyCode::Home => self.monitor_baud_menu = Some(0),
+                KeyCode::End => self.monitor_baud_menu = Some(last),
+                KeyCode::Enter => {
+                    if let Err(error) = self.select_monitor_baud(index) {
+                        self.status = format!("{error:#}");
+                    }
+                }
+                KeyCode::Esc | KeyCode::F(2) => self.monitor_baud_menu = None,
+                _ => {}
+            }
+            return false;
+        }
         if self.quit_confirmation {
             if key.kind == KeyEventKind::Press {
                 match key.code {
@@ -1422,9 +1484,7 @@ impl App {
         }
         if self.screen == Screen::Monitor {
             match key.code {
-                KeyCode::F(2) => {
-                    self.start_input(Edit::MonitorBaud, self.monitor_options.baud.to_string())
-                }
+                KeyCode::F(2) => self.open_monitor_baud_menu(),
                 KeyCode::F(3) => {
                     self.monitor_options.hex = !self.monitor_options.hex;
                     if let Some(monitor) = self.monitor.as_mut()
@@ -1439,11 +1499,7 @@ impl App {
                         let target = monitor.target.clone();
                         let options = monitor.options.clone();
                         monitor.stop();
-                        let current = self
-                            .devices
-                            .iter()
-                            .find(|d| crate::monitor::reconnects(&target, d))
-                            .cloned();
+                        let current = crate::monitor::restore_target(&target, &self.devices);
                         if let Some(current) = current {
                             self.purpose = Purpose::Flash;
                             self.monitor_resume = Some((current.clone(), options));
@@ -2230,13 +2286,17 @@ impl App {
                             0,
                         ))
                         .block(panel(&format!(
-                            "Serial monitor · {} · {} baud",
+                            "Serial monitor · {} · {}",
                             if self.monitor_options.hex {
                                 "Hex"
                             } else {
                                 "Text"
                             },
-                            self.monitor_options.baud
+                            if self.monitor_options.detect_baud {
+                                format!("Auto [{} baud]", self.monitor_options.baud)
+                            } else {
+                                format!("{} baud", self.monitor_options.baud)
+                            }
                         ))),
                     output,
                 );
@@ -2255,8 +2315,11 @@ impl App {
                     ]),
                     inner,
                 );
-                if inner.width > 2 && inner.height > 0 {
+                if self.monitor_baud_menu.is_none() && inner.width > 2 && inner.height > 0 {
                     frame.set_cursor_position((inner.x + 2 + cursor, inner.y));
+                }
+                if let Some(selected) = self.monitor_baud_menu {
+                    self.render_monitor_baud_menu(frame, area, selected);
                 }
             }
             Screen::Programmers => self.render_list(
@@ -2367,6 +2430,43 @@ impl App {
                 "fff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide offsets\nfff guide architectures\nfff guide permissions",
             ),
         }
+    }
+
+    fn render_monitor_baud_menu(&self, frame: &mut Frame<'_>, area: Rect, selected: usize) {
+        let width = area.width.min(34);
+        let height = area
+            .height
+            .min((crate::monitor::BAUD_RATES.len() + 4) as u16);
+        let popup = Rect {
+            x: area.x + (area.width - width) / 2,
+            y: area.y + (area.height - height) / 2,
+            width,
+            height,
+        };
+        let items = std::iter::once(format!("Auto [{} baud]", self.monitor_options.baud))
+            .chain(
+                crate::monitor::BAUD_RATES
+                    .iter()
+                    .map(|rate| format!("{rate} baud")),
+            )
+            .chain(std::iter::once("Custom…".into()))
+            .map(ListItem::new)
+            .collect::<Vec<_>>();
+        let list = List::new(items)
+            .block(panel("Baud rate"))
+            .highlight_style(
+                Style::new()
+                    .fg(ON_ACCENT)
+                    .bg(ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("> ");
+        frame.render_widget(Clear, popup);
+        frame.render_stateful_widget(
+            list,
+            popup,
+            &mut ListState::default().with_selected(Some(selected)),
+        );
     }
 
     fn render_list(&self, frame: &mut Frame<'_>, area: Rect, title: &str, rows: Vec<String>) {
@@ -2505,6 +2605,9 @@ impl App {
                 keys.push("[ESC] Home");
             }
             Screen::Monitor => {
+                if self.monitor_baud_menu.is_some() {
+                    return vec!["[↑↓] Select", "[ENTER] Apply", "[ESC] Close"];
+                }
                 if self.monitor.is_some() {
                     keys.push("[ENTER] Send");
                 }

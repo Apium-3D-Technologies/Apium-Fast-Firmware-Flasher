@@ -212,6 +212,60 @@ mod tests {
         App::new(mpsc::channel().0)
     }
 
+    #[test]
+    fn tui_monitor_uses_restore_identity_and_dtr_by_default() {
+        let mut app = app();
+        let options = app.monitor_start_options();
+        assert_eq!(options.reconnect, crate::monitor::Reconnect::Device);
+        assert!(options.dtr);
+        assert!(options.detect_baud);
+    }
+
+    #[test]
+    fn monitor_baud_menu_shows_auto_rates_and_custom_input() -> Result<()> {
+        let mut app = app();
+        app.screen = Screen::Monitor;
+        app.key(key(KeyCode::F(2)));
+        assert_eq!(app.monitor_baud_menu, Some(0));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 30))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let buffer = terminal.backend().buffer();
+        let text = (0..30)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Auto [115200 baud]"));
+        assert!(text.contains("Custom…"));
+
+        app.key(key(KeyCode::End));
+        let mut compact = Terminal::new(TestBackend::new(40, 15))?;
+        compact.draw(|frame| app.render(frame))?;
+        let buffer = compact.backend().buffer();
+        let compact_text = (0..15)
+            .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(compact_text.contains("Custom…"));
+        app.key(key(KeyCode::Enter));
+        assert!(app.screen == Screen::Input);
+        assert!(matches!(app.edit, Some(Edit::MonitorBaud)));
+        app.input = PathInput::at_end("123456".into());
+        app.key(key(KeyCode::Enter));
+        assert!(app.screen == Screen::Monitor);
+        assert_eq!(app.monitor_options.baud, 123456);
+        assert!(!app.monitor_options.detect_baud);
+
+        app.monitor_options.detect_baud = false;
+        app.monitor_options.baud = 38400;
+        app.key(key(KeyCode::F(2)));
+        assert_eq!(app.monitor_baud_menu, Some(4));
+        app.key(key(KeyCode::Esc));
+        assert_eq!(app.monitor_baud_menu, None);
+        assert!(app.screen == Screen::Monitor);
+        Ok(())
+    }
+
     fn failure() -> flash::Failure {
         flash::Failure {
             remedy: None,
