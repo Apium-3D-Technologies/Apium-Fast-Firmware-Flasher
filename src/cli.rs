@@ -2439,6 +2439,10 @@ fn monitor_stream(
                 progress.suspend(|| eprintln!("{}", terminal::notice("•", &text, terminal::KEY)))
             }
             Ok(Event::Status(_)) => {}
+            Ok(Event::TestingBaud(_, text)) if !options.concise => {
+                progress.suspend(|| eprintln!("{}", terminal::notice("•", &text, terminal::KEY)))
+            }
+            Ok(Event::TestingBaud(_, _)) => {}
             Ok(Event::Failed(text)) => bail!("{text}"),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 bail!("The serial monitor stopped unexpectedly")

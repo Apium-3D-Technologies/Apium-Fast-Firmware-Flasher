@@ -49,7 +49,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             baud: 115200,
-            detect_baud: false,
+            detect_baud: true,
             reconnect: Reconnect::Attachment,
             data_bits: 8,
             stop_bits: 1,
@@ -75,6 +75,7 @@ pub enum Reconnect {
 pub enum Event {
     Data(String),
     Status(String),
+    TestingBaud(u32, String),
     Connected(String),
     Reconnecting(String),
     Failed(String),
@@ -238,10 +239,7 @@ fn receive(
                     opened = true;
                     decoder = Decoder::default();
                     if connected.probe.is_some() {
-                        let _ = events.try_send(Event::Status(format!(
-                            "Detecting baud rate on {} from incoming text",
-                            connected.path.display()
-                        )));
+                        connected.announce_test(events, options.baud);
                     } else {
                         connected.announce(events, options.baud);
                     }
@@ -254,7 +252,7 @@ fn receive(
             }
         }
         let connected = connection.as_mut().unwrap();
-        match connected.read(&mut bytes) {
+        match connected.read(&mut bytes, events) {
             Ok(count) => {
                 let sample = if let Some(probe) = connected.probe.as_mut() {
                     if !probe.observe(&bytes[..count]) {
@@ -374,11 +372,17 @@ impl Connection {
         })
     }
 
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if let Some(probe) = self.probe.as_mut()
+    fn read(&mut self, bytes: &mut [u8], events: &SyncSender<Event>) -> io::Result<usize> {
+        let testing_rate = if let Some(probe) = self.probe.as_mut()
             && probe.advance(Instant::now(), |baud| self.port.set_baud_rate(baud).is_ok())
         {
+            Some(probe.rate())
+        } else {
+            None
+        };
+        if let Some(rate) = testing_rate {
             self.port.clear(ClearBuffer::Input)?;
+            self.announce_test(events, rate);
         }
         match self.port.read(bytes)? {
             0 => Err(io::Error::new(
@@ -394,6 +398,13 @@ impl Connection {
             "Connected · {} · {baud} baud",
             self.path.display()
         )));
+    }
+
+    fn announce_test(&self, events: &SyncSender<Event>, baud: u32) {
+        let _ = events.try_send(Event::TestingBaud(
+            baud,
+            format!("Testing {baud} baud on {}", self.path.display()),
+        ));
     }
 }
 
@@ -521,11 +532,10 @@ pub fn reconnects(original: &Device, candidate: &Device) -> bool {
         && (original.serial.is_some() || original.same_attachment(candidate))
 }
 
-// Do not probe 1200 baud: some native USB boards use that line coding to enter a bootloader.
-const BAUD_RATES: &[u32] = &[
-    115200, 9600, 57600, 38400, 19200, 230400, 250000, 74880, 460800, 921600, 500000, 1000000,
-    2000000, 4800, 2400,
-];
+// Try common firmware rates first. Do not probe 1200 baud: some native USB boards
+// use that line coding to enter a bootloader.
+const COMMON_BAUD_RATES: &[u32] = &[115200, 9600, 57600, 38400, 19200, 230400, 250000];
+const OTHER_BAUD_RATES: &[u32] = &[74880, 460800, 921600, 500000, 1000000, 2000000, 4800, 2400];
 const BAUD_SAMPLE_WINDOW: Duration = Duration::from_millis(1200);
 const MAX_BAUD_SAMPLE: usize = 4096;
 
@@ -540,7 +550,13 @@ impl BaudProbe {
     fn new(preferred: u32) -> Self {
         Self {
             rates: std::iter::once(preferred)
-                .chain(BAUD_RATES.iter().copied().filter(|rate| *rate != preferred))
+                .chain(
+                    COMMON_BAUD_RATES
+                        .iter()
+                        .chain(OTHER_BAUD_RATES)
+                        .copied()
+                        .filter(|rate| *rate != preferred),
+                )
                 .collect(),
             index: 0,
             deadline: Instant::now() + BAUD_SAMPLE_WINDOW,
@@ -680,6 +696,19 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baud_probe_tries_last_successful_rate_then_common_rates() {
+        let probe = BaudProbe::new(74880);
+        assert_eq!(probe.rate(), 74880);
+        assert_eq!(&probe.rates[1..=COMMON_BAUD_RATES.len()], COMMON_BAUD_RATES);
+        assert_eq!(probe.rates.iter().filter(|&&rate| rate == 74880).count(), 1);
+
+        let probe = BaudProbe::new(9600);
+        assert_eq!(probe.rate(), 9600);
+        assert_eq!(&probe.rates[1..3], &[115200, 57600]);
+        assert_eq!(probe.rates.iter().filter(|&&rate| rate == 9600).count(), 1);
+    }
 
     #[test]
     fn baud_probe_skips_unsupported_rates_and_discards_samples_when_switching() {

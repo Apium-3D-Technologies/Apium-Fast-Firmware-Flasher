@@ -593,10 +593,15 @@ impl App {
     }
 
     fn poll_monitor(&mut self) {
-        if let Some(monitor) = &self.monitor {
+        if let Some(monitor) = &mut self.monitor {
             while let Ok(event) = monitor.events.try_recv() {
                 match event {
                     crate::monitor::Event::Data(text) => self.monitor_buffer.push(&text),
+                    crate::monitor::Event::TestingBaud(baud, text) => {
+                        self.monitor_options.baud = baud;
+                        monitor.options.baud = baud;
+                        self.status = text;
+                    }
                     crate::monitor::Event::Status(text)
                     | crate::monitor::Event::Connected(text)
                     | crate::monitor::Event::Reconnecting(text)
@@ -1308,6 +1313,7 @@ impl App {
                 let baud = input.parse::<u32>()?;
                 anyhow::ensure!(baud > 0, "Baud must be positive");
                 self.monitor_options.baud = baud;
+                self.monitor_options.detect_baud = false;
                 if let Some(monitor) = self.monitor.as_mut() {
                     monitor.set_baud(baud)?;
                 }
