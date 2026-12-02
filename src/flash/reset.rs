@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     boards::{Board, Protocol, Reset},
-    devices::{self, Device},
+    devices::{self, AccessTransport, Device},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,6 +21,9 @@ enum Method {
 
 fn method(board: &Board, target: &Device) -> Result<Method> {
     if target.id.starts_with("probe:") && board.supports(Protocol::Swd) {
+        if let Some(issue) = target.protocol_access_issue(Protocol::Swd) {
+            return Err(issue.clone().into());
+        }
         return Ok(Method::Probe);
     }
     ensure!(
@@ -28,13 +31,24 @@ fn method(board: &Board, target: &Device) -> Result<Method> {
         "The selected controller does not match the board profile"
     );
     if board.supports(Protocol::Picoboot) && target.boot_ready(Protocol::Picoboot) {
+        if let Some(issue) = target.protocol_access_issue(Protocol::Picoboot) {
+            return Err(issue.clone().into());
+        }
         return Ok(Method::Picoboot);
     }
     if target.can_pico_reset(board) {
+        if let Some(issue) = target.protocol_access_issue(Protocol::Picoboot) {
+            return Err(issue.clone().into());
+        }
         return Ok(Method::PicoUsbReset);
+    }
+    if let Some(issue) = target.access_issue(AccessTransport::Serial) {
+        return Err(issue.clone().into());
     }
     match board.reset {
         Reset::Avr | Reset::DueProgramming => Ok(Method::Dtr),
+        // MuxTO asserts and releases UPDI reset when DTR rises at a non-1200 baud rate.
+        Reset::Touch1200 if board.protocol == Protocol::Jtag2Updi => Ok(Method::Dtr),
         Reset::Esp => Ok(Method::Esp),
         Reset::DueNative if target.boot_protocol == Some(Protocol::SamBa) => {
             Ok(Method::SamBootloader)
@@ -52,8 +66,13 @@ pub(crate) fn available(board: &Board, target: &Device) -> bool {
 }
 
 pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
-    let method = method(board, target)?;
     let _lock = super::lock_target(target, board.protocol)?;
+    execute_locked(board, target)
+}
+
+/// Caller holds the selected target's operation lock.
+pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
+    let method = method(board, target)?;
     let snapshot = devices::scan()?;
     ensure!(
         snapshot.iter().any(|current| {
@@ -130,6 +149,8 @@ mod tests {
         let uno = crate::boards::get("arduino-uno-r3").unwrap();
         let esp = crate::boards::get("esp32").unwrap();
         assert_eq!(method(uno, &target(uno)).unwrap(), Method::Dtr);
+        let every = crate::boards::get("arduino-nano-every").unwrap();
+        assert_eq!(method(every, &target(every)).unwrap(), Method::Dtr);
         assert_eq!(method(esp, &target(esp)).unwrap(), Method::Esp);
         assert!(method(uno, &target(esp)).is_err());
         let pico = crate::boards::get("pico").unwrap();

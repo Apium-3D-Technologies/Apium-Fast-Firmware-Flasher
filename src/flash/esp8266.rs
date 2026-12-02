@@ -395,7 +395,7 @@ fn connect_stub(
         match connection.begin() {
             Ok(()) => break connection,
             Err(error) if Instant::now() >= deadline => {
-                return Err(error).context(board.instructions.clone());
+                return Err(error).context(crate::diagnostics::Remedy::boot(&board.instructions));
             }
             Err(_) => {
                 before = ResetBeforeOperation::NoReset;
@@ -406,7 +406,10 @@ fn connect_stub(
     };
     ensure!(
         identify(&mut connection)?,
-        "ROM signature does not match ESP8266"
+        crate::diagnostics::Remedy::new(
+            "chip_mismatch",
+            "ROM signature does not match ESP8266. Check the selected board profile."
+        )
     );
     job.evidence.chip_identity = Some("ESP8266 family (ROM signature)".into());
     load_stub(&mut connection, job)?;

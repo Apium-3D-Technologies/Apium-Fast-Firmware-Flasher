@@ -13,10 +13,11 @@ pub(super) fn boot_candidate(
     let candidates: Vec<_> = snapshot
         .iter()
         .filter(|device| {
-            device.location == target.location
-                && device.boot_ready(protocol)
-                && device.compatible_protocol(board, protocol)
-                && (protocol == Protocol::Picoboot || device.ports.len() == 1)
+            matches_bootloader(device, target, board, protocol)
+                && (matches!(
+                    protocol,
+                    Protocol::Picoboot | Protocol::Uf2 | Protocol::Stm32Dfu
+                ) || device.ports.len() == 1)
         })
         .collect();
     match candidates.as_slice() {
@@ -26,6 +27,21 @@ pub(super) fn boot_candidate(
             "Several bootloader endpoints appeared on the selected connection; identify the board again"
         ),
     }
+}
+
+pub(super) fn matches_bootloader(
+    device: &Device,
+    target: &Device,
+    board: &crate::boards::Board,
+    protocol: Protocol,
+) -> bool {
+    target.location.is_some()
+        && device.location == target.location
+        && device.boot_ready(protocol)
+        && device.compatible_protocol(board, protocol)
+        // Different firmware and ROM USB modes can legitimately report different serials.
+        && (device.vid != target.vid || device.pid != target.pid
+            || target.serial.is_none() || device.serial == target.serial)
 }
 use crate::{
     boards::Protocol,

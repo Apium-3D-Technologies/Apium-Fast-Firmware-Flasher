@@ -14,6 +14,8 @@ use serde::Serialize;
 
 use crate::boards::{Board, Protocol};
 
+mod esp_manifest;
+
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -89,6 +91,13 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 .to_string_lossy()
                 .into();
             let (segments, uf2) = match extension.as_str() {
+                "json" if protocol == Protocol::Esp => {
+                    ensure!(
+                        offset.is_none(),
+                        "An ESP-IDF manifest supplies its own addresses."
+                    );
+                    (esp_manifest::segments(&bytes, path, board)?, None)
+                }
                 "bin" if protocol != Protocol::Uf2 => {
                     let address = offset.or(board.offset).ok_or_else(|| {
                         anyhow!(

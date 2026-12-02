@@ -156,7 +156,7 @@ pub fn all() -> &'static [Board] {
 }
 
 pub fn get(id: &str) -> Result<&'static Board> {
-    match all().iter().find(|board| board.id == id) {
+    match all().iter().find(|board| board.id.eq_ignore_ascii_case(id)) {
         Some(board) => Ok(board),
         None => bail!("Unknown board profile `{id}`. Run `fff boards` to list profiles."),
     }

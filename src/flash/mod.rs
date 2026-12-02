@@ -65,6 +65,7 @@ pub struct Settings {
     pub erase: Erase,
     pub confirmed_erase: bool,
     pub allow_unverified: bool,
+    pub require_verify: bool,
     pub allow_klipper_takeover: bool,
     pub allow_inactive_firmware: bool,
     pub wait: Option<Duration>,
@@ -116,6 +117,10 @@ impl Settings {
             "Arduino Due uploads erase both flash banks. Use --erase chip --yes to confirm."
         );
         ensure!(
+            protocol != Protocol::Uf2 || !self.require_verify,
+            "The UF2 drive cannot satisfy --require-verify. Use Picoboot for device verification."
+        );
+        ensure!(
             protocol != Protocol::Uf2 || self.allow_unverified,
             "UF2 drive uploads require --allow-unverified because this transport cannot read back flash."
         );
@@ -151,20 +156,87 @@ pub struct Prepared {
     pub(crate) erase_only: Option<EraseMode>,
 }
 
+/// Choose the mounted drive only for an ordinary UF2 upload on this exact attachment.
+pub(crate) fn flash_protocol(
+    board: &Board,
+    device: Option<&Device>,
+    settings: &Settings,
+    uf2_image: bool,
+) -> Protocol {
+    if settings.protocol.is_none()
+        && !settings.require_verify
+        && settings.erase == Erase::Page
+        && uf2_image
+        && board.supports(Protocol::Picoboot)
+        && device.is_some_and(|d| {
+            d.boot_ready(Protocol::Uf2)
+                && d.protocol_access_issue(Protocol::Uf2).is_none()
+                && (!d.boot_ready(Protocol::Picoboot)
+                    || d.protocol_access_issue(Protocol::Picoboot).is_some())
+        })
+    {
+        return Protocol::Uf2;
+    }
+    crate::detection::transport(board, device, settings.protocol)
+}
+
 impl Prepared {
+    fn protocol_for(&self, device: &Device) -> Protocol {
+        if self.erase_only.is_some() {
+            return self.protocol;
+        }
+        flash_protocol(
+            self.board,
+            Some(device),
+            &self.settings,
+            self.firmware.uf2.is_some(),
+        )
+    }
+
+    pub(crate) fn upload_erase_sectors(&self) -> Result<Vec<(u16, crate::firmware::Range)>> {
+        let board = self.board;
+        let controller = board.controller();
+        let touched = controller.erase_sectors(
+            &self.firmware.segments,
+            board.flash_start,
+            board.flash_end,
+            self.settings.erase == Erase::Chip,
+        )?;
+        // Arduino's Mega stk500v2 bootloader increments eraseAddress independently
+        // of CMD_LOAD_ADDRESS. Feed every page in order from zero up to the last write.
+        if self.protocol == Protocol::Stk500v2 && board.mcu == "atmega2560" {
+            ensure!(
+                board.flash_start == 0,
+                "Mega serial programming requires a zero-based application"
+            );
+            let count = usize::from(touched.last().context("No writable Mega pages")?.0) + 1;
+            return controller
+                .sectors()
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(|(index, range)| Ok((index.try_into()?, range)))
+                .collect();
+        }
+        Ok(touched)
+    }
+
     pub fn new(
         board: &'static Board,
         device: Option<Device>,
-        mut settings: Settings,
+        settings: Settings,
         source: &Source,
     ) -> Result<Self> {
-        settings.protocol = Some(crate::detection::transport(
-            board,
-            device.as_ref(),
-            settings.protocol,
-        ));
-        let protocol = settings.validate(board)?;
+        let uf2_image = matches!(source, Source::File { path, .. } if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uf2")));
+        let protocol = flash_protocol(board, device.as_ref(), &settings, uf2_image);
+        let mut selected = settings.clone();
+        selected.protocol = Some(protocol);
+        selected.allow_unverified |= settings.protocol.is_none() && protocol == Protocol::Uf2;
+        selected.validate(board)?;
         if let Some(device) = &device {
+            if let Some(issue) = device.protocol_access_issue(protocol) {
+                return Err(issue.clone().into());
+            }
             ensure!(
                 device.compatible_protocol(board, protocol),
                 "The selected device is incompatible with {}.",
@@ -193,6 +265,9 @@ impl Prepared {
             firmware,
             erase_only: None,
         };
+        if protocol == Protocol::Uf2 && prepared.settings.protocol.is_none() {
+            uf2::check_automatic_ranges(&prepared)?;
+        }
         FlashCheck::new(&prepared)?;
         Ok(prepared)
     }
@@ -274,6 +349,8 @@ pub enum FailureKind {
 #[derive(Debug, thiserror::Error, Serialize)]
 #[error("{message}")]
 pub struct Failure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<Box<crate::diagnostics::Remedy>>,
     pub kind: FailureKind,
     pub message: String,
     pub last_stage: Option<Stage>,
@@ -337,10 +414,12 @@ pub fn execute(
         stage: None,
         evidence: Evidence::default(),
     };
+    let mut plan = plan;
     let run = || -> Result<Report, Failure> {
         job.check().map_err(target_failure)?;
         job.emit(Stage::Connecting, "Checking target", None);
         let (target, _lock) = find_target(&plan, &mut job).map_err(target_failure)?;
+        plan.protocol = plan.protocol_for(&target);
         let result = match plan.protocol {
             Protocol::Avr109
             | Protocol::AvrProgrammer
@@ -363,7 +442,7 @@ pub fn execute(
             } else if job.changed {
                 message.push_str(" The target may contain an incomplete firmware image. Re-enter the bootloader before retrying.");
             }
-            Failure { kind, message, last_stage:job.stage, flash_may_have_changed:job.changed, evidence:std::mem::take(&mut job.evidence) }
+            Failure { kind, message, remedy:crate::diagnostics::Remedy::for_error(&error).map(Box::new), last_stage:job.stage, flash_may_have_changed:job.changed, evidence:std::mem::take(&mut job.evidence) }
         })?;
         if job.evidence.restart_requested
             && matches!(
@@ -451,6 +530,7 @@ fn target_failure(error: anyhow::Error) -> Failure {
         FailureKind::Target
     };
     Failure {
+        remedy: crate::diagnostics::Remedy::for_error(&error).map(Box::new),
         kind,
         message: format!("{error:#}"),
         last_stage: Some(Stage::Connecting),
@@ -494,7 +574,11 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         let boot = recovery::caterina(plan.board, plan.settings.wait, &device, job)?;
         return Ok((boot, lock));
     }
-    let lock_selected = |device| {
+    let lock_selected = |device: Device| {
+        let protocol = plan.protocol_for(&device);
+        if let Some(issue) = device.protocol_access_issue(protocol) {
+            return Err(issue.clone().into());
+        }
         let lock = if let Some(lock) = lock {
             lock
         } else {
@@ -508,7 +592,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         })?);
     }
     if let Some(device) = &selected
-        && device.boot_ready(plan.protocol)
+        && device.boot_ready(plan.protocol_for(device))
     {
         return lock_selected(device.clone());
     }
@@ -520,12 +604,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         .settings
         .wait
         .or(automatic.map(|_| Duration::from_secs(15)))
-        .ok_or_else(|| {
-            anyhow!(
-                "Bootloader required. {} Set --wait-for-bootloader to wait for the device.",
-                plan.board.instructions
-            )
-        })?;
+        .ok_or_else(|| crate::diagnostics::Remedy::boot(&plan.board.instructions))?;
     if let Some(device) = automatic {
         job.check()?;
         job.emit(Stage::Connecting, "Requesting Pico BOOTSEL", None);
@@ -550,20 +629,23 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         let matches: Vec<_> = snapshot
             .into_iter()
             .filter(|device| {
-                device.boot_ready(plan.protocol)
-                    && device.compatible_protocol(plan.board, plan.protocol)
+                let protocol = plan.protocol_for(device);
+                device.boot_ready(protocol) && device.compatible_protocol(plan.board, protocol)
             })
             .filter(|device| {
-                if let Some(location) = selected
-                    .as_ref()
-                    .and_then(|device| device.location.as_ref())
-                {
-                    device.location.as_ref() == Some(location)
+                if let Some(target) = selected.as_ref().filter(|device| device.location.is_some()) {
+                    recovery::matches_bootloader(
+                        device,
+                        target,
+                        plan.board,
+                        plan.protocol_for(device),
+                    )
                 } else if let Some(selected) = &selected {
                     device.id == selected.id && device.same_attachment(selected)
                 } else {
                     !initial.iter().any(|before| {
-                        before.boot_ready(plan.protocol) && before.same_attachment(device)
+                        before.boot_ready(plan.protocol_for(before))
+                            && before.same_attachment(device)
                     })
                 }
             })
@@ -576,9 +658,9 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
             }
         }
     }
-    bail!(
-        "Timed out waiting for the bootloader. {}",
-        plan.board.instructions
+    Err(
+        anyhow::Error::new(crate::diagnostics::Remedy::boot(&plan.board.instructions))
+            .context("Timed out waiting for the selected bootloader"),
     )
 }
 

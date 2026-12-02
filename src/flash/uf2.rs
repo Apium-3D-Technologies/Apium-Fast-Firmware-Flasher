@@ -5,6 +5,22 @@ use anyhow::{Context, Result, anyhow, ensure};
 use super::{Job, Prepared, Stage, Verification};
 use crate::devices::{self, Device};
 
+pub(super) fn check_automatic_ranges(plan: &Prepared) -> Result<()> {
+    for segment in &plan.firmware.segments {
+        let start = segment.address & !4095;
+        let end = u64::from(segment.end()?).next_multiple_of(4096);
+        ensure!(
+            start >= plan.board.flash_start && end <= u64::from(plan.board.flash_end),
+            "UF2 would erase flash beyond the writable board range."
+        );
+        ensure!(
+            segment.address == start,
+            "This sparse UF2 needs Picoboot to preserve existing pages in a shared erase sector. Run fff setup."
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
     let mount = target
         .volume
@@ -19,6 +35,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             }),
         "The mounted UF2 device changed. Select the target again."
     );
+    if plan.settings.protocol.is_none() {
+        check_automatic_ranges(plan)?;
+    }
     let bytes = plan
         .firmware
         .uf2

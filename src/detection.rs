@@ -1,7 +1,7 @@
 //! Passive capabilities. USB identity is evidence, never a chip readback.
 use crate::{
     boards::{self, Board, Protocol, Reset},
-    devices::Device,
+    devices::{AccessTransport, Device},
 };
 use serde::Serialize;
 
@@ -140,10 +140,10 @@ pub fn capabilities(device: &Device) -> Capabilities {
         board: profile.map(|b| b.id.clone()),
         controllers,
         firmware_reported_controller: firmware_reported_controller(device).map(str::to_owned),
-        flash: profile.is_some(),
-        monitor: !device.ports.is_empty(),
+        flash: availability(device, Operation::Flash).is_ok(),
+        monitor: availability(device, Operation::Monitor).is_ok(),
         bootloader: profile.map_or(BootEntry::Unsupported, |b| boot_entry(device, b)),
-        rename: klipper_due_native(device),
+        rename: availability(device, Operation::Rename).is_ok(),
         identity: if profile.is_some() {
             "usb_profile"
         } else {
@@ -203,7 +203,8 @@ mod tests {
             ..Device::default()
         };
         assert!(board(&shared).is_none());
-        assert!(!capabilities(&shared).flash);
+        assert!(capabilities(&shared).flash);
+        assert_eq!(capabilities(&shared).identity, "selection_required");
         assert!(capabilities(&shared).monitor);
         assert_eq!(
             capabilities(&Device::default()).bootloader,
@@ -232,6 +233,9 @@ fn selectable_protocol(
     operation: Operation,
 ) -> bool {
     let compatible = |endpoint: &Device| {
+        if endpoint.protocol_access_issue(protocol).is_some() {
+            return false;
+        }
         if matches!(operation, Operation::Extract) {
             crate::flash::extract::supports_endpoint(board, endpoint, protocol)
         } else {
@@ -313,20 +317,43 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
             !device.ports.is_empty()
                 && device.boot_protocol.is_none()
                 && !device.id.starts_with("programmer:")
+                && device.access_issue(AccessTransport::Serial).is_none()
         }
-        Operation::Rename => klipper_due_native(device),
+        Operation::Rename => {
+            klipper_due_native(device) && device.access_issue(AccessTransport::Serial).is_none()
+        }
         Operation::McuInfo => {
             profiles_for(device, operation).next().is_some()
-                || device.boot_ready(Protocol::Picoboot)
-                || device.boot_ready(Protocol::Stm32Dfu)
-                || device.boot_ready(Protocol::SamBa)
-                || (!device.ports.is_empty() && device.boot_protocol.is_none())
+                || [Protocol::Picoboot, Protocol::Stm32Dfu, Protocol::SamBa]
+                    .into_iter()
+                    .any(|protocol| {
+                        device.boot_ready(protocol)
+                            && device.protocol_access_issue(protocol).is_none()
+                    })
+                || (!device.ports.is_empty()
+                    && device.boot_protocol.is_none()
+                    && device.access_issue(AccessTransport::Serial).is_none())
         }
         _ => profiles_for(device, operation).next().is_some(),
     };
     if supported {
         Ok(())
     } else {
+        if let Some(issue) = device.access.iter().find(|issue| match operation {
+            Operation::Monitor => matches!(
+                issue.transport,
+                AccessTransport::Serial | AccessTransport::Enumeration
+            ),
+            Operation::Rename => {
+                klipper_due_native(device) && issue.transport == AccessTransport::Serial
+            }
+            _ => {
+                issue.transport != AccessTransport::Uf2Drive
+                    || matches!(operation, Operation::Flash)
+            }
+        }) {
+            return Err(issue.message.clone());
+        }
         Err(match operation {
             Operation::Monitor => "No application serial interface on this connection",
             Operation::Flash => "No compatible flash profile on this connection",
@@ -458,4 +485,38 @@ pub fn operations(device: &Device) -> std::collections::BTreeMap<&'static str, O
         )
     })
     .collect()
+}
+#[test]
+fn picoboot_access_does_not_disable_the_mounted_uf2_path() {
+    use crate::devices::{AccessIssue, AccessReason};
+    let mut pico = Device {
+        board_candidates: vec!["pico".into()],
+        boot_protocol: Some(Protocol::Uf2),
+        vid: Some(0x2e8a),
+        pid: Some(3),
+        volume: Some("BOOTSEL".into()),
+        ..Device::default()
+    };
+    pico.access.push(AccessIssue {
+        transport: AccessTransport::Picoboot,
+        reason: AccessReason::DriverMissing,
+        os_code: Some(28),
+        interface: Some(1),
+        port: None,
+        message: "Picoboot needs WinUSB".into(),
+        windows_instance: None,
+    });
+    assert!(availability(&pico, Operation::Flash).is_ok());
+    assert_eq!(
+        availability(&pico, Operation::Extract).unwrap_err(),
+        "Picoboot needs WinUSB"
+    );
+    assert_eq!(
+        availability(&pico, Operation::Erase).unwrap_err(),
+        "Picoboot needs WinUSB"
+    );
+    assert_eq!(
+        availability(&pico, Operation::Reset).unwrap_err(),
+        "Picoboot needs WinUSB"
+    );
 }

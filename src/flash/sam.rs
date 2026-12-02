@@ -39,7 +39,7 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
     // The normal 1200-baud transition can erase both banks. Open only an active ROM monitor.
     let native = target.boot_ready(Protocol::SamBa);
     let mut monitor = SerialMonitor::connect(target.serial_path()?, native).context(
-        "No active SAM-BA connection. To read installed Due firmware, connect an external SWD probe and select it in Extract Firmware. The normal USB bootloader entry erases flash.",
+        crate::diagnostics::Remedy::new("read_transport_required", "No active SAM-BA connection. To read installed Due firmware, connect an external SWD probe and select it in Extract Firmware. The normal USB bootloader entry erases flash."),
     )?;
     monitor.check_chip()?;
     super::extract::read_range(

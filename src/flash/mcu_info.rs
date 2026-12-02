@@ -152,7 +152,27 @@ impl Report {
     }
 
     pub(crate) fn readings(&self) -> impl Iterator<Item = (&'static str, &Reading)> {
-        self.readings.iter().map(|(&key, value)| (key, value))
+        const CHIP_SUMMARY_FIELDS: &[&str] = &[
+            "controller",
+            "controller_family",
+            "device_id",
+            "signature",
+            "revision",
+            "unique_id",
+            "flash_capacity_bytes",
+        ];
+        let mut readings: Vec<_> = self
+            .readings
+            .iter()
+            .map(|(&key, reading)| (key, reading))
+            .collect();
+        readings.sort_by_key(|(key, _)| {
+            CHIP_SUMMARY_FIELDS
+                .iter()
+                .position(|field| field == key)
+                .unwrap_or(CHIP_SUMMARY_FIELDS.len())
+        });
+        readings.into_iter()
     }
 
     pub(crate) fn notices(&self) -> impl Iterator<Item = &str> {
@@ -198,9 +218,7 @@ impl Report {
             let key = key.replace('_', " ");
             match reading {
                 Reading::Read { value, source } => {
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
+                    let value = display_value(value);
                     let _ = writeln!(output, "{key}: {value} [{}]", source.replace('_', " "));
                 }
                 Reading::Unavailable { reason } => {
@@ -212,6 +230,51 @@ impl Report {
             let _ = writeln!(output, "\n{note}");
         }
         output
+    }
+}
+
+pub(crate) fn field_label(key: &str) -> String {
+    let (key, unit) = key
+        .strip_suffix("_bytes")
+        .map_or((key, ""), |key| (key, " (bytes)"));
+    let label = key
+        .split('_')
+        .enumerate()
+        .map(|(index, word)| match word {
+            "adc" | "cpu" | "dfu" | "id" | "jedec" | "mac" | "otp" | "ram" | "rom" | "usb" => {
+                word.to_ascii_uppercase()
+            }
+            _ if word.ends_with("mhz") => format!("{} MHz", word.trim_end_matches("mhz")),
+            _ if index == 0 => {
+                let mut word = word.to_owned();
+                if let Some(first) = word.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                word
+            }
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{label}{unit}")
+}
+
+pub(crate) fn display_value(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => if *value { "Yes" } else { "No" }.into(),
+        Value::Array(values) => values
+            .iter()
+            .map(display_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| format!("{}: {}", field_label(key), display_value(value)))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        _ => value.to_string(),
     }
 }
 
@@ -238,6 +301,10 @@ pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protoc
     }
 }
 
+pub(crate) fn supports_no_reset(target: &Device, protocol: Protocol) -> bool {
+    matches!(protocol, Protocol::Picoboot | Protocol::Stm32Dfu) && target.boot_ready(protocol)
+}
+
 pub(crate) fn inspect(
     target: Device,
     board: Option<&Board>,
@@ -257,10 +324,8 @@ pub(crate) fn inspect(
         "Select a PICOBOOT ROM endpoint to read the MCU"
     );
     ensure!(
-        allow_reset
-            || target.boot_ready(protocol)
-                && matches!(protocol, Protocol::Picoboot | Protocol::Stm32Dfu),
-        "This connection can interrupt the device. Confirm with --allow-reset"
+        allow_reset || supports_no_reset(&target, protocol),
+        "This connection can interrupt the device. Remove --no-reset to allow the read"
     );
     let mut job = Job {
         cancel,
@@ -496,12 +561,20 @@ mod tests {
             serde_json::json!({"status": "unavailable", "reason": "Readout is restricted"})
         );
         assert!(report.text().contains("differs from the selected profile"));
+        let terminal = crate::cli::reports::info(&report);
+        assert!(terminal.starts_with('╭'));
+        let rendered = clap::builder::StyledStr::from(terminal).to_string();
+        assert!(rendered.contains("Connection") && rendered.contains("Chip readings"));
+        assert!(rendered.contains("0x0421  [rom response]"));
+        assert!(rendered.contains("Unavailable  Readout is restricted"));
+        assert!(rendered.contains("differs from the selected profile"));
+        assert!(rendered.contains(report.restart_hint().unwrap()));
         assert_eq!(report.observed_controller(), Some("stm32f446"));
         Ok(())
     }
 
     #[test]
-    fn serial_read_requires_permission_before_opening_or_waiting() {
+    fn no_reset_refuses_serial_reads_before_opening_or_waiting() {
         let target = Device::explicit_port(Path::new("unopened"));
         let cancel = Cancel::default();
         let error = inspect(
@@ -514,7 +587,7 @@ mod tests {
             |_| panic!("unexpected I/O"),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("--allow-reset"));
+        assert!(error.to_string().contains("--no-reset"));
         cancel.request();
         let error = inspect(
             target,

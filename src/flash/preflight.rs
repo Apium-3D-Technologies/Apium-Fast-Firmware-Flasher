@@ -1,4 +1,4 @@
-use super::{Erase, Prepared};
+use super::Prepared;
 use crate::{boards::Protocol, firmware::Range};
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -35,13 +35,8 @@ impl FlashCheck {
                 "Write padding crosses a protected flash boundary"
             );
         }
-        let erase_ranges = controller
-            .erase_sectors(
-                &plan.firmware.segments,
-                plan.board.flash_start,
-                plan.board.flash_end,
-                plan.settings.erase == Erase::Chip,
-            )?
+        let erase_ranges = plan
+            .upload_erase_sectors()?
             .into_iter()
             .map(|(_, range)| range)
             .collect();
@@ -94,6 +89,93 @@ impl FlashCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_mega_writes_preserve_the_bootloaders_entire_sequential_erase_range() {
+        let board = crate::boards::get("arduino-mega-2560").unwrap();
+        let plan = Prepared {
+            board,
+            protocol: Protocol::Stk500v2,
+            device: None,
+            settings: Default::default(),
+            erase_only: None,
+            firmware: crate::firmware::Firmware {
+                name: "high".into(),
+                uf2: None,
+                source_sha256: None,
+                segments: vec![crate::firmware::Segment {
+                    address: 0x10100,
+                    data: vec![0x42; 16],
+                }],
+            },
+        };
+        let ranges = FlashCheck::new(&plan).unwrap().erase_ranges;
+        assert_eq!(ranges.len(), 258);
+        assert_eq!(ranges[0].start, 0);
+        assert_eq!(ranges.last().unwrap().end, 0x10200);
+        assert!(ranges.windows(2).all(|p| p[0].end == p[1].start));
+    }
+    #[test]
+    fn mounted_uf2_fallback_respects_image_transport_and_verification() {
+        use crate::devices::{AccessIssue, AccessReason, AccessTransport, Device};
+        use crate::flash::{Settings, flash_protocol};
+        let board = crate::boards::get("pico").unwrap();
+        let mut drive = Device {
+            boot_protocol: Some(Protocol::Uf2),
+            volume: Some("BOOTSEL".into()),
+            board_candidates: vec![board.id.clone()],
+            ..Default::default()
+        };
+        let automatic = Settings::default();
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &automatic, true),
+            Protocol::Uf2
+        );
+        let strict = Settings {
+            require_verify: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &strict, true),
+            Protocol::Picoboot
+        );
+        drive.vid = Some(0x2e8a);
+        drive.pid = Some(3);
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &automatic, true),
+            Protocol::Picoboot
+        );
+        drive.access.push(AccessIssue {
+            transport: AccessTransport::Picoboot,
+            reason: AccessReason::DriverMissing,
+            os_code: Some(28),
+            interface: Some(1),
+            port: None,
+            message: "missing WinUSB".into(),
+            windows_instance: None,
+        });
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &automatic, true),
+            Protocol::Uf2
+        );
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &automatic, false),
+            Protocol::Picoboot
+        );
+        let explicit = Settings {
+            protocol: Some(Protocol::Picoboot),
+            ..Default::default()
+        };
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &explicit, true),
+            Protocol::Picoboot
+        );
+        drive.volume = None;
+        assert_eq!(
+            flash_protocol(board, Some(&drive), &automatic, true),
+            Protocol::Picoboot
+        );
+    }
+
     #[test]
     fn uf2_reports_physical_erase_units_without_promising_preservation() {
         let plan = Prepared {

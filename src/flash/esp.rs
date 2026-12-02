@@ -33,10 +33,12 @@ fn connect_flasher(
         match Flasher::connect(connection, true, true, false, Some(chip), baud) {
             Ok(flasher) => return Ok(flasher),
             Err(error) => {
-                if matches!(error, espflash::Error::ChipMismatch(..))
-                    || deadline.is_none_or(|end| Instant::now() >= end)
-                {
-                    return Err(error).context(board.instructions.clone());
+                if matches!(error, espflash::Error::ChipMismatch(..)) {
+                    return Err(error.into());
+                }
+                if deadline.is_none_or(|end| Instant::now() >= end) {
+                    return Err(error)
+                        .context(crate::diagnostics::Remedy::boot(&board.instructions));
                 }
                 job.emit(Stage::WaitingForBootloader, &board.instructions, None);
                 reset = ResetBeforeOperation::NoReset;
@@ -61,7 +63,10 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
     )?;
     ensure!(
         !flasher.secure_download_mode(),
-        "ESP secure download mode prevents flash readback"
+        crate::diagnostics::Remedy::new(
+            "read_protected",
+            "ESP secure download mode prevents flash readback."
+        )
     );
     let size = flash_size(flasher.connection(), chip)?;
     ensure!(
@@ -98,7 +103,10 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     )?;
     ensure!(
         !flasher.secure_download_mode(),
-        "ESP secure download mode prevents verified flashing."
+        crate::diagnostics::Remedy::new(
+            "read_protected",
+            "ESP secure download mode prevents verified flashing. Use the firmware and provisioning workflow for this device."
+        )
     );
     if chip == Chip::Esp32 {
         // ESP32 ROM predates GET_SECURITY_INFO. Read only the public status fields
@@ -617,7 +625,10 @@ impl ProgressCallbacks for EspProgress<'_, '_> {
 fn validate_security(flags: u32, crypt_counter: u8) -> Result<()> {
     ensure!(
         flags & 1 == 0 && crypt_counter.count_ones().is_multiple_of(2),
-        "Secure Boot or Flash Encryption is enabled. FFF will not erase or overwrite secured firmware automatically"
+        crate::diagnostics::Remedy::new(
+            "protected_target",
+            "Secure Boot or Flash Encryption is enabled. Use the firmware and provisioning workflow for this device."
+        )
     );
     Ok(())
 }
@@ -626,7 +637,13 @@ mod tests {
     use super::*;
     #[test]
     fn secured_firmware_is_not_overwritten() {
-        assert!(validate_security(1, 0).is_err());
+        let error = validate_security(1, 0).unwrap_err();
+        assert_eq!(
+            crate::diagnostics::Remedy::for_error(&error)
+                .unwrap()
+                .reason,
+            "protected_target"
+        );
         assert!(validate_security(0, 1).is_err());
         assert!(validate_security(0, 7).is_err());
         assert!(validate_security(0, 0).is_ok());

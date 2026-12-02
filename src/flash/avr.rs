@@ -273,7 +273,7 @@ pub(super) fn extract(
             .arg(target.serial_path()?)
             .args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
         if protocol == Protocol::Jtag2Updi {
-            command.arg("-r");
+            super::touch_1200(target.serial_path()?)?;
         }
         job.emit(
             Stage::Reading,
@@ -378,8 +378,7 @@ fn simulator_smoke_test() -> Result<()> {
                 plan.settings.allow_inactive_firmware = inactive;
             }
             let mut command = helper.command();
-            // Both programmers are in-memory simulators. The UPDI simulator has no serial
-            // bridge, so its command sequence omits only the physical 1200-baud reconnect.
+            // Both programmers operate on in-memory targets.
             command.args([
                 "-c",
                 if board.mcu == "atmega4809" || erase == Erase::Chip {
@@ -399,9 +398,7 @@ fn simulator_smoke_test() -> Result<()> {
                 &seed,
             )?;
             command.args(["-A", "-T", "restore flash seed.hex:i"]);
-            let mut arguments = Command::new("unused");
-            session_arguments(&mut arguments, plan.protocol, erase, erase_only);
-            command.args(arguments.get_args().filter(|arg| *arg != "-r"));
+            session_arguments(&mut command, plan.protocol, erase, erase_only);
             let cancel = Cancel::default();
             let mut progress = |_| {};
             let mut job = Job {
@@ -574,6 +571,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                     "-P",
                 ])
                 .arg(port);
+            if plan.protocol == Protocol::Jtag2Updi {
+                super::touch_1200(port)?;
+            }
             session_arguments(
                 &mut command,
                 plan.protocol,
@@ -594,11 +594,15 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             )? {
                 last_error = session.output()?;
                 let message = last_error.to_ascii_lowercase();
-                ensure!(
-                    !(message.contains("signature")
-                        && (message.contains("expected") || message.contains("invalid device"))),
-                    "AVR device signature check failed. {last_error}"
-                );
+                if message.contains("signature")
+                    && (message.contains("expected") || message.contains("invalid device"))
+                {
+                    return Err(anyhow::Error::new(crate::diagnostics::Remedy::new(
+                        "chip_mismatch",
+                        "Select the board profile matching the reported AVR signature.",
+                    ))
+                    .context(format!("AVR device signature check failed. {last_error}")));
+                }
                 continue;
             }
             let signature = fs::read(helper.directory.path().join("identity.bin"))?;
@@ -716,10 +720,10 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             return Ok(Verification::Verified);
         }
         if deadline.is_none_or(|end| Instant::now() >= end) {
-            bail!(
-                "Could not synchronize with AVRDUDE. {} {last_error}",
-                plan.board.instructions
-            );
+            return Err(anyhow::Error::new(crate::diagnostics::Remedy::boot(
+                &plan.board.instructions,
+            ))
+            .context(format!("Could not synchronize with AVRDUDE. {last_error}")));
         }
         job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
         job.wait()?;
@@ -734,9 +738,7 @@ fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, er
     if protocol != Protocol::Jtag2Updi || erase == Erase::Chip || erase_only {
         command.arg("-D");
     }
-    if protocol == Protocol::Jtag2Updi {
-        command.arg("-r");
-    }
+
     command.args(["-U", "signature:r:identity.bin:r"]);
     if (erase == Erase::Page && !erase_only) || serial_erase {
         command.args(["-U", "flash:r:preserve.bin:r"]);
@@ -776,12 +778,7 @@ fn application_erase_image(plan: &Prepared) -> Result<firmware::Segment> {
 
 fn preserved_pages(plan: &Prepared, original: &[u8]) -> Result<Vec<crate::firmware::Segment>> {
     let controller = plan.board.controller();
-    controller
-        .touched_sectors(
-            &plan.firmware.segments,
-            plan.board.flash_start,
-            plan.board.flash_end,
-        )?
+    plan.upload_erase_sectors()?
         .into_iter()
         .map(|(_, range)| {
             let from = (range.start - controller.flash_start) as usize;
@@ -983,7 +980,7 @@ mod tests {
             .get_args()
             .map(|a| a.to_str().unwrap())
             .collect::<Vec<_>>();
-        assert!(args.contains(&"-r"));
+        assert!(!args.contains(&"-r"));
         assert!(!args.contains(&"-D"));
         assert!(args.contains(&"flash:r:preserve.bin:r"));
     }

@@ -57,6 +57,13 @@ pub(crate) struct Report {
 pub(crate) fn destination_parent(output: &Path) -> Result<&Path> {
     let parent = output
         .parent()
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                path
+            }
+        })
         .filter(|p| p.is_dir())
         .context("Choose an existing output folder")?;
     ensure!(output.file_name().is_some(), "Enter an output filename");
@@ -103,9 +110,15 @@ pub(crate) fn execute(
         supports_endpoint(board, &target, protocol),
         "This connection cannot read firmware for the selected board. Select a readable bootloader or debug connection."
     );
+    if let Some(issue) = target.protocol_access_issue(protocol) {
+        return Err(issue.clone().into());
+    }
     ensure!(
         crate::access::owners(&target).is_empty(),
-        "The selected interface is in use. Close its monitor or host software before extracting firmware."
+        crate::diagnostics::Remedy::new(
+            "port_busy",
+            "The selected interface is in use. Close its monitor or host software before extracting firmware."
+        )
     );
     job.check()?;
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {

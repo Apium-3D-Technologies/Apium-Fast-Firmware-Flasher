@@ -49,6 +49,11 @@ fn inactive_hash(plan: &Prepared) -> Option<String> {
     })
 }
 
+fn reset_after_erase(plan: &Prepared) -> bool {
+    matches!(plan.protocol, Protocol::Stk500v1 | Protocol::Stk500v2)
+        && plan.board.reset == crate::boards::Reset::Avr
+}
+
 pub fn supported(board: &Board, protocol: Protocol, mode: EraseMode) -> Result<()> {
     ensure!(
         board.supports(protocol),
@@ -181,6 +186,9 @@ impl ErasePrepared {
                 .into(),
         ];
         let inactive_image_sha256 = inactive_hash(plan);
+        if reset_after_erase(plan) {
+            notes.push("FFF resets the board after verifying flash. The retained bootloader may blink the onboard LED.".into());
+        }
         if inactive_image_sha256.is_some() {
             notes.push("Deactivation firmware remains installed. Electrical pin safety has not been validated; keep loads disconnected.".into());
         }
@@ -337,6 +345,13 @@ pub fn execute_erase(
             job.evidence.bytes_verified == bytes_erased,
             "Incomplete erase verification"
         );
+        if reset_after_erase(&plan) {
+            job.check()?;
+            job.emit(Stage::Restarting, "Resetting the verified AVR target", None);
+            reset::execute_locked(plan.board, &target)
+                .context("Erase verified, but the subsequent board reset failed")?;
+            job.evidence.restart_requested = true;
+        }
         Ok(EraseReport {
             operation: "erase",
             bytes_erased,
@@ -354,6 +369,7 @@ pub fn execute_erase(
                 _ => true,
             },
             boot_state: match plan.protocol {
+                _ if reset_after_erase(&plan) => "reset_requested",
                 Protocol::Esp | Protocol::Stm32Dfu | Protocol::Stm32Uart | Protocol::Picoboot => {
                     "bootloader"
                 }
@@ -366,6 +382,7 @@ pub fn execute_erase(
         })
     })();
     result.map_err(|error| Failure {
+        remedy: crate::diagnostics::Remedy::for_error(&error).map(Box::new),
         kind: if error.is::<Cancelled>() {
             FailureKind::Cancelled
         } else if job.changed {

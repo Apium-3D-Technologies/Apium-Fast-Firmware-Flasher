@@ -94,11 +94,9 @@ pub(crate) fn enter_bootloader_for(
                     let matches: Vec<_> = snapshot
                         .iter()
                         .filter(|d| {
-                            d.location == target.location
-                                && [board.protocol, Protocol::Picoboot, Protocol::Stm32Dfu]
-                                    .into_iter()
-                                    .any(|p| board.supports(p) && d.boot_ready(p))
-                                && d.compatible(board)
+                            [board.protocol, Protocol::Picoboot, Protocol::Stm32Dfu]
+                                .into_iter()
+                                .any(|p| super::recovery::matches_bootloader(d, &target, board, p))
                         })
                         .collect();
                     if matches.len() == 1 {

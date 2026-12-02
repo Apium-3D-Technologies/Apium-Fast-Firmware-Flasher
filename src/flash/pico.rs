@@ -26,6 +26,9 @@ fn selected_info(target: &Device) -> Result<nusb::DeviceInfo> {
 }
 
 fn open(target: &Device) -> Result<Picoboot> {
+    if let Some(issue) = target.protocol_access_issue(crate::boards::Protocol::Picoboot) {
+        return Err(issue.clone().into());
+    }
     let usb = pollster::block_on(UsbDevice::new(selected_info(target)?))
         .context("Could not open PICOBOOT; check USB permissions / the PICOBOOT interface's WinUSB driver (fff guide permissions)")?;
     let mut pico = Picoboot::new(usb)?;
@@ -43,6 +46,9 @@ pub(super) fn request_flash_boot(target: &Device) -> Result<()> {
 }
 
 fn request_reset(target: &Device, request: u8) -> Result<()> {
+    if let Some(issue) = target.protocol_access_issue(crate::boards::Protocol::Picoboot) {
+        return Err(issue.clone().into());
+    }
     let number = target
         .pico_reset_interface
         .context("No Pico USB reset interface")?;
@@ -396,7 +402,7 @@ pub(super) fn mcu_info(
             })
         } else {
             Err(anyhow!(
-                "Reading these fields requires the temporary PICOBOOT RAM helper. Confirm with --allow-reset"
+                "Reading these fields requires the temporary PICOBOOT RAM helper. Remove --no-reset to allow the read"
             ))
         };
         match hardware {
