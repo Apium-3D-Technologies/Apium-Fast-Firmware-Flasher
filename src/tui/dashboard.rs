@@ -331,7 +331,7 @@ impl App {
                     .map_or("Unknown", |(mcu, _)| mcu);
                 let port = match self.device_availability(device) {
                     Ok(()) => endpoint(device),
-                    Err(_) => format!("{} · Unavailable", endpoint(device)),
+                    Err(reason) => format!("{} · {reason}", endpoint(device)),
                 };
                 if wide {
                     vec![name, processor.into(), port]
@@ -381,12 +381,8 @@ impl App {
                 vec![
                     (
                         "Availability",
-                        if self.device_availability(device).is_ok() {
-                            "Available"
-                        } else {
-                            "Unavailable"
-                        }
-                        .into(),
+                        self.device_availability(device)
+                            .map_or_else(|reason| reason, |()| "Available".into()),
                     ),
                     ("Board", self.device_name(device)),
                     (
@@ -770,15 +766,7 @@ impl App {
         }
         if let Some(plan) = &self.prepared {
             if self.settings.erase != Erase::Chip && plan.protocol != Protocol::Uf2 {
-                let sectors = plan
-                    .board
-                    .controller()
-                    .touched_sectors(
-                        &plan.firmware.segments,
-                        plan.board.flash_start,
-                        plan.board.flash_end,
-                    )
-                    .map_or(0, |v| v.len());
+                let sectors = plan.upload_erase_sectors().map_or(0, |v| v.len());
                 rows.push(("Erase", format!("{sectors} units · preserve other bytes")));
             }
             rows.push((

@@ -31,6 +31,10 @@ fn item_enabled(index: usize) -> bool {
     index < ITEMS.len() && !matches!(index, BOOTLOADER | SETTINGS)
 }
 
+pub(super) fn visible_items() -> impl DoubleEndedIterator<Item = usize> {
+    (0..ITEMS.len()).filter(|&index| item_enabled(index))
+}
+
 impl App {
     pub(super) fn open_home(&mut self) {
         if self.operation_active() {
@@ -90,10 +94,10 @@ impl App {
 
     pub(super) fn navigate_home(&mut self, key: KeyCode) -> bool {
         let next = match key {
-            KeyCode::Up => (0..self.index).rev().find(|&index| item_enabled(index)),
-            KeyCode::Down => (self.index + 1..ITEMS.len()).find(|&index| item_enabled(index)),
-            KeyCode::Home => (0..ITEMS.len()).find(|&index| item_enabled(index)),
-            KeyCode::End => (0..ITEMS.len()).rev().find(|&index| item_enabled(index)),
+            KeyCode::Up => visible_items().rev().find(|&index| index < self.index),
+            KeyCode::Down => visible_items().find(|&index| index > self.index),
+            KeyCode::Home => visible_items().next(),
+            KeyCode::End => visible_items().next_back(),
             _ => return false,
         };
         if let Some(index) = next {
@@ -141,7 +145,7 @@ impl App {
             self.quit_shortcut(),
             self.help_available(),
         );
-        let menu_height = ITEMS.len() as u16 + 2;
+        let menu_height = visible_items().count() as u16 + 2;
         let footer_height = shortcuts.len() as u16;
         let reserved = menu_height + 1 + footer_height;
         let footer_gap = u16::from(area.height > reserved);
@@ -185,17 +189,11 @@ impl App {
     }
 
     pub(super) fn render_home_menu(&self, frame: &mut Frame<'_>, area: Rect) {
-        // Leave room for the panel border, selection marker and status text.
+        // Leave room for the panel border and selection marker.
         let compact = area.width < 36;
         let labels = if compact { COMPACT_ITEMS } else { ITEMS };
-        let items = labels.iter().enumerate().map(|(index, label)| {
-            if item_enabled(index) {
-                ListItem::new(format!(" {label}"))
-            } else {
-                let status = if compact { "" } else { " (Coming soon)" };
-                ListItem::new(format!(" {label}{status}")).style(Style::new().fg(MUTED))
-            }
-        });
+        let items = visible_items().map(|index| ListItem::new(format!(" {}", labels[index])));
+        let selected = visible_items().position(|index| index == self.index);
         let list = List::new(items)
             .block(panel("Operations"))
             .highlight_symbol(" › ")
@@ -203,7 +201,7 @@ impl App {
         frame.render_stateful_widget(
             list,
             area,
-            &mut ListState::default().with_selected(item_enabled(self.index).then_some(self.index)),
+            &mut ListState::default().with_selected(selected),
         );
     }
 }

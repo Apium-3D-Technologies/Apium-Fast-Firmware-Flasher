@@ -181,6 +181,7 @@ struct App {
     klipper_owns_target: bool,
     programmers: Vec<flash::avr::Programmer>,
     diagnostics: String,
+    waiting_for_access: Option<(Device, devices::AccessTransport, bool)>,
     sender: Sender<Message>,
 }
 
@@ -232,6 +233,7 @@ impl App {
             klipper_owns_target: false,
             programmers: Vec::new(),
             diagnostics: String::new(),
+            waiting_for_access: None,
             pending: 0,
             prepared: None,
             edit: None,
@@ -255,6 +257,9 @@ impl App {
     }
 
     fn set_screen(&mut self, screen: Screen) {
+        if self.screen == Screen::Diagnostics && screen != Screen::Diagnostics {
+            self.waiting_for_access = None;
+        }
         self.screen = screen;
         self.index = if screen == Screen::Home {
             self.home_index
@@ -402,6 +407,7 @@ impl App {
                     })
                     .flatten();
                 self.devices = devices;
+                self.resume_after_setup();
                 if let Some(id) = previous
                     && let Some(index) = self
                         .visible_devices()
@@ -430,7 +436,15 @@ impl App {
                         self.status.clear();
                         self.prepared = Some(*plan);
                     }
-                    Err(error) => self.status = format!("{error:#}"),
+                    Err(error) => {
+                        if let Some(issue) = error.downcast_ref::<devices::AccessIssue>()
+                            && let Some(device) = self.device.clone()
+                        {
+                            self.wait_for_access(device, issue, true);
+                        } else {
+                            self.status = format!("{error:#}");
+                        }
+                    }
                 }
             }
             Message::Progress(id, progress) if self.operation == Some(id) => {
@@ -462,6 +476,49 @@ impl App {
                 };
             }
             _ => {}
+        }
+    }
+
+    fn wait_for_access(&mut self, device: Device, issue: &devices::AccessIssue, review: bool) {
+        self.diagnostics = format!(
+            "{}\n\n{}\n\nLeave this screen open. FFF will recheck the selected connection and continue when access is available.",
+            device.name, issue.message
+        );
+        self.set_screen(Screen::Diagnostics);
+        self.waiting_for_access = Some((device, issue.transport, review));
+    }
+
+    fn resume_after_setup(&mut self) {
+        if self.screen != Screen::Diagnostics {
+            return;
+        }
+        let Some((original, transport, review)) = &self.waiting_for_access else {
+            return;
+        };
+        let mut matches = self.devices.iter().filter(|d| {
+            original.same_attachment(d)
+                || (original.location.is_some()
+                    && d.location == original.location
+                    && d.vid == original.vid
+                    && d.pid == original.pid
+                    && original.serial.is_some()
+                    && d.serial == original.serial)
+        });
+        let Some(device) = matches.next() else { return };
+        if matches.next().is_some()
+            || device.access_issue(*transport).is_some()
+            || self.device_availability(device).is_err()
+        {
+            return;
+        }
+        let review = *review;
+        let device = device.clone();
+        self.waiting_for_access = None;
+        if review {
+            self.device = Some(device);
+            self.show_review();
+        } else {
+            self.select_device(Some(device));
         }
     }
 
@@ -540,7 +597,10 @@ impl App {
             while let Ok(event) = monitor.events.try_recv() {
                 match event {
                     crate::monitor::Event::Data(text) => self.monitor_buffer.push(&text),
-                    crate::monitor::Event::Status(text) => self.status = text,
+                    crate::monitor::Event::Status(text)
+                    | crate::monitor::Event::Connected(text)
+                    | crate::monitor::Event::Reconnecting(text)
+                    | crate::monitor::Event::Failed(text) => self.status = text,
                 }
             }
         }
@@ -1143,6 +1203,9 @@ impl App {
         let device = self.device.clone();
         let mut settings = self.settings.clone();
         // Preparation is read-only. Enter on the review screen confirms the upload.
+        if settings.protocol == Some(Protocol::Picoboot) && !settings.require_verify {
+            settings.protocol = None;
+        }
         settings.confirmed_erase = settings.erase == Erase::Chip;
         let sender = self.sender.clone();
         self.pending = self.pending.wrapping_add(1);
@@ -1498,9 +1561,7 @@ impl App {
             (Screen::Home, KeyCode::Char('r' | 'R')) => self.open_home_item(home::RESET),
             (Screen::Home, KeyCode::Char('x' | 'X')) => self.open_home_item(home::EXTRACT),
             (Screen::Home, KeyCode::Char('m' | 'M')) => self.open_home_item(home::MONITOR),
-            (Screen::Home, KeyCode::Char('b' | 'B')) => self.open_home_item(home::BOOTLOADER),
             (Screen::Home, KeyCode::Char('n' | 'N')) => self.open_home_item(home::RENAME),
-            (Screen::Home, KeyCode::Char('s' | 'S')) => self.open_home_item(home::SETTINGS),
             (Screen::Devices, KeyCode::Char('m' | 'M'))
                 if self.purpose == Purpose::Monitor && self.can_select_device() =>
             {
@@ -1606,6 +1667,13 @@ impl App {
                     Purpose::Rename => self.rename_device(),
                 }
             }
+            (Screen::Devices, KeyCode::Enter) if key.kind == KeyEventKind::Press => {
+                if let Some(device) = self.visible_devices().get(self.index).map(|d| (*d).clone())
+                    && let Some(issue) = device.access.first().cloned()
+                {
+                    self.wait_for_access(device, &issue, false);
+                }
+            }
             (Screen::Identify, KeyCode::Enter) if key.kind == KeyEventKind::Press => {
                 self.confirm_selected_device()
             }
@@ -1687,6 +1755,7 @@ impl App {
             }
             (Screen::Advanced, KeyCode::Char('u' | 'U')) if self.can_use_uf2() => {
                 self.settings.allow_unverified = !self.settings.allow_unverified;
+                self.settings.require_verify = !self.settings.allow_unverified;
                 self.settings.protocol = Some(if self.settings.allow_unverified {
                     Protocol::Uf2
                 } else {
@@ -1707,6 +1776,7 @@ impl App {
                         .position(|p| Some(*p) == self.settings.protocol);
                     let next = options[index.map_or(0, |i| (i + 1) % options.len())];
                     self.settings.protocol = Some(next);
+                    self.settings.require_verify = next == Protocol::Picoboot;
                     self.settings.allow_unverified = false;
                     if !self.can_edit_baud() {
                         self.settings.baud = None;
@@ -2391,6 +2461,12 @@ impl App {
                         Purpose::Rename => "[ENTER] Rename",
                         Purpose::McuInfo => "[ENTER] Read MCU",
                     });
+                } else if self
+                    .visible_devices()
+                    .get(self.index)
+                    .is_some_and(|d| !d.access.is_empty())
+                {
+                    keys.push("[ENTER] Setup instructions");
                 }
                 if self.can_select_device()
                     && matches!(
@@ -2649,7 +2725,9 @@ fn eligible_firmware(path: &Path, protocol: Option<Protocol>) -> bool {
         Some(Protocol::Picoboot) => ["uf2", "elf", "bin", "hex"]
             .iter()
             .any(|format| extension.eq_ignore_ascii_case(format)),
-        Some(Protocol::Esp) => extension.eq_ignore_ascii_case("bin"),
+        Some(Protocol::Esp) => {
+            extension.eq_ignore_ascii_case("bin") || extension.eq_ignore_ascii_case("json")
+        }
         _ => ["bin", "hex", "elf"]
             .iter()
             .any(|format| extension.eq_ignore_ascii_case(format)),
@@ -2826,6 +2904,36 @@ mod tests {
             })
             .collect();
         app
+    }
+
+    #[test]
+    fn setup_guidance_resumes_only_the_selected_attachment() {
+        let mut app = verification_app();
+        let other = app.devices[1].clone();
+        let mut selected = app.devices[0].clone();
+        let issue = devices::AccessIssue {
+            transport: devices::AccessTransport::Serial,
+            reason: devices::AccessReason::DriverMissing,
+            os_code: Some(28),
+            interface: None,
+            port: None,
+            message: "Run fff setup".into(),
+            windows_instance: None,
+        };
+        selected.access.push(issue.clone());
+        app.wait_for_access(selected.clone(), &issue, false);
+        app.devices = vec![other];
+        app.resume_after_setup();
+        assert!(app.waiting_for_access.is_some());
+        app.devices.push(selected.clone());
+        app.resume_after_setup();
+        assert!(app.waiting_for_access.is_some());
+        selected.access.clear();
+        app.devices[1] = selected.clone();
+        app.resume_after_setup();
+        assert!(app.waiting_for_access.is_none());
+        assert_eq!(app.device.as_ref().map(|d| &d.id), Some(&selected.id));
+        assert!(!app.operation_active());
     }
 
     fn klipper_due(device: &mut Device) {
@@ -3131,7 +3239,7 @@ mod tests {
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
-                        for item in home::ITEMS {
+                        for item in home::visible_items().map(|index| home::ITEMS[index]) {
                             assert!(rendered.contains(item), "Missing home item {item}");
                         }
                         if rows >= 25 {
@@ -3224,25 +3332,14 @@ mod tests {
     }
 
     #[test]
-    fn home_shows_upcoming_items_and_skips_them_during_selection() -> Result<()> {
+    fn home_hides_upcoming_items_and_selects_the_visible_row() -> Result<()> {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 11))?;
         terminal.draw(|frame| app.render_home_menu(frame, frame.area()))?;
         let buffer = terminal.backend().buffer();
-        for (row, label) in [
-            (home::BOOTLOADER + 1, "Flash Bootloader (Coming soon)"),
-            (home::SETTINGS + 1, "Settings (Coming soon)"),
-        ] {
-            let cells = &buffer.content[row * 40..(row + 1) * 40];
-            let line = cells.iter().map(|cell| cell.symbol()).collect::<String>();
-            let start = line[..line.find(label).unwrap()].chars().count();
-            assert!(
-                cells[start..start + label.len()]
-                    .iter()
-                    .all(|cell| cell.fg == MUTED)
-            );
-        }
+        let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(!rendered.contains("Flash Bootloader") && !rendered.contains("Settings"));
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         for (code, index) in [
@@ -3260,6 +3357,16 @@ mod tests {
             app.key(key(code));
             assert!(app.screen == Screen::Home);
             assert_eq!(app.index, index);
+            terminal.draw(|frame| app.render_home_menu(frame, frame.area()))?;
+            let selected = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(40)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .find(|row| row.contains('›'))
+                .unwrap();
+            assert!(selected.contains(home::ITEMS[index]));
         }
         for shortcut in ['b', 'B', 's', 'S'] {
             app.key(key(KeyCode::Char(shortcut)));
@@ -3293,8 +3400,7 @@ mod tests {
             .unwrap()
             + 1;
         for (row, name) in [
-            "Flash", "Reset", "Erase", "Extract", "Monitor", "BLoader", "Rename", "Info",
-            "Settings",
+            "Flash", "Reset", "Erase", "Extract", "Monitor", "Rename", "Info",
         ]
         .into_iter()
         .enumerate()
@@ -3303,6 +3409,11 @@ mod tests {
             assert_eq!(line, name);
         }
         assert!(lines.iter().all(|line| !line.contains("[ESC] Home")));
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("BLoader") && !line.contains("Settings"))
+        );
         Ok(())
     }
 

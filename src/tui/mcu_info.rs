@@ -1,5 +1,5 @@
 use super::*;
-use crate::flash::mcu_info::{Reading, Report};
+use crate::flash::mcu_info::{Reading, Report, display_value, field_label};
 use ratatui::text::Text;
 
 impl DetailPanel {
@@ -11,25 +11,9 @@ impl DetailPanel {
                 .map(|(label, value)| DetailRow::Field(label.into(), Text::raw(value.to_owned()))),
         );
         rows.push(DetailRow::Heading("Chip readings"));
-        const CHIP_SUMMARY_FIELDS: &[&str] = &[
-            "controller",
-            "controller_family",
-            "device_id",
-            "signature",
-            "revision",
-            "unique_id",
-            "flash_capacity_bytes",
-        ];
-        let mut readings: Vec<_> = report.readings().collect();
-        readings.sort_by_key(|(key, _)| {
-            CHIP_SUMMARY_FIELDS
-                .iter()
-                .position(|field| field == key)
-                .unwrap_or(CHIP_SUMMARY_FIELDS.len())
-        });
         rows.extend(
-            readings
-                .into_iter()
+            report
+                .readings()
                 .map(|(key, reading)| DetailRow::Field(field_label(key), reading_text(reading))),
         );
         let mut notices = report.notices().peekable();
@@ -47,32 +31,6 @@ impl DetailPanel {
             footer: report.restart_hint(),
         }
     }
-}
-
-fn field_label(key: &str) -> String {
-    let (key, unit) = key
-        .strip_suffix("_bytes")
-        .map_or((key, ""), |key| (key, " (bytes)"));
-    let label = key
-        .split('_')
-        .enumerate()
-        .map(|(index, word)| match word {
-            "adc" | "cpu" | "dfu" | "id" | "jedec" | "mac" | "otp" | "ram" | "rom" | "usb" => {
-                word.to_ascii_uppercase()
-            }
-            _ if word.ends_with("mhz") => format!("{} MHz", word.trim_end_matches("mhz")),
-            _ if index == 0 => {
-                let mut word = word.to_owned();
-                if let Some(first) = word.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                word
-            }
-            _ => word.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{label}{unit}")
 }
 
 fn reading_text(reading: &Reading) -> Text<'static> {
@@ -101,25 +59,6 @@ fn reading_text(reading: &Reading) -> Text<'static> {
             );
             text
         }
-    }
-}
-
-fn display_value(value: &serde_json::Value) -> String {
-    use serde_json::Value;
-    match value {
-        Value::String(value) => value.clone(),
-        Value::Bool(value) => if *value { "Yes" } else { "No" }.into(),
-        Value::Array(values) => values
-            .iter()
-            .map(display_value)
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(key, value)| format!("{}: {}", field_label(key), display_value(value)))
-            .collect::<Vec<_>>()
-            .join(" · "),
-        _ => value.to_string(),
     }
 }
 

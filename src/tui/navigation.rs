@@ -214,6 +214,7 @@ mod tests {
 
     fn failure() -> flash::Failure {
         flash::Failure {
+            remedy: None,
             kind: flash::FailureKind::Cancelled,
             message: "Operation stopped".into(),
             last_stage: None,
