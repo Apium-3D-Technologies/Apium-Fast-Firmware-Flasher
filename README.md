@@ -1,7 +1,7 @@
 ![ApiumLogo](doc/resource/apium_logo.png?raw=true)
 
 # Fast Firmware Flasher
-FFF is an offline command-line and terminal utility for flashing, identifying,
+`fff` is a command-line and terminal utility for flashing, identifying,
 erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
