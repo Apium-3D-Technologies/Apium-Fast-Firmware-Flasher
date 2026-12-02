@@ -18,8 +18,9 @@ curl -qfsSL --proto-redir '=https' https://raw.githubusercontent.com/Apium-3D-Te
 iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware-Kit/main/scripts/install.ps1 | iex
 ```
 
-Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
-On macOS and Linux, open a new terminal to load the PATH update. Run `fff version` or `fff --version` to check the installation.
+> [!WARNING]
+> Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
+> On macOS and Linux, open a new terminal to load the PATH update. Run `fff version` or `fff --version` to check the installation.
 
 
 ### Build
