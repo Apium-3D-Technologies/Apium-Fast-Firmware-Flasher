@@ -1,4 +1,4 @@
-![Fast Firmware Flasher logo](doc/resource/fff-logo.svg)
+![ApiumLogo](doc/resource/apium_logo.png?raw=true)
 
 # Fast Firmware Flasher
 FFF is an offline command-line and terminal utility for flashing, identifying,
@@ -6,7 +6,6 @@ erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
 ### Quick Install
-
 **Unix/Linux/macOS:**
 
 ```sh
@@ -20,25 +19,7 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware
 ```
 
 Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
-On macOS and Linux, open a new terminal to load the PATH update. Run `fff --version` to check the installation.
-
-
-### Quick start
-1. Connect the board and run `fff`.
-2. Select **Flash**, the device, and a local firmware image.
-3. Check the target, connection, and flash scope in the preview, then start.
-
-Use **MCU Info** to read chip identity, flash information, and supported status
-fields from a selected connection. Use **Erase** to remove an application with
-readback verification.
-Inspect the available transports in the [board list](doc/supported_devices.md).
-
-```sh
-fff detect
-fff mcu-info --device DEVICE_ID --allow-reset
-fff flash image.uf2 --board pico --dry-run
-fff erase --board pico --dry-run
-```
+On macOS and Linux, open a new terminal to load the PATH update. Run `fff version` or `fff --version` to check the installation.
 
 
 ### Build

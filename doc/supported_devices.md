@@ -3,8 +3,9 @@
 ```sh
 fff boards           # List all profiles
 fff boards pico-2-w  # Show one profile and its flash layout
-fff detect           # Find attached devices
-fff mcu-info --device DEVICE_ID --allow-reset --json
+fff list             # Show currently connected devices and their ports
+fff detect           # Wait for the next board you plug in or reconnect
+fff info --device DEVICE_ID --json
 ```
 
 | Family | Boards | Flash transport and formats |
@@ -14,13 +15,13 @@ fff mcu-info --device DEVICE_ID --allow-reset --json
 | AVR | ATmega168/328P/4809/2560/32U4 | External AVRDUDE programmer · BIN, HEX, ELF |
 | SAM3X8E | Arduino Due, both USB ports | SAM-BA · BIN, HEX, ELF |
 | STM32 | Blue Pill F103C8/CB, Black Pill F401CC/F411CE, Nucleo-F446RE, BTT Octopus v1.1 F446 | ROM UART, USB DFU, or SWD/JTAG, depending on profile · BIN, HEX, ELF |
-| ESP | ESP8266, ESP32, S2, S3, C3, C6, H2 | Serial ROM loader · BIN |
+| ESP | ESP8266, ESP32, S2, S3, C3, C6, H2 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
 
 - Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `fff boards <id>`.
 - Due uploads clear both flash banks. Confirm in the TUI or pass `--erase chip --yes`.
 - **MCU Info** displays live hardware readings with their sources. Supported fields depend on the connection. For example, STM32 DFU reports ROM flash geometry, while UART and debug probes can read the silicon ID. An AVR bootloader signature comes from the bootloader.
-- MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `--allow-reset` in the CLI to permit the interruption. On Arduino Due, select an already active SAM-BA connection.
+- MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `fff info --no-reset` to limit the read to an already active compatible ROM connection. On Arduino Due, select an already active SAM-BA connection.
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
 
 [Pico guide](pico.md) · [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)

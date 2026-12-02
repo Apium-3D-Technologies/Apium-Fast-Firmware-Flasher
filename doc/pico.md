@@ -5,17 +5,18 @@
 3. Use Picoboot for verified writes and erase. It needs USB access.
 
 ```sh
-fff flash blink.uf2 --board pico
-fff flash blink.bin --board pico-2-w --dry-run
-fff erase --board pico --yes
-fff bootloader --device DEVICE_ID --board pico
-fff reset --device DEVICE_ID --board pico
+fff flash pico blink.uf2
+fff flash pico blink.uf2 --require-verify
+fff flash pico-2-w blink.bin --dry-run
+fff erase pico --yes
+fff bootloader pico --device DEVICE_ID
+fff reset pico --device DEVICE_ID
 ```
 
 | Path | What to expect |
 | --- | --- |
 | Picoboot (default) | BIN, HEX, Arm ELF, or UF2. BIN defaults to `0x10000000`. FFF preserves neighboring bytes and verifies touched sectors. |
-| BOOTSEL drive | UF2 only. Choose **Allow unverified UF2** under **Advanced** or pass `--protocol uf2 --allow-unverified`. Touched sectors may lose neighboring data. |
+| BOOTSEL drive | UF2 with no device readback. FFF can use this path automatically for a compatible UF2 when Picoboot is unavailable. If selecting the drive explicitly, pass `--protocol uf2 --allow-unverified`. Use `--require-verify` to require device readback and disable this fallback. |
 | Erase | Application mode checks the profile range. `--mode full` requires measured or provisioned capacity. FFF reads back the erased range and leaves the MCU in BOOTSEL. |
 
 - Automatic entry uses the Pico SDK reset interface. Nano RP2040 Connect can also use 1200-baud entry.

@@ -1,13 +1,14 @@
 # Connection and recovery
 
 ```sh
-fff detect
+fff list
 fff doctor
 fff detect --active --device ID
 fff detect --active --device ID --board PROFILE --allow-reset
-fff flash image.bin --board PROFILE --dry-run
+fff flash PROFILE image.bin --dry-run
 ```
 
+- Run `fff list` for the current connections. To identify one board among several, start `fff detect` and reconnect only that board. Press Ctrl+C to stop waiting.
 - Passive USB discovery identifies connections. Shared bootloader IDs and generic USB-UART adapters need a board profile.
 - Active serial or debug identification with `fff detect` needs `--allow-reset`.
 - `--dry-run` with a profile checks the local image and memory plan without opening hardware. `--report FILE` writes a new JSON report.
@@ -34,15 +35,20 @@ fff bootloader --device ID
 
 **Rename Klipper Device** changes the USB product name stored on a supported board running Klipper. The supported connection is currently Arduino Due / SAM3X8E over Native USB. FFF pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
 
-**MCU Info** reads the hardware through the selected programming connection. For a Due, select an already active SAM-BA endpoint. Use these operations while the printer is idle.
+Use these operations while the printer is idle. MCU Info may reset the board or leave it in its bootloader. For a Due, select an already active SAM-BA endpoint. Add `--no-reset` to require an already active compatible ROM connection.
+
+```sh
+fff info BOARD
+fff info BOARD --no-reset
+```
 
 ## Erase
 
 ```sh
-fff erase --board arduino-due-programming --dry-run --json
-fff erase --board pico --yes
-fff erase --board esp32 --port COM4 --mode full --yes --report erase.json
-fff erase --board arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
+fff erase arduino-due-programming --dry-run --json
+fff erase pico --yes
+fff erase esp32 --port COM4 --mode full --yes --report erase.json
+fff erase arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
 ```
 
 | Mode | Effect |

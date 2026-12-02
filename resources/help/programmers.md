@@ -3,8 +3,8 @@
 ```sh
 fff programmers
 fff doctor
-fff flash app.hex --board atmega32u4 --protocol avr-programmer --programmer atmelice_isp --port usb:SERIAL --erase chip --yes
-fff flash app.elf --board stm32f411ce --protocol swd --probe VID:PID:SERIAL
+fff flash atmega32u4 app.hex --protocol avr-programmer --programmer atmelice_isp --port usb:SERIAL --erase chip --yes
+fff flash stm32f411ce app.elf --protocol swd --probe VID:PID:SERIAL
 ```
 
 - Check voltage, wiring, and OS drivers. Use a unique selector when several adapters are attached.
