@@ -19,8 +19,8 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware
 ```
 
 > [!WARNING]
-> Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
-> On macOS and Linux, open a new terminal to load the PATH update. Run `fff version` or `fff --version` to check the installation.
+> Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1) before running it.
+> The install commands will execute the scripts directly on your machine!
 
 
 ### Build
