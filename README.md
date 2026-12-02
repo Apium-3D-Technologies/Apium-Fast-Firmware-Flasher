@@ -44,4 +44,4 @@ To build from source follow the guide for your operating system:
 
 
 ### License
-`Apium Fast Firmware Flasher` is licensed under the [GNU General Public License, version 3 (GPL-3.0-only)](LICENSE). See the [third-party notices](resources/package/NOTICE.md).
+`Apium Fast Firmware Flasher` is licensed under the GNU General Public License, version 3 [(GPL-3.0-only)](LICENSE). See the [third-party notices](resources/package/NOTICE.md).
