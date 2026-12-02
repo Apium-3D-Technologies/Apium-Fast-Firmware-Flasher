@@ -4,11 +4,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use serialport::{DataBits, FlowControl, Parity, StopBits};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::{
     collections::VecDeque,
-    fs::OpenOptions,
-    io::{Read, Write},
+    fs::{File, OpenOptions},
+    io::{self, Write},
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
@@ -32,6 +32,8 @@ pub enum MonitorParity {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub baud: u32,
+    pub detect_baud: bool,
+    pub reconnect: Reconnect,
     pub data_bits: u8,
     pub stop_bits: u8,
     pub parity: MonitorParity,
@@ -47,6 +49,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             baud: 115200,
+            detect_baud: false,
+            reconnect: Reconnect::Attachment,
             data_bits: 8,
             stop_bits: 1,
             parity: MonitorParity::None,
@@ -61,9 +65,19 @@ impl Default for Options {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconnect {
+    Off,
+    Attachment,
+    Device,
+}
+
 pub enum Event {
     Data(String),
     Status(String),
+    Connected(String),
+    Reconnecting(String),
+    Failed(String),
 }
 enum Command {
     Send(Vec<u8>),
@@ -113,7 +127,7 @@ impl Monitor {
                 commands_rx,
                 log,
             ) {
-                let _ = events_tx.try_send(Event::Status(format!("Monitor stopped: {error:#}")));
+                let _ = events_tx.try_send(Event::Failed(format!("Monitor stopped: {error:#}")));
             }
         });
         Ok(Self {
@@ -149,6 +163,7 @@ impl Monitor {
             .try_send(Command::Baud(baud))
             .context("Monitor command queue is full or closed")?;
         self.options.baud = baud;
+        self.options.detect_baud = false;
         Ok(())
     }
     pub fn set_log(&mut self, path: Option<PathBuf>) -> Result<()> {
@@ -183,83 +198,81 @@ fn receive(
     commands: Receiver<Command>,
     mut log: Option<std::fs::File>,
 ) -> Result<()> {
-    let mut current = target.clone();
-    let mut port: Option<Box<dyn serialport::SerialPort>> = None;
+    let data_bits = match options.data_bits {
+        5 => DataBits::Five,
+        6 => DataBits::Six,
+        7 => DataBits::Seven,
+        8 => DataBits::Eight,
+        _ => bail!("Data bits must be 5 to 8"),
+    };
+    let mut connection: Option<Connection> = None;
+    let mut opened = false;
     let mut retry = Instant::now();
     let mut dropped = 0u64;
     let mut bytes = [0; 4096];
     let mut decoder = Decoder::default();
     while !cancel.requested() {
         while let Ok(command) = commands.try_recv() {
-            apply_command(command, &mut options, &mut port, &mut log, events)?;
+            let sending = matches!(command, Command::Send(_));
+            if let Err(error) =
+                apply_command(command, &mut options, connection.as_mut(), &mut log, events)
+            {
+                if !sending {
+                    return Err(error);
+                }
+                connection = None;
+                disconnected(&target, options.reconnect, events, &error)?;
+            }
         }
-        if port.is_none() {
+        if connection.is_none() {
             if Instant::now() < retry {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
             retry = Instant::now() + Duration::from_millis(500);
-            if !target.id.starts_with("explicit:") {
-                let snapshot = devices::scan()?;
-                let candidates: Vec<_> = snapshot
-                    .into_iter()
-                    .filter(|d| reconnects(&target, d))
-                    .collect();
-                let [device] = candidates.as_slice() else {
-                    continue;
-                };
-                current = device.clone();
-            }
-            let path = current
-                .serial_path()?
-                .to_str()
-                .context("Unsupported port path")?;
-            match serialport::new(path, options.baud)
-                .timeout(Duration::from_millis(100))
-                .data_bits(match options.data_bits {
-                    5 => DataBits::Five,
-                    6 => DataBits::Six,
-                    7 => DataBits::Seven,
-                    8 => DataBits::Eight,
-                    _ => bail!("Data bits must be 5 to 8"),
-                })
-                .stop_bits(if options.stop_bits == 2 {
-                    StopBits::Two
-                } else {
-                    StopBits::One
-                })
-                .parity(match options.parity {
-                    MonitorParity::None => Parity::None,
-                    MonitorParity::Even => Parity::Even,
-                    MonitorParity::Odd => Parity::Odd,
-                })
-                .flow_control(FlowControl::None)
-                .dtr_on_open(options.dtr)
-                .open()
-            {
-                Ok(mut connected) => {
-                    connected.write_request_to_send(options.rts)?;
-                    port = Some(connected);
+            match find_target(&target, options.reconnect, opened).and_then(|current| {
+                let current = current.context("Waiting for the selected serial device")?;
+                Connection::open(&target, &current, &options, data_bits)
+            }) {
+                Ok(connected) => {
+                    opened = true;
                     decoder = Decoder::default();
-                    let _ = events.try_send(Event::Status(format!(
-                        "Connected · {path} · {} baud",
-                        options.baud
-                    )));
+                    if connected.probe.is_some() {
+                        let _ = events.try_send(Event::Status(format!(
+                            "Detecting baud rate on {} from incoming text",
+                            connected.path.display()
+                        )));
+                    } else {
+                        connected.announce(events, options.baud);
+                    }
+                    connection = Some(connected);
                 }
                 Err(error) => {
-                    let _ = events.try_send(Event::Status(format!("Waiting for port: {error}")));
+                    let _ = events.try_send(Event::Reconnecting(format!("{error:#}")));
                     continue;
                 }
             }
         }
-        let connected = port.as_mut().unwrap();
+        let connected = connection.as_mut().unwrap();
         match connected.read(&mut bytes) {
-            Ok(0) => {}
             Ok(count) => {
-                let text = if options.hex {
-                    bytes[..count].iter().map(|b| format!("{b:02X} ")).collect()
+                let sample = if let Some(probe) = connected.probe.as_mut() {
+                    if !probe.observe(&bytes[..count]) {
+                        continue;
+                    }
+                    options.baud = probe.rate();
+                    connected.announce(events, options.baud);
+                    connected.probe.take()
                 } else {
-                    decoder.decode(&bytes[..count])
+                    None
+                };
+                let received = sample
+                    .as_ref()
+                    .map_or(&bytes[..count], |probe| probe.sample.as_slice());
+                let text = if options.hex {
+                    received.iter().map(|b| format!("{b:02X} ")).collect()
+                } else {
+                    decoder.decode(received)
                 };
                 let text = if options.timestamps {
                     format!(
@@ -288,20 +301,13 @@ fn receive(
             Err(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::Interrupted
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
                 ) => {}
             Err(error) => {
-                port = None;
-                if target.id.starts_with("explicit:") {
-                    bail!(
-                        "Port disconnected: {error}. Select the device again; this path has no USB identity for safe reconnect"
-                    );
-                }
-                let _ = events.try_send(Event::Status(format!(
-                    "Disconnected: {error}. Waiting for the same device"
-                )));
+                connection = None;
+                disconnected(&target, options.reconnect, events, &error)?;
             }
         }
     }
@@ -311,29 +317,188 @@ fn receive(
     Ok(())
 }
 
+struct Connection {
+    port: Box<dyn SerialPort>,
+    path: PathBuf,
+    probe: Option<BaudProbe>,
+    _lock: Option<File>,
+}
+
+impl Connection {
+    fn open(
+        target: &Device,
+        current: &Device,
+        options: &Options,
+        data_bits: DataBits,
+    ) -> Result<Self> {
+        let path = current.serial_path()?;
+        let same_lock = match (&target.location, &current.location) {
+            (None, None) => target.matches_port(path),
+            (original, current) => original == current,
+        };
+        let lock = if same_lock {
+            None
+        } else {
+            Some(flash::lock_target(
+                current,
+                crate::boards::Protocol::Stk500v1,
+            )?)
+        };
+        let mut port = serialport::new(
+            path.to_str().context("Unsupported port path")?,
+            options.baud,
+        )
+        .timeout(Duration::from_millis(100))
+        .data_bits(data_bits)
+        .stop_bits(if options.stop_bits == 2 {
+            StopBits::Two
+        } else {
+            StopBits::One
+        })
+        .parity(match options.parity {
+            MonitorParity::None => Parity::None,
+            MonitorParity::Even => Parity::Even,
+            MonitorParity::Odd => Parity::Odd,
+        })
+        .flow_control(FlowControl::None)
+        .dtr_on_open(options.dtr)
+        .open()
+        .with_context(|| format!("Waiting for port {}", path.display()))?;
+        port.write_request_to_send(options.rts)
+            .with_context(|| format!("Could not set RTS on {}", path.display()))?;
+        Ok(Self {
+            port,
+            path: path.to_owned(),
+            probe: options.detect_baud.then(|| BaudProbe::new(options.baud)),
+            _lock: lock,
+        })
+    }
+
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if let Some(probe) = self.probe.as_mut()
+            && probe.advance(Instant::now(), |baud| self.port.set_baud_rate(baud).is_ok())
+        {
+            self.port.clear(ClearBuffer::Input)?;
+        }
+        match self.port.read(bytes)? {
+            0 => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Serial port closed",
+            )),
+            count => Ok(count),
+        }
+    }
+
+    fn announce(&self, events: &SyncSender<Event>, baud: u32) {
+        let _ = events.try_send(Event::Connected(format!(
+            "Connected · {} · {baud} baud",
+            self.path.display()
+        )));
+    }
+}
+
+fn disconnected(
+    target: &Device,
+    reconnect: Reconnect,
+    events: &SyncSender<Event>,
+    error: &dyn std::fmt::Display,
+) -> Result<()> {
+    match reconnect {
+        Reconnect::Off => bail!("Port disconnected: {error}"),
+        Reconnect::Attachment if target.id.starts_with("explicit:") => {
+            bail!("Port disconnected: {error}. Select the device again.")
+        }
+        _ => {}
+    }
+    let _ = events.try_send(Event::Reconnecting(format!(
+        "Disconnected: {error}. Waiting for the same device"
+    )));
+    Ok(())
+}
+
+fn find_target(target: &Device, reconnect: Reconnect, opened: bool) -> Result<Option<Device>> {
+    if target.id.starts_with("explicit:") {
+        return Ok(Some(target.clone()));
+    }
+    let snapshot = devices::scan()?;
+    if !opened && let Ok(current) = target.revalidate(&snapshot) {
+        return Ok(Some(current));
+    }
+    Ok(match reconnect {
+        Reconnect::Off => None,
+        Reconnect::Attachment => unique(snapshot.into_iter().filter(|d| reconnects(target, d))),
+        Reconnect::Device => restore_target(target, &snapshot),
+    })
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn restore_target(target: &Device, snapshot: &[Device]) -> Option<Device> {
+    let path = target.serial_path().ok()?;
+    unique(snapshot.iter().filter_map(|device| {
+        if device.boot_protocol.is_some() || target.vid != device.vid || target.pid != device.pid {
+            return None;
+        }
+        let same_device = match (&target.serial, &target.location) {
+            (Some(serial), _) => device.serial.as_ref() == Some(serial),
+            (None, Some(location)) => {
+                device.serial.is_none()
+                    && device.location.as_ref() == Some(location)
+                    && device.usb_revision == target.usb_revision
+            }
+            (None, None) => device.id == target.id && device.matches_port(path),
+        };
+        if !same_device {
+            return None;
+        }
+        let port = if let Some(interface) = target.interfaces.get(path) {
+            unique(
+                device
+                    .ports
+                    .iter()
+                    .filter(|port| device.interfaces.get(*port) == Some(interface)),
+            )?
+        } else if let [port] = device.ports.as_slice() {
+            port
+        } else {
+            device.ports.iter().find(|port| *port == path)?
+        };
+        let mut current = device.clone();
+        current.ports = vec![port.clone()];
+        Some(current)
+    }))
+}
+
 fn apply_command(
     command: Command,
     options: &mut Options,
-    port: &mut Option<Box<dyn serialport::SerialPort>>,
+    connection: Option<&mut Connection>,
     log: &mut Option<std::fs::File>,
     events: &SyncSender<Event>,
 ) -> Result<()> {
     match command {
         Command::Send(bytes) => {
-            if let Some(port) = port.as_mut() {
-                port.write_all(&bytes)?;
+            if let Some(connection) = connection.filter(|connection| connection.probe.is_none()) {
+                connection.port.write_all(&bytes)?;
             } else {
                 let _ = events.try_send(Event::Status(
-                    "Not connected; input discarded instead of replaying after reconnect".into(),
+                    "Serial port is not ready; input discarded".into(),
                 ));
             }
         }
         Command::Hex(hex) => options.hex = hex,
         Command::Baud(baud) => {
-            if let Some(port) = port.as_mut() {
-                port.set_baud_rate(baud)?;
+            if let Some(connection) = connection {
+                connection.port.set_baud_rate(baud)?;
+                if connection.probe.take().is_some() {
+                    connection.announce(events, baud);
+                }
             }
             options.baud = baud;
+            options.detect_baud = false;
         }
         Command::Log(file) => {
             if let Some(log) = log.as_mut() {
@@ -354,6 +519,84 @@ pub fn reconnects(original: &Device, candidate: &Device) -> bool {
         && original.pid == candidate.pid
         && original.serial == candidate.serial
         && (original.serial.is_some() || original.same_attachment(candidate))
+}
+
+// Do not probe 1200 baud: some native USB boards use that line coding to enter a bootloader.
+const BAUD_RATES: &[u32] = &[
+    115200, 9600, 57600, 38400, 19200, 230400, 250000, 74880, 460800, 921600, 500000, 1000000,
+    2000000, 4800, 2400,
+];
+const BAUD_SAMPLE_WINDOW: Duration = Duration::from_millis(1200);
+const MAX_BAUD_SAMPLE: usize = 4096;
+
+struct BaudProbe {
+    rates: Vec<u32>,
+    index: usize,
+    deadline: Instant,
+    sample: Vec<u8>,
+}
+
+impl BaudProbe {
+    fn new(preferred: u32) -> Self {
+        Self {
+            rates: std::iter::once(preferred)
+                .chain(BAUD_RATES.iter().copied().filter(|rate| *rate != preferred))
+                .collect(),
+            index: 0,
+            deadline: Instant::now() + BAUD_SAMPLE_WINDOW,
+            sample: Vec::new(),
+        }
+    }
+
+    fn rate(&self) -> u32 {
+        self.rates[self.index]
+    }
+
+    fn advance(&mut self, now: Instant, mut set_rate: impl FnMut(u32) -> bool) -> bool {
+        if now < self.deadline {
+            return false;
+        }
+        self.sample.clear();
+        self.deadline = now + BAUD_SAMPLE_WINDOW;
+        for offset in 1..self.rates.len() {
+            let next = (self.index + offset) % self.rates.len();
+            if set_rate(self.rates[next]) {
+                self.index = next;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn observe(&mut self, bytes: &[u8]) -> bool {
+        if self.sample.len() + bytes.len() > MAX_BAUD_SAMPLE {
+            self.sample.clear();
+        }
+        self.sample.extend_from_slice(bytes);
+        let text = match std::str::from_utf8(&self.sample) {
+            Ok(text) => text,
+            Err(error) if error.error_len().is_none() => {
+                // A code point split across reads does not invalidate the preceding text.
+                std::str::from_utf8(&self.sample[..error.valid_up_to()]).unwrap()
+            }
+            Err(_) => return false,
+        };
+        let mut alphanumeric = text.chars().filter(|character| character.is_alphanumeric());
+        let Some(first) = alphanumeric.next() else {
+            return false;
+        };
+        alphanumeric.clone().count() >= 3
+            && alphanumeric.any(|character| character != first)
+            && text.chars().count() >= 8
+            && text.chars().all(|character| {
+                !character.is_control() || matches!(character, '\r' | '\n' | '\t' | '\x1b')
+            })
+            && text
+                .trim_end_matches('\x1b')
+                .split('\x1b')
+                .skip(1)
+                .all(|part| part.starts_with('['))
+    }
 }
 
 #[derive(Default)]
@@ -437,16 +680,100 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baud_probe_skips_unsupported_rates_and_discards_samples_when_switching() {
+        let mut probe = BaudProbe::new(115200);
+        assert!(!probe.observe(b"old"));
+        let deadline = probe.deadline;
+        assert!(!probe.advance(deadline - Duration::from_millis(1), |_| unreachable!()));
+        let mut attempted = Vec::new();
+        assert!(probe.advance(deadline, |baud| {
+            attempted.push(baud);
+            baud == 57600
+        }));
+        assert_eq!(attempted, [9600, 57600]);
+        assert_eq!(probe.rate(), 57600);
+        assert!(probe.sample.is_empty());
+        assert!(probe.observe(b"Boot completed"));
+    }
+
+    #[test]
+    fn baud_probe_requires_text_and_keeps_the_bytes_that_identified_the_rate() {
+        let mut probe = BaudProbe::new(57600);
+        assert_eq!(probe.rate(), 57600);
+        assert_eq!(probe.rates.iter().filter(|&&rate| rate == 57600).count(), 1);
+        assert!(!probe.rates.contains(&1200));
+        assert!(!probe.observe(&[0x00, 0xff, 0x80, b'\n']));
+
+        let mut probe = BaudProbe::new(9600);
+        assert!(!probe.observe(b"xxxxxxxxxxxx"));
+
+        let mut probe = BaudProbe::new(9600);
+        assert!(!probe.observe(b"Temp"));
+        assert!(probe.observe(b"eratur 22 \xc2"));
+        assert_eq!(probe.sample, b"Temperatur 22 \xc2");
+
+        let mut probe = BaudProbe::new(115200);
+        assert!(probe.observe(b"\x1b[32mBoot complete\x1b[0m\r\n"));
+    }
+
+    #[test]
+    fn restore_follows_the_selected_usb_interface_across_port_changes() {
+        let target = Device {
+            serial: Some("A".into()),
+            vid: Some(0x0403),
+            pid: Some(0x6010),
+            location: Some("usb:1:2".into()),
+            ports: vec!["old".into()],
+            interfaces: [("old".into(), 1)].into(),
+            ..Device::default()
+        };
+        let mut device = Device {
+            location: Some("usb:1:3".into()),
+            ports: vec!["other".into(), "new".into()],
+            interfaces: [("other".into(), 0), ("new".into(), 1)].into(),
+            ..target.clone()
+        };
+        let selected = restore_target(&target, std::slice::from_ref(&device)).unwrap();
+        assert_eq!(selected.ports, vec![PathBuf::from("new")]);
+        assert!(restore_target(&target, &[device.clone(), device.clone()]).is_none());
+        device.boot_protocol = Some(crate::boards::Protocol::Avr109);
+        assert!(restore_target(&target, std::slice::from_ref(&device)).is_none());
+        device.boot_protocol = None;
+        device.serial = Some("B".into());
+        assert!(restore_target(&target, &[device]).is_none());
+    }
+
+    #[test]
+    fn restore_uses_the_usb_socket_when_the_device_has_no_serial_number() {
+        let target = Device {
+            vid: Some(0x1a86),
+            pid: Some(0x7523),
+            location: Some("usb:1:2".into()),
+            attachment: "old-attachment".into(),
+            ports: vec!["old".into()],
+            ..Device::default()
+        };
+        let mut current = Device {
+            attachment: "new-attachment".into(),
+            ports: vec!["new".into()],
+            ..target.clone()
+        };
+        assert!(restore_target(&target, std::slice::from_ref(&current)).is_some());
+        current.location = Some("usb:1:3".into());
+        assert!(restore_target(&target, &[current]).is_none());
+    }
+
     #[test]
     fn disconnected_input_is_discarded_and_display_changes_do_not_open_ports() {
         let (events, receiver) = mpsc::sync_channel(8);
         let mut options = Options::default();
-        let mut port = None;
         let mut log = None;
         apply_command(
             Command::Send(b"reboot\n".to_vec()),
             &mut options,
-            &mut port,
+            None,
             &mut log,
             &events,
         )
@@ -454,23 +781,8 @@ mod tests {
         assert!(
             matches!(receiver.try_recv().unwrap(),Event::Status(text) if text.contains("discarded"))
         );
-        apply_command(
-            Command::Hex(true),
-            &mut options,
-            &mut port,
-            &mut log,
-            &events,
-        )
-        .unwrap();
-        apply_command(
-            Command::Baud(921600),
-            &mut options,
-            &mut port,
-            &mut log,
-            &events,
-        )
-        .unwrap();
-        assert!(port.is_none());
+        apply_command(Command::Hex(true), &mut options, None, &mut log, &events).unwrap();
+        apply_command(Command::Baud(921600), &mut options, None, &mut log, &events).unwrap();
         assert!(options.hex);
         assert_eq!(options.baud, 921600);
     }
