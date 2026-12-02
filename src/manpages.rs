@@ -129,40 +129,89 @@ fn user_directory() -> Result<PathBuf> {
 /// Shared by the runtime updater and release packaging.
 pub fn generate(out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
-    let mut cli = Cli::command();
+    let mut cli = Cli::command().disable_help_subcommand(true);
     cli.build();
     render_command(cli, "fff".into(), out)
 }
 
-fn render_command(command: clap::Command, name: String, out: &Path) -> Result<()> {
+fn render_command(mut command: clap::Command, name: String, out: &Path) -> Result<()> {
     let children: Vec<_> = command
         .get_subcommands()
         .filter(|child| !child.is_hide_set() && child.get_name() != "help")
         .cloned()
         .collect();
-    let mut page = Vec::new();
+    let examples = command
+        .get_after_long_help()
+        .or_else(|| command.get_after_help())
+        .and_then(|help| {
+            help.to_string()
+                .strip_prefix("Examples\n")
+                .map(str::to_owned)
+        });
+    if examples.is_some() {
+        command = command
+            .after_long_help(clap::builder::Resettable::Reset)
+            .after_help(clap::builder::Resettable::Reset);
+    }
+    let usage = command.render_usage().to_string();
+    let mut generated = Vec::new();
     clap_mangen::Man::new(command.display_name(&name))
         .title(&name)
         .source(format!("fff {VERSION}"))
         .manual("User Commands")
-        .render(&mut page)?;
-    if name == "fff" {
-        writeln!(
-            page,
-            r".SH SEE ALSO
-.BR fff-detect (1),
-.BR fff-mcu-info (1),
-.BR fff-flash (1),
-.BR fff-alias (1),
-.BR fff-guide (1)"
-        )?;
+        .render(&mut generated)?;
+    let generated = String::from_utf8(generated)?;
+    let mut page = Vec::with_capacity(generated.len());
+    // Use the CLI grammar, including required option operands and usage overrides.
+    if let Some((header, body)) = generated.split_once(".SH SYNOPSIS\n")
+        && let Some((_, description)) = body.split_once(".SH DESCRIPTION\n")
+        && let Some(usage) = usage.strip_prefix("Usage: ")
+    {
+        page.write_all(header.as_bytes())?;
+        writeln!(page, ".SH SYNOPSIS")?;
+        write_command_lines(&mut page, usage)?;
+        writeln!(page, ".SH DESCRIPTION")?;
+        page.write_all(description.as_bytes())?;
     } else {
-        writeln!(
-            page,
-            r".SH SEE ALSO
-.BR fff (1),
-.BR fff-guide (1)"
-        )?;
+        page.extend_from_slice(generated.as_bytes());
+    }
+    if let Some(examples) = examples {
+        writeln!(page, ".SH EXAMPLES\n.RS")?;
+        write_command_lines(&mut page, &examples)?;
+        writeln!(page, ".RE")?;
+    }
+    let related: &[&str] = match name.as_str() {
+        "fff" => &[
+            "fff-list",
+            "fff-detect",
+            "fff-info",
+            "fff-flash",
+            "fff-erase",
+            "fff-reset",
+            "fff-extract",
+            "fff-rename",
+            "fff-setup",
+            "fff-guide",
+        ],
+        "fff-list" => &["fff", "fff-detect", "fff-boards", "fff-info"],
+        "fff-detect" => &["fff", "fff-list", "fff-info", "fff-doctor"],
+        "fff-info" | "fff-mcu-info" => &["fff", "fff-list", "fff-boards", "fff-doctor"],
+        "fff-flash" | "fff-erase" | "fff-reset" | "fff-extract" => &[
+            "fff",
+            "fff-list",
+            "fff-detect",
+            "fff-boards",
+            "fff-info",
+            "fff-guide",
+        ],
+        "fff-rename" => &["fff", "fff-list", "fff-alias-set"],
+        "fff-setup" | "fff-doctor" => &["fff", "fff-list", "fff-guide"],
+        _ => &["fff", "fff-guide"],
+    };
+    writeln!(page, ".SH SEE ALSO")?;
+    for (index, related_name) in related.iter().enumerate() {
+        let separator = if index + 1 == related.len() { "" } else { "," };
+        writeln!(page, ".BR {related_name} (1){separator}")?;
     }
     let destination = out.join(format!("{name}.1"));
     if fs::read(&destination).ok().as_deref() != Some(page.as_slice()) {
@@ -175,6 +224,15 @@ fn render_command(command: clap::Command, name: String, out: &Path) -> Result<()
         render_command(child, child_name, out)?;
     }
     Ok(())
+}
+
+fn write_command_lines(out: &mut impl Write, commands: &str) -> std::io::Result<()> {
+    writeln!(out, ".nf")?;
+    for line in commands.lines() {
+        let line = line.trim_start().replace('\\', r"\e").replace('-', r"\-");
+        writeln!(out, r"\&{line}")?;
+    }
+    writeln!(out, ".fi")
 }
 
 #[cfg(test)]
@@ -195,6 +253,53 @@ mod tests {
         let modified = fs::metadata(&root)?.modified()?;
         generate(directory.path())?;
         assert_eq!(fs::metadata(&root)?.modified()?, modified);
+        Ok(())
+    }
+
+    #[test]
+    fn manuals_show_current_command_forms_and_keep_examples_on_separate_lines() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        generate(directory.path())?;
+        let read = |name| fs::read_to_string(directory.path().join(format!("{name}.1")));
+
+        let root = read("fff")?;
+        assert!(!root.contains('\x1b'));
+        assert!(read("fff-version")?.contains("installed FFF version"));
+        assert!(root.contains(".BR fff-list (1)") && root.contains(".BR fff-detect (1)"));
+        let list = read("fff-list")?;
+        assert!(list.contains(r"\&fff list \-\-json"));
+        assert!(list.contains(".BR fff-detect (1)"));
+        let detect = read("fff-detect")?;
+        assert!(!detect.contains('\x1b'));
+        assert!(detect.contains("unplug") && detect.contains("Ctrl+C"));
+        assert!(detect.contains(r"\&fff detect \-\-raw\-output \-\-timeout 10000"));
+        assert!(detect.contains("124"));
+        assert!(detect.contains(".BR fff-list (1)"));
+        assert!(root.contains(".BR fff-info (1)"));
+        assert!(!root.contains("fff-help"));
+        assert!(!root.contains(r"fff\-help"));
+
+        let info = read("fff-info")?;
+        assert!(info.contains(r"\&fff info [OPTIONS] [BOARD]"));
+        let examples = info.split_once(".SH EXAMPLES\n.RS\n.nf\n").unwrap().1;
+        assert!(
+            examples
+                .lines()
+                .any(|line| line == r"\&fff info ARDUINO\-UNO\-R3")
+        );
+        assert!(
+            examples
+                .lines()
+                .any(|line| line == r"\&fff info \-\-auto \-\-no\-reset")
+        );
+        assert!(!info.contains(r"\-\-allow\-reset"));
+
+        let flash = read("fff-flash")?;
+        assert!(flash.contains(".SH SYNOPSIS\n.nf\n\\&fff flash [OPTIONS] <BOARD> <FIRMWARE>\n"));
+        assert!(flash.contains(r"\&fff flash [OPTIONS] \-\-segment <ADDRESS=FILE>..."));
+        assert!(flash.contains(r"\&fff flash pico blink.uf2 \-\-dry\-run"));
+        let alias = read("fff-alias-set")?;
+        assert!(alias.contains(r"\&fff alias set [OPTIONS] \-\-device <DEVICE> <NAME>"));
         Ok(())
     }
 }

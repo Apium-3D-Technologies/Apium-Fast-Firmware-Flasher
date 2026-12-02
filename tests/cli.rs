@@ -54,7 +54,7 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         .unwrap();
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
-    assert!(help.contains("Usage: fff"));
+    assert!(help.contains("Usage: fff [OPTIONS] [COMMAND]"));
     assert!(help.contains("Fast Firmware Flasher"));
     assert!(output.stderr.is_empty());
     assert!(!manuals.join("fff.1").exists());
@@ -80,6 +80,7 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     );
     assert!(manuals.join("fff-alias-rename.1").is_file());
     assert!(manuals.join("fff-mcu-info.1").is_file());
+    assert!(manuals.join("fff-info.1").is_file());
 }
 
 #[test]
@@ -105,7 +106,12 @@ fn legacy_aliases_are_used_until_the_first_edit_under_fff() {
 
     assert!(alias(&["list"]).contains("workbench"));
     alias(&["rename", "workbench", "bench"]);
-    assert!(alias(&["list"]).starts_with("bench "));
+    assert!(
+        alias(&["list"])
+            .lines()
+            .any(|line| line.contains("│ bench "))
+    );
+    assert_eq!(alias(&["list", "--concise"]).trim(), "bench");
     assert!(directory.path().join("fff/aliases.toml").is_file());
     assert_eq!(
         std::fs::read_to_string(legacy.join("aliases.toml")).unwrap(),
@@ -122,6 +128,18 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
         String::from_utf8_lossy(&version.stdout).trim(),
         format!("fff {}", env!("CARGO_PKG_VERSION"))
     );
+    for args in [
+        vec!["version"],
+        vec!["-V"],
+        vec!["--json", "version"],
+        vec!["version", "--json"],
+        vec!["--version", "--json"],
+    ] {
+        let alias = Command::new(app).args(args).output().unwrap();
+        assert_eq!(alias.status, version.status);
+        assert_eq!(alias.stdout, version.stdout);
+        assert_eq!(alias.stderr, version.stderr);
+    }
 
     let help = Command::new(app)
         .args(["flash", "--help"])
@@ -129,15 +147,451 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("fff flash"));
+    assert!(help.contains("fff flash [OPTIONS] <BOARD> <FIRMWARE>"));
+    assert!(help.contains("fff flash pico blink.uf2 --dry-run"));
     assert!(help.contains("--allow-unverified"));
+    assert!(help.contains("--force"));
     assert!(help.contains("jtag2updi"));
     assert!(help.contains("fff guide offsets"));
 }
 
 #[test]
+fn redirected_help_is_plain_even_if_the_parent_forces_color() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["help"],
+        vec!["help", "detect"],
+        vec!["detect", "--help"],
+        vec!["version", "--help"],
+    ] {
+        let output = Command::new(app)
+            .args(&args)
+            .env_remove("NO_COLOR")
+            .env("CLICOLOR_FORCE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains("Usage:"));
+        assert!(!help.contains('\x1b') && !help.contains('⠉'));
+        if args.len() == 1 {
+            assert!(help.contains("Run fff to open the interactive tui.  Use fff list to see connected micro-controllers."));
+            assert!(help.contains(
+                "Use fff help <command> for options and fff guide permissions for device setup."
+            ));
+            assert!(!help.lines().any(|line| line.trim() == "Examples"));
+        }
+    }
+}
+
+#[test]
+fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let run = |args: &[&str]| {
+        let output = Command::new(app)
+            .args(args)
+            .env_remove("NO_COLOR")
+            .env("CLICOLOR_FORCE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains('\x1b'));
+        text
+    };
+    let board = run(&["boards", "pico"]);
+    assert!(board.starts_with('╭'));
+    assert!(
+        board
+            .lines()
+            .any(|line| line.contains("│ MCU") && line.contains("│ rp2040"))
+    );
+    assert!(
+        board
+            .lines()
+            .any(|line| line.contains("│ Protocol") && line.contains("│ uf2"))
+    );
+    let catalog = run(&["boards"]);
+    assert!(catalog.starts_with('╭') && catalog.contains("Board profile"));
+    assert!(catalog.contains("arduino-mega-2560"));
+    let preview = run(&["erase", "arduino-uno-r3", "--dry-run"]);
+    assert!(preview.starts_with('╭') && preview.contains("Erase preview"));
+    assert!(preview.contains("0x00000000..0x00007e00"));
+    assert!(serde_json::from_str::<Value>(&preview).is_err());
+    let image = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
+    std::fs::write(image.path(), [0x42; 256]).unwrap();
+    let preview = run(&["flash", "pico", image.path().to_str().unwrap(), "--dry-run"]);
+    assert!(preview.starts_with('╭') && preview.contains("Flash preview"));
+    assert!(preview.contains("0x10000000..0x10000100"));
+    assert!(serde_json::from_str::<Value>(&preview).is_err());
+    let doctor = run(&["doctor"]);
+    assert!(doctor.starts_with('╭') && doctor.contains("Connection diagnostics"));
+    let setup = run(&["setup", "--check", "--offline"]);
+    assert!(setup.starts_with('╭') && setup.contains("Host setup"));
+    let guide = run(&["guide", "monitor"]);
+    assert!(guide.starts_with('╭') && guide.contains("Serial monitor"));
+    assert!(guide.contains("fff monitor --port COM4"));
+    let list = run(&["list"]);
+    assert!(list.starts_with('╭'));
+    let header = list.lines().nth(1).unwrap();
+    assert_eq!(
+        header
+            .trim_matches('│')
+            .split('│')
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["Device ID", "Device", "Endpoint", "Board profile"]
+    );
+    let json: Value =
+        serde_json::from_str(&run(&["erase", "arduino-uno-r3", "--dry-run", "--json"])).unwrap();
+    assert_eq!(json["result"]["ranges"][0]["end"], 32256);
+}
+
+#[test]
+fn global_concise_output_is_brief_and_json_remains_explicit() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for args in [
+        ["--concise", "boards", "arduino-mega-2560"],
+        ["boards", "arduino-mega-2560", "--concise"],
+    ] {
+        let output = Command::new(app)
+            .args(args)
+            .env("CLICOLOR_FORCE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "arduino-mega-2560  atmega2560  stk500v2"
+        );
+    }
+    let output = Command::new(app)
+        .args(["erase", "--concise", "pico", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains("pico"));
+    assert!(!text.contains(char::from(27)));
+    let output = Command::new(app)
+        .args(["boards", "pico", "--concise", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["result"]["id"], "pico");
+}
+
+#[test]
+fn unattended_flags_bypass_confirmation_but_keep_validation_and_timeouts() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let args = ["erase", "--board", "fff-test-unknown-board", "--json"];
+    let unconfirmed = Command::new(app).args(args).output().unwrap();
+    let report: Value = serde_json::from_slice(&unconfirmed.stdout).unwrap();
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--yes")
+    );
+    for flag in ["--nqa", "--no-questions-asked", "--force"] {
+        let output = Command::new(app).arg(flag).args(args).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unknown board profile")
+        );
+        assert!(output.stderr.is_empty());
+    }
+
+    let detect = Command::new(app)
+        .args(["detect", "--force", "--concise", "--timeout", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(detect.status.code(), Some(124));
+    assert!(detect.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&detect.stderr).trim(),
+        "fff: No board detected within 0 ms."
+    );
+
+    let setup = Command::new(app)
+        .args(["setup", "--nqa", "--check", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success());
+    let report: Value = serde_json::from_slice(&setup.stdout).unwrap();
+    assert_eq!(report["status"], "ok");
+}
+
+#[test]
+fn serial_monitor_help_describes_baud_detection_and_restore() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args(["monitor", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("--baud <BAUD>"));
+    assert!(help.contains("detect it from incoming text"));
+    assert!(help.contains("--restore"));
+    assert!(help.contains("reconnect after a reset or unplug"));
+}
+
+#[test]
+fn unattended_serial_monitor_returns_at_the_deadline_with_stdin_still_open() {
+    use std::process::Stdio;
+
+    let directory = tempfile::tempdir().unwrap();
+    let port = directory.path().join("not-a-serial-port");
+    std::fs::write(&port, "").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args([
+            "monitor",
+            "--port",
+            port.to_str().unwrap(),
+            "--nqa",
+            "--concise",
+            "--timeout",
+            "200",
+        ])
+        .env("XDG_CONFIG_HOME", directory.path())
+        .env("APPDATA", directory.path())
+        .env("XDG_DATA_HOME", directory.path())
+        .env("LOCALAPPDATA", directory.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(124),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not connect within 200 ms"));
+    drop(input);
+}
+
+#[test]
+fn serial_monitor_restore_waits_for_an_unavailable_port() {
+    let directory = tempfile::tempdir().unwrap();
+    let port = directory.path().join("unavailable-serial-port");
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args([
+            "monitor",
+            "--port",
+            port.to_str().unwrap(),
+            "--restore",
+            "--baud",
+            "9600",
+            "--nqa",
+            "--concise",
+            "--timeout",
+            "200",
+        ])
+        .env("XDG_CONFIG_HOME", directory.path())
+        .env("APPDATA", directory.path())
+        .env("XDG_DATA_HOME", directory.path())
+        .env("LOCALAPPDATA", directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(124),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not connect within 200 ms"));
+}
+
+#[test]
+fn esp_idf_manifest_is_checked_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flasher_args.json");
+    std::fs::create_dir(dir.path().join("bootloader")).unwrap();
+    let mut header = [0; 24];
+    header[..4].copy_from_slice(&[0xe9, 1, 2, 0x20]);
+    std::fs::write(dir.path().join("bootloader/bootloader.bin"), header).unwrap();
+    std::fs::write(dir.path().join("app.bin"), header).unwrap();
+    let manifest = serde_json::json!({
+        "extra_esptool_args": {"chip": "esp32", "before": "default_reset", "after": "hard_reset", "stub": true},
+        "flash_settings": {"flash_mode": "dio", "flash_freq": "40m", "flash_size": "4MB"},
+        "write_flash_args": ["--flash_mode", "dio", "--flash_freq", "40m", "--flash_size", "4MB"],
+        "flash_files": {"0x1000": "bootloader/bootloader.bin", "0x10000": "app.bin"},
+        "app": {"file":"app.bin", "offset":"0x10000", "encrypted":"false"}
+    });
+    let preflight = |doc: &Value| {
+        std::fs::write(&path, serde_json::to_vec(doc).unwrap()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(["flash", "ESP32"])
+            .arg(&path)
+            .args(["--dry-run", "--json"])
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        )
+    };
+    let (ok, result) = preflight(&manifest);
+    assert!(ok, "{result}");
+    for (field, invalid, expected) in [
+        ("/extra_esptool_args/chip", "esp32s3", "requires"),
+        ("/flash_settings/flash_mode", "qio", "Conflicting"),
+        ("/flash_files/0x10000", "missing.bin", "missing.bin"),
+        ("/app/encrypted", "true", "Encrypted"),
+    ] {
+        let mut bad = manifest.clone();
+        *bad.pointer_mut(field).unwrap() = invalid.into();
+        let (ok, result) = preflight(&bad);
+        assert!(
+            !ok && result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{result}"
+        );
+    }
+    let mut overlap = manifest;
+    overlap["flash_files"]["0x1004"] = "app.bin".into();
+    let (ok, result) = preflight(&overlap);
+    assert!(
+        !ok && result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("overlap"),
+        "{result}"
+    );
+}
+
+#[test]
+fn positional_commands_keep_preflight_non_destructive() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("blink.bin");
+    std::fs::write(&image, [0x42; 256]).unwrap();
+    let image = image.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(app).args(args).output().unwrap();
+        let json = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        (output.status.code(), json)
+    };
+    let (legacy_status, legacy) = run(&["flash", image, "--board", "pico", "--dry-run", "--json"]);
+    let (short_status, short) = run(&["flash", "pico", image, "--dry-run", "--json"]);
+    assert_eq!(legacy_status, Some(0));
+    assert_eq!(short_status, Some(0));
+    assert_eq!(legacy, short);
+    let (status, error) = run(&["erase", "pico", "--json"]);
+    assert_eq!(status, Some(2));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--yes")
+    );
+    let (status, error) = run(&[
+        "flash",
+        "arduino-due-programming",
+        image,
+        "--erase",
+        "page",
+        "--yes",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("both flash banks")
+    );
+    let (status, error) = run(&["extract", "pico", image, "--json"]);
+    assert_eq!(status, Some(2));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists")
+    );
+    let (status, error) = run(&[
+        "rename",
+        "arduino-due-native",
+        "invalid name",
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Klipper board name")
+    );
+}
+
+#[test]
+fn setup_check_emits_one_json_report() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args(["setup", "--check", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["result"]["platform"], std::env::consts::OS);
+    assert!(!report["result"]["steps"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn info_accepts_case_insensitive_board_profiles_and_exposes_auto() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let output = Command::new(app).args(["info", "--help"]).output().unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("--auto") && help.contains("native device path"));
+    let output = Command::new(app)
+        .args([
+            "info",
+            "ARDUINO-UNO-R3",
+            "--board",
+            "arduino-mega-2560",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["message"], "Conflicting board profiles");
+}
+
+#[test]
 fn mcu_info_help_and_selectors_work_without_opening_hardware() {
     let app = env!("CARGO_BIN_EXE_fff");
+    let help = Command::new(app).args(["help", "info"]).output().unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("fff info usbmodem1101"));
+    assert!(help.contains("fff info --auto --no-reset"));
+    assert!(help.contains("By default, FFF may reset the device"));
+    assert!(!help.contains("--allow-reset"));
+
     let help = Command::new(app)
         .args(["mcu-info", "--help"])
         .output()
@@ -149,7 +603,7 @@ fn mcu_info_help_and_selectors_work_without_opening_hardware() {
         "--port",
         "--alias",
         "--probe",
-        "--allow-reset",
+        "--no-reset",
         "--programmer",
         "--json",
     ] {
@@ -173,6 +627,48 @@ fn mcu_info_help_and_selectors_work_without_opening_hardware() {
         assert_eq!(output.status.code(), Some(2));
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["status"], "error");
+    }
+}
+
+#[test]
+fn info_allows_reset_by_default_and_no_reset_blocks_interrupting_transports() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let directory = tempfile::tempdir().unwrap();
+    let port = directory.path().join("unopened-port");
+    std::fs::write(&port, []).unwrap();
+    let run = |command: &str, extra: &[&str]| {
+        let output = Command::new(app)
+            .args([command, "arduino-uno-r3", "--port"])
+            .arg(&port)
+            .args(["--protocol", "esp", "--json"])
+            .args(extra)
+            .env("APPDATA", directory.path())
+            .env("XDG_CONFIG_HOME", directory.path())
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+    for command in ["info", "mcu-info"] {
+        // An incompatible profile stops the default path before any serial I/O.
+        let (code, default) = run(command, &[]);
+        assert_eq!(code, Some(3));
+        assert!(
+            default["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("incompatible")
+        );
+        assert_eq!(run(command, &["--allow-reset"]), (code, default));
+        let (code, denied) = run(command, &["--no-reset"]);
+        assert_eq!(code, Some(3));
+        assert!(
+            denied["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Remove --no-reset")
+        );
+        assert_eq!(run(command, &["--allow-reset", "--no-reset"]).0, Some(2));
     }
 }
 
@@ -227,6 +723,41 @@ fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
     }
     block[32..288].fill(0x42);
     std::fs::write(&uf2, block).unwrap();
+    let preview = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args([
+            "flash",
+            "pico",
+            uf2.to_str().unwrap(),
+            "--protocol",
+            "uf2",
+            "--dry-run",
+            "--nqa",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stdout)
+    );
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["result"]["protocol"], "uf2");
+    let required = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args([
+            "flash",
+            "pico",
+            uf2.to_str().unwrap(),
+            "--protocol",
+            "uf2",
+            "--dry-run",
+            "--nqa",
+            "--require-verify",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(required.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&required.stderr).contains("--require-verify"));
     for image in [&bin, &uf2] {
         let output = Command::new(env!("CARGO_BIN_EXE_fff"))
             .args([
@@ -568,6 +1099,19 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
 #[test]
 fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
     let app = env!("CARGO_BIN_EXE_fff");
+    // A native endpoint preview goes through discovery, even without --board.
+    let absent = Command::new(app)
+        .args(["erase", "/dev/fff-test-absent-port", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(absent.status.code(), Some(3));
+    let diagnostic: Value = serde_json::from_slice(&absent.stdout).unwrap();
+    assert!(
+        diagnostic["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fff-test-absent-port")
+    );
     let output = Command::new(app)
         .args(["erase", "--board", "arduino-due-programming", "--json"])
         .output()
@@ -622,6 +1166,52 @@ fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
     assert_eq!(check["result"]["protocol"], "picoboot");
     assert_eq!(check["result"]["ranges"][0]["end"], 0x10200000u32);
     assert_eq!(check["result"]["capacity_confirmed"], false);
+}
+
+#[test]
+fn detect_raw_timeout_is_silent_and_json_reports_the_same_deadline() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for ms in ["0", "40"] {
+        let output = Command::new(app)
+            .args(["detect", "--raw-output", "--timeout", ms])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(124));
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    let json = Command::new(app)
+        .args(["detect", "--timeout", "0", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(124));
+    let document: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(document["error"]["exit_code"], 124);
+    assert!(json.stderr.is_empty());
+    let plain = Command::new(app)
+        .args(["detect", "--timeout", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(plain.status.code(), Some(124));
+    assert!(plain.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&plain.stderr).contains("0 ms"));
+}
+
+#[test]
+fn detect_rejects_conflicting_modes_and_invalid_timeouts() {
+    for args in [
+        vec!["detect", "--raw-output", "--json", "--timeout", "0"],
+        vec!["--json", "detect", "--raw-output", "--timeout", "0"],
+        vec!["detect", "--raw-output", "--active"],
+        vec!["detect", "--timeout", "10", "--active"],
+        vec!["detect", "--timeout", "-1"],
+        vec!["detect", "--timeout", "1.5"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+    }
 }
 
 #[test]

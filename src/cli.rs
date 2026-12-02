@@ -1,10 +1,9 @@
 use std::{
-    collections::BTreeSet,
     ffi::OsString,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -15,39 +14,99 @@ use serde_json::{Value, json};
 use crate::{
     DESCRIPTION, NAME, VERSION, aliases,
     boards::{self, Board, Protocol},
-    devices::{self, Device, Identification, Round},
+    detection::Operation,
+    devices::{self, Device},
     firmware::Source,
     flash::{self, Cancel, Erase, FailureKind, Prepared, Settings, Verification},
 };
 
+mod detect;
+mod info_target;
+pub(crate) mod progress;
+pub(crate) mod reports;
+mod terminal;
+
+const UNATTENDED_TIMEOUT: Duration = Duration::from_secs(30);
+
+const INFO_BEHAVIOR: &str = "\
+Use an exact board ID, device ID, saved alias, or native device path. \
+Matching ignores case when the result is unique. A unique path suffix can omit leading \
+directories. Supply --board or --protocol if a generic serial adapter does not identify \
+the controller.\n\n\
+By default, FFF may reset the device or leave it in its bootloader. \
+Use --no-reset to require an already active Pico BOOTSEL (Picoboot) or STM32 DFU \
+connection.\n\n\
+With --auto, FFF accepts a sufficiently close match with a clear lead. \
+Omit the target with --auto to select the only readable device. \
+If the choice is ambiguous, run fff list and use the exact device ID or port.";
+
+const FLASH_USAGE: &str = "\
+fff flash [OPTIONS] <BOARD> <FIRMWARE>\n       \
+fff flash [OPTIONS] <FIRMWARE>\n       \
+fff flash [OPTIONS] --segment <ADDRESS=FILE>...";
+
 #[derive(Parser)]
-#[command(name = NAME, version = VERSION, about = DESCRIPTION, max_term_width = 100)]
+#[command(name = NAME, bin_name = NAME, version = VERSION, about = DESCRIPTION, max_term_width = 100)]
 #[command(
-    after_long_help = "Run fff in a terminal to launch the interactive interface.\n\
-    Run fff guide offsets, fff guide architectures, or fff guide permissions for offline reference."
+    styles = terminal::HELP,
+    long_about = terminal::intro(),
+    before_help = terminal::overview(),
+    help_template = "{before-help}{usage-heading} {usage}\n\n{all-args}"
 )]
 pub struct Cli {
     /// Write one machine-readable result to stdout.
     #[arg(long, global = true)]
     json: bool,
+    /// Print brief plain text and hide the progress bar.
+    #[arg(long, global = true)]
+    concise: bool,
+    /// Accept confirmations and run without prompting for input.
+    #[arg(long, visible_aliases = ["nqa", "force"], global = true)]
+    no_questions_asked: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// List connected firmware targets or identify a board by unplugging it.
+    /// List all currently connected firmware targets and exit.
+    ///
+    /// Show device IDs, native ports or mounted drives, and any access problems.
+    /// Use fff detect to identify one board by plugging it in.
+    #[command(after_long_help = "Examples\n  fff list\n  fff list --json")]
+    List,
+    /// Wait for the next board you plug in, print its device details, and exit.
+    ///
+    /// Start this command, then plug in a board. If it is already connected, unplug it
+    /// and reconnect it. Other boards can stay connected. Press Ctrl+C to stop waiting.
+    /// Use fff list for an immediate snapshot of connected boards.
+    ///
+    /// With --active, probe an explicitly selected target immediately. Opening its
+    /// programming connection can interrupt the running application.
+    #[command(
+        after_long_help = terminal::examples(&["fff detect", "fff detect --raw-output --timeout 10000", "fff detect --json", "fff detect --active --port COM4 --board arduino-uno-r3 --allow-reset"])
+    )]
     Detect {
-        /// Guide the user through an unplug and reconnect round.
+        /// Print only the unique serial port, drive path for a drive-only board, or FFF device ID.
+        /// Wait silently; a failed detection returns an exit code with no output.
         #[arg(long, conflicts_with = "active")]
+        raw_output: bool,
+        /// Maximum time in milliseconds to confirm a new board, including enumeration.
+        /// Exit 124 on timeout. Zero expires immediately. Defaults to 30000 with --nqa.
+        #[arg(long, value_name = "MS", conflicts_with = "active")]
+        timeout: Option<u64>,
+        /// Explicitly request passive plug-in detection (the default).
+        #[arg(long, hide = true, conflicts_with = "active")]
         identify: bool,
         /// Identify the selected target through its programming connection.
         #[arg(long)]
         active: bool,
         #[command(flatten)]
         selector: Selector,
+        /// Board profile to use for active identification.
         #[arg(long, requires = "active")]
         board: Option<String>,
+        /// Programming transport to use for active identification.
         #[arg(long, value_enum, requires = "active")]
         protocol: Option<Protocol>,
         /// Permit resets or interruptions caused by opening a serial port or probe.
@@ -57,34 +116,116 @@ enum Command {
         #[arg(long, requires_all = ["active", "board", "port"])]
         programmer: Option<String>,
     },
-    /// Read hardware information from one selected MCU.
+    /// Read MCU information by board profile, device ID, alias, or native path.
     #[command(
-        after_long_help = "Examples\n  fff mcu-info --device DEV_ID --allow-reset\n  fff mcu-info --port COM4 --protocol esp --allow-reset --json\n  fff mcu-info --probe VID:PID:SERIAL --board stm32f411ce --allow-reset"
+        long_about = INFO_BEHAVIOR,
+        after_long_help = "Examples\n  fff info ARDUINO-UNO-R3\n  fff info com4 --board esp8266\n  fff info serial/by-id/usb-Arduino_Uno-if00\n  fff info usbmodem1101\n  fff info arudino-uno-r3 --auto\n  fff info --auto --no-reset\n  fff info pico --no-reset"
+    )]
+    Info(McuInfoArgs),
+    /// Read hardware information from one selected MCU, as with fff info.
+    #[command(
+        long_about = INFO_BEHAVIOR,
+        after_long_help = "Examples\n  fff mcu-info --device DEV_ID\n  fff mcu-info --port COM4 --protocol esp --json\n  fff mcu-info --probe VID:PID:SERIAL --board stm32f411ce\n  fff mcu-info pico --no-reset"
     )]
     McuInfo(McuInfoArgs),
     /// List board profiles or show flash details for one profile.
-    Boards { id: Option<String> },
+    #[command(after_long_help = "Examples\n  fff boards\n  fff boards arduino-uno-r3")]
+    Boards {
+        /// Profile ID from fff boards. Omit it to list all profiles.
+        id: Option<String>,
+    },
     /// Upload local firmware to one target.
+    ///
+    /// Use a board selector followed by a firmware path. The selector can be a
+    /// board profile ID, FFF device ID, or saved alias. For a firmware-only
+    /// argument, add --board or use a detected device with a known profile.
+    /// Use --board with --segment for separate ESP image files.
+    /// Preview the selected layout and erase ranges with --dry-run.
+    /// See fff guide offsets for image addressing.
+    ///
+    /// Use --require-verify to require device verification and disallow
+    /// fallback to a Pico BOOTSEL drive.
     #[command(
-        after_long_help = "Examples\n  fff flash sketch.hex --board arduino-uno-r3 --port COM4\n  fff flash firmware.bin --board btt-octopus-v1.1-f446 --wait-for-bootloader 30\n  fff flash --board esp32 --alias controller --segment 0x1000=bootloader.bin --segment 0x10000=app.bin\n  fff flash blink.uf2 --board pico\n  fff flash blink.uf2 --board pico --protocol uf2 --allow-unverified\n\nSee fff guide offsets, fff guide architectures, and fff guide permissions."
+        override_usage = FLASH_USAGE,
+        after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --require-verify\n  fff flash pico blink.uf2 --protocol uf2 --allow-unverified\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
     Flash(FlashArgs),
     /// Remove the installed application and verify the resulting flash.
+    ///
+    /// Application erase uses the board profile's application range. Use
+    /// --mode full only for an intentional full erase. Review the range with
+    /// --dry-run. Use --yes to confirm an erase from a script or with --json.
+    #[command(
+        after_long_help = "Examples\n  fff erase COM34 --dry-run\n  fff erase pico --dry-run\n  fff erase esp32 --mode full --yes"
+    )]
     Erase(EraseArgs),
+    /// Read installed firmware into a new raw binary file.
+    ///
+    /// Choose a connection that supports firmware readback. The output path
+    /// must name a new file in an existing directory. On Arduino Due, use an
+    /// already active SAM-BA connection or a supported debug probe. Entering
+    /// SAM-BA over normal Due USB can erase the firmware you want to read.
+    #[command(
+        after_long_help = "Examples\n  fff extract pico backup.bin\n  fff extract arduino-due-programming backup.bin --probe VID:PID:SERIAL"
+    )]
+    Extract(ExtractArgs),
+    /// Change the USB product name of a supported Klipper device.
+    ///
+    /// Use the Native USB port of an Arduino Due running Klipper. The device
+    /// restarts to apply the new name. Use --yes to confirm from scripts or
+    /// with --json. Use fff alias set to give a device a local name in FFF.
+    #[command(
+        after_long_help = "Examples\n  fff rename arduino-due-native printer-main\n  fff rename workshop-due printer-main --yes"
+    )]
+    Rename {
+        /// Native USB board profile, device ID, or saved alias.
+        #[arg(value_name = "USB_BOARD")]
+        target: String,
+        /// Use 1 to 118 ASCII letters, digits, underscores, or hyphens.
+        #[arg(value_name = "NEW_NAME")]
+        name: String,
+        /// Confirm a restart and an update to installed flash.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Configure host drivers and device permissions.
+    ///
+    /// Use --check to preview setup. Use --offline to restrict setup to
+    /// packages already available locally. Setup may request administrator
+    /// approval for driver or permission changes.
+    #[command(
+        after_long_help = "Examples\n  fff setup --check --offline\n  fff setup\n  fff setup --yes --allow-download"
+    )]
+    Setup(crate::setup::Options),
     /// Diagnose USB, serial ports, debug probes, and embedded programmer availability.
+    #[command(after_long_help = "Examples\n  fff doctor\n  fff doctor --active --device DEVICE_ID")]
     Doctor {
         /// Explicitly open the selected serial port; driver defaults may reset a board.
         #[arg(long, requires = "device")]
         active: bool,
+        /// Limit diagnostics to the given FFF device ID.
         #[arg(long)]
         device: Option<String>,
     },
     /// List the platform bundle's complete AVRDUDE programmer catalog.
     Programmers,
-    /// Open a serial monitor with bounded buffering and safe reconnect.
+    /// Open a serial monitor.
+    #[command(
+        after_long_help = "Examples\n  fff monitor arduino-uno-r3 --restore\n  fff monitor --port COM33 --baud 115200"
+    )]
     Monitor(MonitorArgs),
     /// Reset an identified target without uploading or erasing firmware.
+    ///
+    /// Available reset methods depend on the board and connection. Use
+    /// fff list to locate the target. For a running Arduino Due, use its
+    /// Programming Port.
+    #[command(
+        after_long_help = "Examples\n  fff reset esp8266 --port COM33\n  fff reset arduino-uno-r3\n  fff reset --alias workbench"
+    )]
     Reset {
+        /// Board profile, FFF device ID, or saved alias.
+        #[arg(value_name = "BOARD")]
+        target: Option<String>,
         #[command(flatten)]
         selector: Selector,
         /// Exact board profile for shared BOOTSEL IDs or custom Pico SDK firmware.
@@ -92,7 +233,16 @@ enum Command {
         board: Option<String>,
     },
     /// Enter the detected USB bootloader without a firmware file.
+    ///
+    /// On Arduino Due, entering the bootloader can erase the installed firmware.
+    /// Confirm with --yes.
+    #[command(
+        after_long_help = "Examples\n  fff bootloader pico\n  fff bootloader arduino-due-programming --yes"
+    )]
     Bootloader {
+        /// Board profile, FFF device ID, or saved alias.
+        #[arg(value_name = "BOARD")]
+        target: Option<String>,
         #[command(flatten)]
         selector: Selector,
         /// Exact board profile for shared BOOTSEL IDs or custom Pico SDK firmware.
@@ -116,13 +266,43 @@ enum Command {
         #[arg(value_enum)]
         topic: Topic,
     },
+    /// Print the installed FFF version (same as --version).
+    Version,
     #[command(name = "__helper-smoke-test", hide = true)]
     HelperSmokeTest,
 }
 
+impl Command {
+    fn progress_label(&self) -> &'static str {
+        match self {
+            Self::List => "Scanning for devices",
+            Self::Detect { active: true, .. } => "Identifying device",
+            Self::Detect { .. } => "Scanning for devices",
+            Self::Info(_) | Self::McuInfo(_) => "Reading MCU information",
+            Self::Boards { .. } => "Reading board profiles",
+            Self::Flash(_) => "Preparing flash operation",
+            Self::Erase(_) => "Preparing erase operation",
+            Self::Extract(_) => "Preparing firmware extraction",
+            Self::Rename { .. } => "Preparing device rename",
+            Self::Setup(_) => "Checking host setup",
+            Self::Doctor { .. } => "Checking device access",
+            Self::Programmers => "Reading programmer catalog",
+            Self::Monitor(_) => "Connecting serial monitor",
+            Self::Reset { .. } => "Resetting device",
+            Self::Bootloader { .. } => "Entering bootloader",
+            Self::Alias { .. } => "Managing device aliases",
+            Self::Guide { .. } => "Reading guide",
+            Self::Version => "Reading version",
+            Self::HelperSmokeTest => "Checking embedded AVRDUDE",
+        }
+    }
+}
+
 #[derive(Args, Default)]
 struct Selector {
-    /// Device ID shown by fff detect.
+    #[arg(skip)]
+    target: Option<String>,
+    /// Device ID shown by fff list or fff detect.
     #[arg(long, conflicts_with_all = ["port", "alias"])]
     device: Option<String>,
     /// Serial endpoint such as COM4, /dev/cu.usbmodem..., or /dev/serial/by-id/...
@@ -133,8 +313,47 @@ struct Selector {
     alias: Option<String>,
 }
 
+impl Selector {
+    fn is_explicit(&self) -> bool {
+        self.target.is_some()
+            || self.device.is_some()
+            || self.port.is_some()
+            || self.alias.is_some()
+    }
+}
+
+fn positional_target(
+    target: Option<&str>,
+    selector: &mut Selector,
+    board: &mut Option<String>,
+) -> Result<()> {
+    let Some(target) = target else { return Ok(()) };
+    if let Some(profile) = info_target::board_by_id(target) {
+        ensure!(
+            board
+                .as_deref()
+                .is_none_or(|id| id.eq_ignore_ascii_case(&profile.id)),
+            "Conflicting board profiles"
+        );
+        *board = Some(profile.id.clone());
+    } else {
+        ensure!(
+            !selector.is_explicit(),
+            "Use a positional device or an explicit device selector"
+        );
+        selector.target = Some(target.to_owned());
+    }
+    Ok(())
+}
+
 #[derive(Args)]
 struct McuInfoArgs {
+    /// Board profile, FFF device ID, saved alias, or native device path.
+    #[arg(value_name = "BOARD", conflicts_with = "probe")]
+    target: Option<String>,
+    /// Allow a clear close match, or pick the only readable device if no target is given.
+    #[arg(long, conflicts_with_all = ["device", "port", "alias", "probe", "programmer"])]
+    auto: bool,
     #[command(flatten)]
     selector: Selector,
     /// Exact debug probe selector shown by fff doctor.
@@ -149,21 +368,30 @@ struct McuInfoArgs {
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
     #[arg(long, requires_all = ["board", "port"])]
     programmer: Option<String>,
-    /// Allow interruption from a reset, serial or debug session, or temporary RAM probe.
+    /// Skip resets, temporary RAM probes, and sessions that may interrupt the device.
     #[arg(long)]
-    allow_reset: bool,
+    no_reset: bool,
+    #[arg(long = "allow-reset", hide = true, conflicts_with = "no_reset")]
+    _allow_reset: bool,
 }
 
 #[derive(Args)]
 struct EraseArgs {
+    /// Board profile, native device path, FFF device ID, or saved alias.
+    #[arg(value_name = "BOARD", conflicts_with = "probe")]
+    target: Option<String>,
     #[command(flatten)]
     selector: Selector,
+    /// Board profile when the selected device does not identify it.
     #[arg(long)]
     board: Option<String>,
+    /// Require a specific erase transport.
     #[arg(long, value_enum)]
     protocol: Option<Protocol>,
+    /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
     #[arg(long)]
     programmer: Option<String>,
+    /// Exact debug probe selector shown by fff doctor.
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Preserve reviewed bootloader regions, or erase all flash including flash bootloaders.
@@ -178,22 +406,32 @@ struct EraseArgs {
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
     #[arg(long)]
     allow_klipper_takeover: bool,
-    /// Show a provisional plan without opening or resetting hardware; requires --board.
+    /// Preview the erase without opening hardware. Use a board profile or a connected device.
     #[arg(long)]
     dry_run: bool,
+    /// Save the final JSON report to a new file.
     #[arg(long)]
     report: Option<PathBuf>,
+    /// Override the serial baud rate.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     baud: Option<u32>,
+    /// Wait for bootloader mode, in seconds, after automatic or manual entry.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     wait_for_bootloader: Option<u64>,
 }
 
 #[derive(Args)]
 struct FlashArgs {
-    /// Local .bin, .hex, .elf, or .uf2 image.
-    #[arg(required_unless_present = "segment", conflicts_with = "segment")]
+    /// Board selector, or the firmware path when only one argument is supplied.
+    #[arg(
+        value_name = "BOARD_OR_FIRMWARE",
+        required_unless_present = "segment",
+        conflicts_with = "segment"
+    )]
     firmware: Option<PathBuf>,
+    /// Local BIN, HEX, ELF, UF2 image or ESP-IDF flasher_args.json manifest.
+    #[arg(value_name = "FIRMWARE", conflicts_with = "segment")]
+    image: Option<PathBuf>,
     /// ESP image segment, repeatable. Use a hexadecimal or decimal address.
     #[arg(long, value_name = "ADDRESS=FILE", value_parser = parse_segment, conflicts_with = "offset")]
     segment: Vec<(u32, PathBuf)>,
@@ -224,14 +462,17 @@ struct FlashArgs {
     #[arg(long, value_name = "ADDRESS", value_parser = parse_address)]
     offset: Option<u32>,
     /// Erase touched pages or sectors, or explicitly erase the entire chip.
-    #[arg(long, value_enum, default_value_t)]
-    erase: Erase,
+    #[arg(long, value_enum)]
+    erase: Option<Erase>,
     /// Confirm full-chip erase.
     #[arg(long)]
     yes: bool,
     /// Allow a UF2 drive upload without device readback.
     #[arg(long)]
     allow_unverified: bool,
+    /// Require device verification. Reject upload via a BOOTSEL drive.
+    #[arg(long, conflicts_with = "allow_unverified")]
+    require_verify: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
     #[arg(long)]
     allow_klipper_takeover: bool,
@@ -242,10 +483,19 @@ struct FlashArgs {
 
 #[derive(Args)]
 struct MonitorArgs {
+    /// Board profile, FFF device ID, or saved alias.
+    #[arg(value_name = "BOARD")]
+    target: Option<String>,
+    #[arg(long)]
+    board: Option<String>,
     #[command(flatten)]
     selector: Selector,
-    #[arg(long, default_value_t=115200, value_parser=clap::value_parser!(u32).range(1..))]
-    baud: u32,
+    /// Set a fixed baud rate. By default, detect it from incoming text.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    baud: Option<u32>,
+    /// Keep the session open and reconnect after a reset or unplug.
+    #[arg(long)]
+    restore: bool,
     #[arg(long, default_value_t=8, value_parser=clap::value_parser!(u8).range(5..=8))]
     data_bits: u8,
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u8).range(1..=2))]
@@ -269,6 +519,33 @@ struct MonitorArgs {
     allow_klipper_takeover: bool,
     #[arg(long)]
     log: Option<PathBuf>,
+    /// End the session after this many milliseconds. Defaults to 30000 with --nqa.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
+    timeout: Option<u64>,
+}
+
+#[derive(Args)]
+struct ExtractArgs {
+    /// Board profile, FFF device ID, or saved alias.
+    #[arg(value_name = "BOARD")]
+    target: String,
+    /// Path to a new raw binary file.
+    #[arg(value_name = "OUTPUT_PATH")]
+    output: PathBuf,
+    #[command(flatten)]
+    selector: Selector,
+    /// Board profile if the selected device does not identify it.
+    #[arg(long)]
+    board: Option<String>,
+    /// Require a specific readback transport.
+    #[arg(long, value_enum)]
+    protocol: Option<Protocol>,
+    /// AVRDUDE programmer ID. Select its exact endpoint with --port.
+    #[arg(long, requires = "port")]
+    programmer: Option<String>,
+    /// Exact debug probe selector shown by fff doctor.
+    #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
+    probe: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -276,8 +553,11 @@ enum AliasCommand {
     /// List saved device names.
     List,
     /// Create a name for a selected device.
+    #[command(after_long_help = "Examples\n  fff alias set workbench --device DEVICE_ID")]
     Set {
+        /// Name to use as a device selector in later FFF commands.
         name: String,
+        /// Exact device ID shown by fff list or fff detect.
         #[arg(long)]
         device: String,
     },
@@ -310,6 +590,29 @@ impl Topic {
             Self::Permissions => include_str!("../resources/help/permissions.md"),
         }
     }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Recovery => {
+                "Run fff list to check the connection, then use the board's bootloader instructions from fff boards <PROFILE>."
+            }
+            Self::Monitor => {
+                "Use fff monitor --port PORT to detect the baud rate. Add --restore to reconnect automatically. Enter sends a line and Ctrl+C closes the session."
+            }
+            Self::Programmers => {
+                "Use fff programmers for AVRDUDE programmer IDs. Supply --programmer, --board and --port explicitly."
+            }
+            Self::Offsets => {
+                "Use --offset for a raw BIN image or --segment ADDRESS=FILE for separate ESP images. Check the addresses with --dry-run."
+            }
+            Self::Architectures => {
+                "Use fff boards to find the board profile and programming protocol."
+            }
+            Self::Permissions => {
+                "Run fff setup --check to inspect device access, or fff doctor to diagnose a connection."
+            }
+        }
+    }
 }
 
 pub fn parse_address(text: &str) -> Result<u32, String> {
@@ -334,6 +637,27 @@ fn parse_segment(value: &str) -> Result<(u32, PathBuf), String> {
 struct Output {
     data: Value,
     text: String,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RunOptions {
+    json: bool,
+    concise: bool,
+    unattended: bool,
+}
+
+impl RunOptions {
+    fn plain(self) -> bool {
+        self.json || self.concise
+    }
+
+    fn rich(self) -> bool {
+        terminal::rich_output(self.plain())
+    }
+
+    fn can_prompt(self) -> bool {
+        !self.json && !self.unattended && io::stdin().is_terminal() && io::stderr().is_terminal()
+    }
 }
 
 impl Output {
@@ -361,39 +685,67 @@ impl Error {
     }
 
     fn from_anyhow(code: u8, error: anyhow::Error) -> Self {
-        Self::new(code, format!("{error:#}"))
+        Self {
+            code,
+            message: format!("{error:#}"),
+            details: crate::diagnostics::Remedy::for_error(&error).map(|r| json!({"remedy": r})),
+        }
     }
 }
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
     let args: Vec<_> = args.into_iter().collect();
-    let json_requested = args
-        .iter()
-        .take_while(|arg| arg.as_os_str() != "--")
-        .any(|arg| arg == "--json");
-    let cli = match Cli::try_parse_from(args) {
+    let has_flag = |flag: &str| {
+        args.iter()
+            .take_while(|arg| arg.as_os_str() != "--")
+            .any(|arg| arg == flag)
+    };
+    let json_requested = has_flag("--json");
+    let concise_requested = has_flag("--concise");
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) || !json_requested =>
-        {
+        Err(error) if error.kind() == ErrorKind::DisplayVersion => Cli {
+            json: json_requested,
+            concise: concise_requested,
+            no_questions_asked: false,
+            command: Some(Command::Version),
+        },
+        Err(error) if error.kind() == ErrorKind::DisplayHelp || !json_requested => {
             let code = error.exit_code() as u8;
-            let _ = error.print();
+            let _ = terminal::print_clap(&error, json_requested || concise_requested);
             return code;
         }
-        Err(error) => return send_error(true, Error::new(2, error.to_string())),
+        Err(error) => {
+            return send_error(
+                RunOptions {
+                    json: true,
+                    ..RunOptions::default()
+                },
+                Error::new(2, error.to_string()),
+            );
+        }
+    };
+    let options = RunOptions {
+        json: cli.json,
+        concise: cli.concise,
+        unattended: cli.no_questions_asked,
     };
     let Some(command) = cli.command else {
-        return if !cli.json && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return if !options.plain()
+            && !options.unattended
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+        {
+            if let Err(error) = crate::setup::offer() {
+                eprintln!("fff: {error:#}");
+            }
             match crate::tui::run() {
                 Ok(()) => 0,
-                Err(error) => send_error(false, Error::from_anyhow(1, error)),
+                Err(error) => send_error(options, Error::from_anyhow(1, error)),
             }
         } else {
             send_error(
-                cli.json,
+                options,
                 Error::new(
                     2,
                     "Use a terminal for the TUI, or run `fff --help` for CLI commands.",
@@ -401,21 +753,42 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             )
         };
     };
-    if let Command::Monitor(args) = command {
-        if cli.json {
-            return send_error(
-                true,
-                Error::new(2, "Monitor is a byte stream. Use --log instead of --json."),
-            );
+    // Both version spellings retain the single-line output used by scripts.
+    let json = cli.json && !matches!(command, Command::Version);
+    let raw = matches!(
+        command,
+        Command::Detect {
+            raw_output: true,
+            ..
         }
-        return match monitor_command(args) {
+    );
+    if raw && json {
+        return send_error(
+            options,
+            Error::new(2, "Choose either --raw-output or --json."),
+        );
+    }
+    let mut progress = progress::Bar::start(command.progress_label(), !raw && !options.concise);
+    if let Command::Monitor(args) = command {
+        let result = if options.json {
+            Err(Error::new(
+                2,
+                "Monitor is a byte stream. Use --log instead of --json.",
+            ))
+        } else {
+            monitor_command(args, options, &mut progress)
+        };
+        progress.finish(result.is_ok());
+        return match result {
             Ok(()) => 0,
-            Err(error) => send_error(false, Error::from_anyhow(1, error)),
+            Err(error) => send_error(options, error),
         };
     }
-    match dispatch(command) {
+    let outcome = dispatch(command, options, &progress);
+    progress.finish(outcome.is_ok());
+    match outcome {
         Ok(output) => {
-            let result = if cli.json {
+            let result = if json {
                 write_json(&json!({"schema_version": 2, "status": "ok", "result": output.data}))
             } else {
                 writeln!(io::stdout().lock(), "{}", output.text.trim_end())
@@ -428,8 +801,55 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
                 1
             }
         }
-        Err(error) => send_error(cli.json, error),
+        Err(error) if raw => error.code,
+        Err(mut error) => {
+            if let Some(remedy) = error
+                .details
+                .as_mut()
+                .filter(|d| d["flash_may_have_changed"] != true)
+                .and_then(|d| d.get_mut("remedy"))
+                && remedy["reason"] == "bootloader_required"
+                && args.iter().any(|a| a == "flash" || a == "erase")
+                && !args.iter().any(|a| {
+                    a == "--wait-for-bootloader"
+                        || a.to_string_lossy().starts_with("--wait-for-bootloader=")
+                })
+            {
+                let retry: Vec<_> = std::iter::once("fff".to_string())
+                    .chain(
+                        args.iter()
+                            .skip(1)
+                            .map(|a| a.to_string_lossy().into_owned()),
+                    )
+                    .chain(["--wait-for-bootloader".into(), "30".into()])
+                    .collect();
+                let command = retry
+                    .iter()
+                    .map(|arg| shell_argument(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                error.message.push_str(&format!("\nRun {command}"));
+                remedy["command"] = json!(retry);
+            }
+            send_error(options, error)
+        }
     }
+}
+
+fn shell_argument(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+    {
+        return value.into();
+    }
+    let escaped = if cfg!(windows) {
+        value.replace('\'', "''")
+    } else {
+        value.replace('\'', "'\\''")
+    };
+    format!("'{escaped}'")
 }
 
 fn write_json(document: &Value) -> io::Result<()> {
@@ -448,15 +868,21 @@ pub(crate) fn save_report(path: &std::path::Path, document: &Value) -> Result<()
     Ok(())
 }
 
-fn send_error(json: bool, error: Error) -> u8 {
-    if json {
+fn send_error(options: RunOptions, error: Error) -> u8 {
+    if options.json {
         let _ = write_json(&json!({
             "schema_version": 2,
             "status": "error",
             "error": { "exit_code": error.code, "message": error.message, "details":error.details }
         }));
     } else {
-        eprintln!("fff: {}", error.message);
+        let text = format!("fff: {}", error.message);
+        if options.concise {
+            eprintln!("{text}");
+        } else {
+            let marker = if error.code == 130 { "■" } else { "✕" };
+            eprintln!("{}", terminal::notice(marker, &text, terminal::HEADING));
+        }
     }
     error.code
 }
@@ -469,9 +895,56 @@ fn interruptible() -> Result<Cancel, Error> {
     Ok(cancel)
 }
 
-fn dispatch(command: Command) -> Result<Output, Error> {
+fn confirm(
+    options: RunOptions,
+    progress: &progress::Bar,
+    description: &str,
+    action: &str,
+) -> Result<bool, Error> {
+    if options.unattended {
+        return Ok(true);
+    }
+    if !options.can_prompt() {
+        return Err(Error::new(
+            2,
+            format!("{action} requires explicit confirmation: --yes"),
+        ));
+    }
+    if progress
+        .suspend(|| crate::setup::ask(description, action))
+        .map_err(|e| Error::from_anyhow(1, e))?
+    {
+        Ok(true)
+    } else {
+        Err(Error::new(130, "Cancelled before changing the device"))
+    }
+}
+
+fn dispatch(
+    command: Command,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
+    use terminal::KEY;
+    let rich = options.rich();
+    let concise = options.concise;
     match command {
-        Command::McuInfo(args) => mcu_info_command(args),
+        Command::Version => {
+            let text = if !options.plain() && io::stdout().is_terminal() {
+                reports::fields(
+                    DESCRIPTION,
+                    &[
+                        ("Version", VERSION),
+                        ("Publisher", "Apium 3D Technologies GmbH"),
+                        ("License", "GPL v3"),
+                    ],
+                )
+            } else {
+                format!("{NAME} {VERSION}")
+            };
+            Ok(Output::new(Value::Null, text))
+        }
+        Command::Info(args) | Command::McuInfo(args) => mcu_info_command(args, options, progress),
         Command::Detect {
             active: true,
             selector,
@@ -501,23 +974,22 @@ fn dispatch(command: Command) -> Result<Output, Error> {
                 Device::explicit_port(selector.port.as_deref().expect("programmer port"))
             } else {
                 let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-                manual_selection(&selector, &snapshot)
+                manual_selection(&selector, &snapshot, board)
                     .map_err(|e| Error::from_anyhow(3, e))?
                     .expect("an explicit selector")
             };
             let cancel = interruptible()?;
             let report = flash::inspect(
-                target,
+                target.clone(),
                 board,
                 protocol,
-                allow_reset,
+                allow_reset || options.unattended,
                 programmer.as_deref(),
                 &cancel,
-                |p| eprintln!("{}", p.message),
+                |p| progress.update(p),
             )
             .map_err(|e| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, e))?;
-            let text = serde_json::to_string_pretty(&report)
-                .map_err(|e| Error::from_anyhow(1, e.into()))?;
+            let text = reports::identity(&report, &target, board, concise);
             Ok(Output::new(report, text))
         }
         Command::Detect { selector, .. }
@@ -528,76 +1000,137 @@ fn dispatch(command: Command) -> Result<Output, Error> {
                 "Device selectors for detect require --active",
             ))
         }
-        Command::Detect {
-            identify: false, ..
-        } => {
+        Command::List => {
             let (devices, warnings) =
                 devices::scan_with_diagnostics().map_err(|error| Error::from_anyhow(3, error))?;
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
             let devices: Vec<_> = devices.iter().filter(|device| relevant(device)).collect();
-            let text = devices
-                .iter()
-                .map(|device| describe(device, &aliases))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let entries: Vec<_> = devices
-                .iter()
-                .map(|device| device_json(device, &aliases))
-                .collect();
-            let text = if text.is_empty() {
-                "No firmware targets detected.".into()
+            let text = reports::devices(&devices, &aliases, concise);
+            let entries: Vec<_> = if options.json {
+                devices
+                    .iter()
+                    .map(|device| device_json(device, &aliases))
+                    .collect()
             } else {
-                text
+                Vec::new()
             };
-            let output = if warnings.is_empty() {
+            let output = if warnings.is_empty() || concise {
                 text
             } else {
-                format!("{text}\n{}", warnings.join("\n"))
+                let warnings = warnings.join("\n");
+                format!("{text}\n{}", terminal::highlight(&warnings, KEY, rich))
             };
             Ok(Output::new(
                 json!({"devices": entries, "warnings": warnings}),
                 output,
             ))
         }
-        Command::Detect { identify: true, .. } => {
-            let device = identify(&interruptible()?)?;
+        Command::Detect {
+            raw_output,
+            timeout,
+            ..
+        } => {
+            let timeout = timeout
+                .map(Duration::from_millis)
+                .or(options.unattended.then_some(UNATTENDED_TIMEOUT));
+            let device = detect::wait_for_board(
+                &interruptible()?,
+                progress,
+                !raw_output && !options.plain(),
+                timeout,
+            )?;
+            if raw_output {
+                let selector = detect::raw_selector(&device)
+                    .ok_or_else(|| Error::new(3, "The board has no single-line selector."))?;
+                return Ok(Output::new(Value::Null, selector));
+            }
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
-            Ok(Output::new(
-                device_json(&device, &aliases),
-                describe(&device, &aliases),
-            ))
+            let text = reports::devices(&[&device], &aliases, concise);
+            let data = if options.json {
+                device_json(&device, &aliases)
+            } else {
+                Value::Null
+            };
+            Ok(Output::new(data, text))
         }
         Command::Boards { id } => {
-            list_boards(id.as_deref()).map_err(|error| Error::from_anyhow(2, error))
+            list_boards(id.as_deref(), options).map_err(|error| Error::from_anyhow(2, error))
         }
-        Command::Flash(args) => flash_command(args),
-        Command::Erase(args) => erase_command(args),
+        Command::Flash(args) => flash_command(args, options, progress),
+        Command::Erase(args) => erase_command(args, options, progress),
+        Command::Extract(args) => extract_command(args, options, progress),
+        Command::Rename { target, name, yes } => {
+            rename_command(&target, &name, yes, options, progress)
+        }
+        Command::Setup(mut setup_options) => {
+            if options.unattended {
+                setup_options.unattended = true;
+                setup_options.yes = !setup_options.check;
+                setup_options.allow_download = !setup_options.offline;
+            }
+            let report = crate::setup::run(setup_options, options.can_prompt(), progress)
+                .map_err(|e| Error::from_anyhow(1, e))?;
+            let plain = report.text(concise);
+            let text = if options.plain() {
+                plain
+            } else {
+                reports::panel(&plain)
+            };
+            if report.failed() {
+                return Err(Error {
+                    code: 1,
+                    message: text,
+                    details: Some(json!(report)),
+                });
+            }
+            Ok(Output::new(report, text))
+        }
         Command::Doctor { active, device } => {
             let report = crate::diagnostics::doctor(active, device.as_deref())
                 .map_err(|e| Error::from_anyhow(3, e))?;
-            let text =
-                serde_json::to_string_pretty(&report).map_err(|e| Error::new(1, e.to_string()))?;
+            let text = if concise {
+                crate::diagnostics::concise_summary(&report)
+            } else {
+                reports::panel(&crate::diagnostics::summary(&report))
+            };
             Ok(Output::new(report, text))
         }
         Command::Programmers => {
             let entries = flash::avr::programmers().map_err(|e| Error::from_anyhow(2, e))?;
-            let text = entries
-                .iter()
-                .map(|p| format!("{:<24} {}", p.id, p.name))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = if concise {
+                entries
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                reports::table(
+                    ["Programmer ID", "Name"],
+                    entries
+                        .iter()
+                        .map(|p| [p.id.clone(), p.name.clone()])
+                        .collect(),
+                )
+            };
             Ok(Output::new(entries, text))
         }
         Command::Monitor(_) => unreachable!("monitor handled before result serialization"),
-        Command::Reset { selector, board } => {
-            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            let target = operation_target(&selector, &snapshot, true)
-                .map_err(|e| Error::from_anyhow(3, e))?;
+        Command::Reset {
+            target,
+            mut selector,
+            mut board,
+        } => {
+            positional_target(target.as_deref(), &mut selector, &mut board)
+                .map_err(|e| Error::from_anyhow(2, e))?;
             let board = board
                 .as_deref()
                 .map(boards::get)
                 .transpose()
-                .map_err(|e| Error::from_anyhow(2, e))?
+                .map_err(|e| Error::from_anyhow(2, e))?;
+            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+            let target = operation_target(&selector, &snapshot, board, Operation::Reset)
+                .map_err(|e| Error::from_anyhow(3, e))?;
+            let board = board
                 .or_else(|| crate::detection::board(&target))
                 .ok_or_else(|| {
                     Error::new(2, "Select the exact reset board profile with --board")
@@ -605,77 +1138,143 @@ fn dispatch(command: Command) -> Result<Output, Error> {
             flash::reset::execute(board, &target).map_err(|e| Error::from_anyhow(3, e))?;
             Ok(Output::new(
                 json!({"operation":"reset", "board":board.id, "device":target.id, "reset_requested":true}),
-                format!("Reset requested: {}", board.name),
+                if concise {
+                    format!("Reset requested: {}", board.name)
+                } else {
+                    reports::fields(
+                        "Reset requested",
+                        &[("Board profile", &board.id), ("Device ID", &target.id)],
+                    )
+                },
             ))
         }
         Command::Bootloader {
-            selector,
-            board,
-            yes,
+            target,
+            mut selector,
+            mut board,
+            mut yes,
             allow_klipper_takeover,
         } => {
-            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            let target = operation_target(&selector, &snapshot, true)
-                .map_err(|e| Error::from_anyhow(3, e))?;
+            yes |= options.unattended;
+            positional_target(target.as_deref(), &mut selector, &mut board)
+                .map_err(|e| Error::from_anyhow(2, e))?;
             let board = board
                 .as_deref()
                 .map(boards::get)
                 .transpose()
-                .map_err(|e| Error::from_anyhow(2, e))?
+                .map_err(|e| Error::from_anyhow(2, e))?;
+            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+            let target = operation_target(&selector, &snapshot, board, Operation::Bootloader)
+                .map_err(|e| Error::from_anyhow(3, e))?;
+            let board = board
                 .or_else(|| crate::detection::board(&target))
                 .ok_or_else(|| {
                     Error::new(2, "Select the exact bootloader board profile with --board")
                 })?;
+            if !yes
+                && crate::detection::boot_entry(&target, board)
+                    == crate::detection::BootEntry::DueErase
+            {
+                yes = confirm(
+                    options,
+                    progress,
+                    &format!(
+                        "Entering SAM-BA on {} ({}) can erase installed firmware.",
+                        board.name, target.id
+                    ),
+                    "Enter the bootloader",
+                )?;
+            }
             let report = flash::enter_bootloader_for(
                 board,
                 target,
                 yes,
-                allow_klipper_takeover,
+                allow_klipper_takeover || options.unattended,
                 &interruptible()?,
-                |p| eprintln!("{}", p.message),
+                |p| progress.update(p),
             )
             .map_err(|e| Error::from_anyhow(3, e))?;
-            let text = format!(
-                "Bootloader ready: {} ({})",
-                report.board,
-                report.protocol.name()
-            );
+            let text = if concise {
+                format!(
+                    "Bootloader ready: {} ({})",
+                    report.board,
+                    report.protocol.name()
+                )
+            } else {
+                reports::fields(
+                    "Bootloader ready",
+                    &[
+                        ("Board profile", report.board.as_str()),
+                        ("Device ID", &report.device),
+                        ("Protocol", report.protocol.name()),
+                    ],
+                )
+            };
             Ok(Output::new(report, text))
         }
         Command::Alias { command } => {
-            alias_command(command).map_err(|error| Error::from_anyhow(2, error))
+            alias_command(command, concise).map_err(|error| Error::from_anyhow(2, error))
         }
         Command::Guide { topic } => Ok(Output::new(
             json!({"content": topic.content()}),
-            topic.content(),
+            if concise {
+                topic.summary().to_owned()
+            } else {
+                reports::panel(topic.content())
+            },
         )),
         Command::HelperSmokeTest => {
             flash::helper_smoke_test().map_err(|error| Error::from_anyhow(1, error))?;
             Ok(Output::new(
                 json!({"helper": "avrdude"}),
-                "Embedded AVRDUDE passed its smoke test.",
+                if concise {
+                    "Embedded AVRDUDE passed its smoke test.".into()
+                } else {
+                    reports::fields("Helper check", &[("AVRDUDE", "Passed")])
+                },
             ))
         }
     }
 }
 
-fn mcu_info_command(args: McuInfoArgs) -> Result<Output, Error> {
-    if args.selector.device.is_none()
-        && args.selector.port.is_none()
-        && args.selector.alias.is_none()
-        && args.probe.is_none()
-    {
-        return Err(Error::new(
-            2,
-            "MCU Info requires one target: --device, --port, --alias, or --probe",
-        ));
-    }
-    let board = args
+fn mcu_info_command(
+    args: McuInfoArgs,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
+    let invalid = |e| Error::from_anyhow(2, e);
+    let explicit_board = args
         .board
         .as_deref()
         .map(boards::get)
         .transpose()
-        .map_err(|error| Error::from_anyhow(2, error))?;
+        .map_err(invalid)?;
+    let target = args.target.as_deref().map(str::trim);
+    let positional_board = target.and_then(info_target::board_by_id);
+    if let (Some(first), Some(second)) = (explicit_board, positional_board)
+        && first.id != second.id
+    {
+        return Err(Error::new(2, "Conflicting board profiles"));
+    }
+    let board = explicit_board.or(positional_board);
+    let query = target.filter(|_| positional_board.is_none());
+    if query.is_some() && args.selector.is_explicit() {
+        return Err(Error::new(
+            2,
+            "Use a positional device or an explicit device selector",
+        ));
+    }
+    if query.is_none()
+        && !args.auto
+        && !args.selector.is_explicit()
+        && args.probe.is_none()
+        && board.is_none()
+    {
+        return Err(Error::new(
+            2,
+            "Select a board, device path, or alias, or pass --auto",
+        ));
+    }
     if let Some(protocol) = args.protocol {
         if args.programmer.is_some() != (protocol == Protocol::AvrProgrammer) {
             return Err(Error::new(
@@ -695,8 +1294,19 @@ fn mcu_info_command(args: McuInfoArgs) -> Result<Output, Error> {
             let snapshot = devices::scan()?;
             if let Some(probe) = args.probe {
                 devices::by_id(&snapshot, &format!("probe:{probe}"))?.clone()
+            } else if let Some(query) = query {
+                info_target::select(
+                    query,
+                    &snapshot,
+                    &aliases::load()?,
+                    args.auto,
+                    board,
+                    args.protocol,
+                )?
+            } else if args.auto && board.is_none() {
+                info_target::select_only(&snapshot, args.protocol, !args.no_reset)?
             } else {
-                manual_selection(&args.selector, &snapshot)?.expect("checked selector")
+                operation_target(&args.selector, &snapshot, board, Operation::McuInfo)?
             }
         };
         flash::mcu_info::inspect(
@@ -704,13 +1314,17 @@ fn mcu_info_command(args: McuInfoArgs) -> Result<Output, Error> {
             board,
             args.protocol,
             args.programmer.as_deref(),
-            args.allow_reset,
+            !args.no_reset,
             &cancel,
-            |progress| eprintln!("{}", progress.message),
+            |p| progress.update(p),
         )
     })()
     .map_err(|error| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, error))?;
-    let text = result.text();
+    let text = if options.concise {
+        reports::info_concise(&result)
+    } else {
+        reports::info(&result)
+    };
     Ok(Output::new(result, text))
 }
 
@@ -720,6 +1334,7 @@ pub(crate) fn relevant(device: &Device) -> bool {
         || device.boot_protocol.is_some()
         || !device.ports.is_empty()
         || !device.board_candidates.is_empty()
+        || !device.access.is_empty()
 }
 
 fn device_json(device: &Device, aliases: &aliases::Aliases) -> Value {
@@ -737,92 +1352,29 @@ fn device_json(device: &Device, aliases: &aliases::Aliases) -> Value {
     device_json
 }
 
-fn describe(device: &Device, aliases: &aliases::Aliases) -> String {
-    let aliases = aliases
-        .labels(device)
-        .map(|(name, kind)| {
-            if kind == "device" {
-                name.to_owned()
-            } else {
-                format!("{name} ({kind})")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let ports = device
-        .ports
-        .iter()
-        .chain(device.volume.iter())
-        .map(|port| port.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let label = if aliases.is_empty() {
-        device.name.clone()
-    } else {
-        format!("{aliases} · {}", device.name)
-    };
-    format!(
-        "{}  {}{}{}",
-        device.id,
-        label,
-        if ports.is_empty() { "" } else { "  " },
-        ports
-    )
-}
-
-fn identify(cancel: &Cancel) -> Result<Device, Error> {
-    let scan = || devices::scan().map_err(|error| Error::from_anyhow(3, error));
-    let mut watcher = devices::Hotplug::start();
-    let mut round = Round::new(&scan()?, BTreeSet::new(), Instant::now());
-    eprintln!("Unplug the board, then reconnect it to the same USB port.");
-    loop {
-        if cancel.requested() {
-            return Err(Error::new(130, "Identification cancelled."));
-        }
-        thread::sleep(devices::POLL_INTERVAL);
-        let snapshot = scan()?;
-        let now = Instant::now();
-        round.note_removals(&watcher.removals(), now);
-        match round.observe(&snapshot, now) {
-            Identification::Pending => {}
-            Identification::Selected(device) => return Ok(device.clone()),
-            Identification::Repeat(candidates) => {
-                if candidates.is_empty() {
-                    eprintln!(
-                        "The rounds do not agree. Unplug and reconnect only the intended board, or pass --device to flash."
-                    );
-                } else {
-                    eprintln!(
-                        "Several devices changed. Candidates: {}. Unplug and reconnect only the intended board.",
-                        candidates.iter().cloned().collect::<Vec<_>>().join(", ")
-                    );
-                }
-                round = Round::new(&snapshot, candidates, Instant::now());
-            }
-            Identification::TimedOut => {
-                return Err(Error::new(
-                    3,
-                    "Identification timed out. Run fff detect to choose a device explicitly.",
-                ));
-            }
-        }
-    }
-}
-
-fn list_boards(id: Option<&str>) -> Result<Output> {
+fn list_boards(id: Option<&str>, options: RunOptions) -> Result<Output> {
     let Some(id) = id else {
-        let text = boards::all()
-            .iter()
-            .map(|board| {
-                format!(
-                    "{:<28} {:<12} {}",
-                    board.id,
-                    board.protocol.name(),
-                    board.name
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = if options.concise {
+            boards::all()
+                .iter()
+                .map(|board| board.id.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            reports::table(
+                ["Board profile", "Protocol", "Name"],
+                boards::all()
+                    .iter()
+                    .map(|board| {
+                        [
+                            board.id.clone(),
+                            board.protocol.name().into(),
+                            board.name.clone(),
+                        ]
+                    })
+                    .collect(),
+            )
+        };
         let entries: Vec<_> = boards::all().iter().map(board_json).collect();
         return Ok(Output::new(json!({"boards": entries}), text));
     };
@@ -831,16 +1383,11 @@ fn list_boards(id: Option<&str>) -> Result<Output> {
         || "From image or explicit address".into(),
         |address| format!("0x{address:08x}"),
     );
-    let text = format!(
-        "{}\nMCU: {}\nProtocol: {}\nDefault address: {offset}\nWritable range: 0x{:08x}–0x{:08x} (exclusive)\nBootloader: {}\nReference: {}",
-        board.name,
-        board.mcu,
-        board.protocol.name(),
-        board.flash_start,
-        board.flash_end,
-        board.instructions,
-        board.reference
-    );
+    let text = if options.concise {
+        format!("{}  {}  {}", board.id, board.mcu, board.protocol.name())
+    } else {
+        reports::board(board, &offset)
+    };
     Ok(Output::new(board_json(board), text))
 }
 
@@ -852,7 +1399,15 @@ fn board_json(board: &Board) -> Value {
     })
 }
 
-fn manual_selection(selector: &Selector, devices: &[Device]) -> Result<Option<Device>> {
+fn manual_selection(
+    selector: &Selector,
+    devices: &[Device],
+    board: Option<&Board>,
+) -> Result<Option<Device>> {
+    if let Some(query) = &selector.target {
+        return info_target::select_for_operation(query, devices, &aliases::load()?, board)
+            .map(Some);
+    }
     if let Some(id) = &selector.device {
         return Ok(Some(devices::by_id(devices, id)?.clone()));
     }
@@ -862,6 +1417,10 @@ fn manual_selection(selector: &Selector, devices: &[Device]) -> Result<Option<De
     let Some(port) = &selector.port else {
         return Ok(None);
     };
+    select_serial_port(devices, port, false).map(Some)
+}
+
+fn select_serial_port(devices: &[Device], port: &Path, allow_missing: bool) -> Result<Device> {
     let matches: Vec<_> = devices
         .iter()
         .filter(|device| device.matches_port(port))
@@ -876,17 +1435,17 @@ fn manual_selection(selector: &Selector, devices: &[Device]) -> Result<Option<De
                 }
                 .matches_port(port)
             });
-            Ok(Some(selected))
+            Ok(selected)
         }
         [] => {
-            if cfg!(unix) {
+            if cfg!(unix) && !allow_missing {
                 ensure!(
                     port.exists(),
                     "Serial port {} is unavailable.",
                     port.display()
                 );
             }
-            Ok(Some(Device::explicit_port(port)))
+            Ok(Device::explicit_port(port))
         }
         _ => bail!("Port {} matches multiple devices.", port.display()),
     }
@@ -895,25 +1454,94 @@ fn manual_selection(selector: &Selector, devices: &[Device]) -> Result<Option<De
 fn operation_target(
     selector: &Selector,
     devices: &[Device],
-    require_board: bool,
+    board: Option<&Board>,
+    operation: Operation,
 ) -> Result<Device> {
-    if let Some(device) = manual_selection(selector, devices)? {
+    if let Some(device) = manual_selection(selector, devices, board)? {
         return Ok(device);
     }
     let candidates: Vec<_> = devices
         .iter()
         .filter(|d| {
-            relevant(d)
-                && if require_board {
-                    crate::detection::board(d).is_some()
-                } else {
-                    !d.ports.is_empty()
-                }
+            if let Some(board) = board {
+                d.compatible(board)
+                    && match operation {
+                        Operation::Reset => flash::reset::available(board, d),
+                        Operation::Monitor | Operation::Rename => {
+                            crate::detection::availability(d, operation).is_ok()
+                        }
+                        _ => true,
+                    }
+            } else {
+                relevant(d) && crate::detection::availability(d, operation).is_ok()
+            }
         })
         .collect();
-    match candidates.as_slice() {
-        [device] if devices.iter().filter(|d| relevant(d)).count() == 1 => Ok((*device).clone()),
-        _ => bail!("Several or no suitable devices detected. Select --device, --port, or --alias."),
+    unique_target(&candidates, board, devices)
+}
+
+fn unique_target(
+    candidates: &[&Device],
+    board: Option<&Board>,
+    devices: &[Device],
+) -> Result<Device> {
+    let profiles: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|device| board.is_some_and(|board| device.board_candidates.contains(&board.id)))
+        .collect();
+    let known_attached = board.is_some_and(|board| {
+        devices
+            .iter()
+            .any(|d| d.board_candidates.contains(&board.id))
+    });
+    let candidates = if profiles.is_empty() && !known_attached {
+        candidates
+    } else {
+        &profiles
+    };
+    match candidates {
+        [device] => Ok((*device).clone()),
+        [] => {
+            let problems: Vec<_> = devices
+                .iter()
+                .filter(|device| {
+                    board.is_none_or(|board| {
+                        device.board_candidates.is_empty()
+                            || device.board_candidates.contains(&board.id)
+                    })
+                })
+                .flat_map(|device| device.access.iter().map(move |issue| (device, issue)))
+                .collect();
+            let instruction = board
+                .map(|board| format!(" {}", board.instructions))
+                .unwrap_or_default();
+            if let [(device, issue)] = problems.as_slice() {
+                return Err(anyhow::Error::new((*issue).clone())
+                    .context(format!("No matching target is available. {}", device.name)));
+            }
+            let problems = if problems.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {}",
+                    problems
+                        .iter()
+                        .map(|(d, i)| format!("{}: {}", d.name, i.message))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            };
+            bail!("No matching target is available.{instruction}{problems}")
+        }
+        _ => {
+            let list = candidates
+                .iter()
+                .map(|device| format!("{} ({})", device.name, device.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("Several targets match: {list}. Pass --device, --port, or --alias.")
+        }
     }
 }
 
@@ -921,8 +1549,14 @@ fn choose_target(
     args: &FlashArgs,
     devices: &[Device],
     board: Option<&'static Board>,
+    settings: &Settings,
 ) -> Result<(&'static Board, Option<Device>)> {
-    let selected = manual_selection(&args.selector, devices)?;
+    let uf2 = args
+        .firmware
+        .as_deref()
+        .and_then(Path::extension)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("uf2"));
+    let selected = manual_selection(&args.selector, devices, board)?;
     if let Some(device) = selected {
         let board = match board {
             Some(board) => board,
@@ -946,7 +1580,7 @@ fn choose_target(
         let matches: Vec<_> = devices
             .iter()
             .filter(|device| {
-                let protocol = crate::detection::transport(board, Some(device), args.protocol);
+                let protocol = flash::flash_protocol(board, Some(device), settings, uf2);
                 device.compatible_protocol(board, protocol)
                     && (!matches!(
                         protocol,
@@ -955,15 +1589,17 @@ fn choose_target(
                         || device.can_restart_into_uf2(board))
             })
             .collect();
-        return match matches.as_slice() {
-            [device] => Ok((board, Some((*device).clone()))),
-            [] if boot && args.wait_for_bootloader.is_some() => Ok((board, None)),
-            [] => bail!("No matching target is available. {}", board.instructions),
-            _ => bail!(
-                "Several targets match {}. Pass --device, --port, or --alias.",
-                board.name
-            ),
-        };
+        let blocked = devices.iter().any(|d| {
+            !d.access.is_empty()
+                && (d.board_candidates.contains(&board.id) || d.board_candidates.is_empty())
+        });
+        if matches.is_empty() && boot && !blocked {
+            if args.wait_for_bootloader.is_some() {
+                return Ok((board, None));
+            }
+            return Err(crate::diagnostics::Remedy::boot(&board.instructions).into());
+        }
+        return unique_target(&matches, Some(board), devices).map(|target| (board, Some(target)));
     }
 
     let matches: Vec<_> = devices
@@ -971,7 +1607,7 @@ fn choose_target(
         .filter(|device| {
             device.board_candidates.len() == 1
                 && boards::get(&device.board_candidates[0]).is_ok_and(|board| {
-                    let protocol = crate::detection::transport(board, Some(device), args.protocol);
+                    let protocol = flash::flash_protocol(board, Some(device), settings, uf2);
                     device.compatible_protocol(board, protocol)
                 })
         })
@@ -990,16 +1626,24 @@ fn choose_target(
             ))
         }
         _ => bail!(
-            "Select an unambiguous target and board with --device, --port, or --alias and --board. Run fff detect to list targets."
+            "Select an unambiguous target and board with --device, --port, or --alias and --board. Run fff list to see connected targets."
         ),
     }
 }
 
-fn erase_command(args: EraseArgs) -> Result<Output, Error> {
+fn erase_command(
+    mut args: EraseArgs,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
     let invalid = |e| Error::from_anyhow(2, e);
-    if !args.dry_run && !args.yes {
+    args.yes |= options.unattended;
+    if !args.dry_run && !args.yes && !options.can_prompt() {
         return Err(Error::new(2, "Erase requires explicit confirmation: --yes"));
     }
+    positional_target(args.target.as_deref(), &mut args.selector, &mut args.board)
+        .map_err(invalid)?;
+
     let board = args
         .board
         .as_deref()
@@ -1013,39 +1657,39 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
         baud: args.baud,
-        confirmed_erase: args.yes,
+        confirmed_erase: args.yes || !args.dry_run,
         allow_inactive_firmware: args.allow_inactive_firmware,
-        allow_klipper_takeover: args.allow_klipper_takeover,
+        allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
         ..Settings::default()
     };
     if let Some(board) = board
-        && (settings.protocol.is_some() || args.dry_run)
+        && settings.protocol.is_some()
+        && !args.dry_run
     {
         flash::ErasePrepared::new(board, None, settings.clone(), args.mode).map_err(invalid)?;
-    }
-    if args.dry_run {
-        let board = board
-            .ok_or_else(|| Error::new(2, "--dry-run requires --board; no hardware is opened"))?;
-        let check = flash::ErasePrepared::new(board, None, settings, args.mode)
-            .and_then(|p| p.check())
-            .map_err(invalid)?;
-        let text =
-            serde_json::to_string_pretty(&check).map_err(|e| Error::new(1, e.to_string()))?;
-        return Ok(Output::new(check, text));
     }
     let protocol = args
         .protocol
         .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
         .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
-    let (board, target) = if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        let selected = if args.selector.device.is_some()
-            || args.selector.port.is_some()
-            || args.selector.alias.is_some()
-        {
+    let (board, target) = if args.dry_run && !args.selector.is_explicit() {
+        // A board-only preview works offline. A selected port uses passive discovery.
+        (
+            board.ok_or_else(|| {
+                Error::new(
+                    2,
+                    "Supply a board profile or a connected device for --dry-run.",
+                )
+            })?,
+            None,
+        )
+    } else if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
+        let selected = if args.selector.is_explicit() {
             manual_selection(
                 &args.selector,
                 &devices::scan().map_err(|e| Error::from_anyhow(3, e))?,
+                board,
             )
             .map_err(invalid)?
         } else {
@@ -1068,6 +1712,7 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
     } else {
         let adapter = FlashArgs {
             firmware: None,
+            image: None,
             segment: Vec::new(),
             selector: args.selector,
             board: args.board,
@@ -1078,9 +1723,10 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
             report: None,
             baud: args.baud,
             offset: None,
-            erase: Erase::Page,
+            erase: None,
             yes: args.yes,
             allow_unverified: false,
+            require_verify: false,
             allow_klipper_takeover: args.allow_klipper_takeover,
             wait_for_bootloader: args.wait_for_bootloader,
         };
@@ -1088,11 +1734,25 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
             &adapter,
             &devices::scan().map_err(|e| Error::from_anyhow(3, e))?,
             board,
+            &settings,
         )
         .map_err(|e| Error::from_anyhow(3, e))?
     };
     let plan = flash::ErasePrepared::new(board, target, settings, args.mode).map_err(invalid)?;
     let check = plan.check().map_err(invalid)?;
+    if args.dry_run {
+        let text = reports::erase_preview(&check, options.concise);
+        return Ok(Output::new(check, text));
+    }
+    if !args.yes {
+        let details = reports::erase_preview(&check, options.concise);
+        confirm(
+            options,
+            progress,
+            &details,
+            "Erase the selected firmware range",
+        )?;
+    }
     let report_file = args
         .report
         .as_ref()
@@ -1106,13 +1766,7 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
         })
         .transpose()
         .map_err(invalid)?;
-    let mut last = String::new();
-    let outcome = flash::execute_erase(plan, &interruptible()?, |p| {
-        if p.message != last {
-            eprintln!("{}", p.message);
-            last = p.message;
-        }
-    });
+    let outcome = flash::execute_erase(plan, &interruptible()?, |p| progress.update(p));
     let document = match &outcome {
         Ok(report) => json!({"schema_version": 2, "status": "ok", "result": report}),
         Err(error) => {
@@ -1145,39 +1799,95 @@ fn erase_command(args: EraseArgs) -> Result<Output, Error> {
         message: error.message.clone(),
         details: Some(json!(error)),
     })?;
-    let result_label = if report.inactive_image_sha256.is_some() {
-        "Deactivation firmware installed and verified. Keep loads disconnected until tested:"
+    let inactive = report.inactive_image_sha256.is_some();
+    let status = if inactive {
+        "Deactivation firmware installed and verified"
     } else {
-        "Erased and verified:"
+        "Erased and verified"
     };
-    let text = format!(
-        "{result_label} {} ({} bytes verified). {}.",
-        board.name, report.evidence.bytes_verified, report.bootloader
-    );
+    let reset_requested = report.boot_state == "reset_requested";
+    let text = if options.concise {
+        let warning = if inactive {
+            ". Keep loads disconnected until tested"
+        } else {
+            ""
+        };
+        let reset = if reset_requested {
+            " Board reset requested."
+        } else {
+            ""
+        };
+        format!(
+            "{status}{warning}: {} ({} bytes verified).{reset}",
+            board.name, report.evidence.bytes_verified
+        )
+    } else {
+        let bytes = report.evidence.bytes_verified.to_string();
+        let mut rows = vec![
+            ("Board profile", board.id.as_str()),
+            ("Bytes verified", &bytes),
+            ("Bootloader", &report.bootloader),
+        ];
+        if inactive {
+            rows.push(("Warning", "Keep loads disconnected until tested"));
+        }
+        if reset_requested {
+            rows.push(("Reset", "Board reset requested"));
+        }
+        reports::fields(status, &rows)
+    };
     Ok(Output::new(report, text))
 }
 
-fn flash_command(args: FlashArgs) -> Result<Output, Error> {
+fn flash_command(
+    mut args: FlashArgs,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
+    args.yes |= options.unattended;
+    let short = args.image.is_some();
+    if let Some(image) = args.image.take() {
+        let target = args
+            .firmware
+            .replace(image)
+            .expect("clap requires the first argument");
+        let target = target
+            .to_str()
+            .ok_or_else(|| Error::new(2, "Invalid board selector"))?;
+        positional_target(Some(target), &mut args.selector, &mut args.board)
+            .map_err(|e| Error::from_anyhow(2, e))?;
+    }
     let board = args
         .board
         .as_deref()
         .map(boards::get)
         .transpose()
         .map_err(|error| Error::from_anyhow(2, error))?;
-    let settings = Settings {
+    let interactive_erase = short && !args.dry_run && !args.yes && options.can_prompt();
+    let mut settings = Settings {
         protocol: args
             .protocol
             .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd)),
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
         baud: args.baud,
-        erase: args.erase,
-        confirmed_erase: args.yes,
-        allow_unverified: args.allow_unverified,
+        erase: args.erase.unwrap_or_default(),
+        confirmed_erase: args.yes || interactive_erase,
+        allow_unverified: args.allow_unverified || (options.unattended && !args.require_verify),
+        require_verify: args.require_verify,
         allow_inactive_firmware: false,
-        allow_klipper_takeover: args.allow_klipper_takeover,
+        allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
     };
+    if short
+        && args.erase.is_none()
+        && (args.yes || interactive_erase)
+        && board.is_some_and(|board| {
+            crate::detection::transport(board, None, settings.protocol) == Protocol::SamBa
+        })
+    {
+        settings.erase = Erase::Chip;
+    }
     if let Some(board) = board {
         settings
             .validate(board)
@@ -1192,17 +1902,35 @@ fn flash_command(args: FlashArgs) -> Result<Output, Error> {
         Source::Segments(args.segment.clone())
     };
     if args.dry_run {
-        let board = board.ok_or_else(|| {
-            Error::new(
-                2,
-                "--dry-run requires --board so no hardware scan is needed",
-            )
-        })?;
-        let plan =
-            Prepared::new(board, None, settings, &source).map_err(|e| Error::from_anyhow(2, e))?;
+        // Board-only and external-programmer previews can run fully offline.
+        let (board, device) =
+            if args.selector.is_explicit() && settings.protocol != Some(Protocol::AvrProgrammer) {
+                let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+                choose_target(&args, &snapshot, board, &settings)
+                    .map_err(|e| Error::from_anyhow(3, e))?
+            } else {
+                (
+                    board.ok_or_else(|| {
+                        Error::new(
+                            2,
+                            "Supply --board or a uniquely identified target for --dry-run.",
+                        )
+                    })?,
+                    None,
+                )
+            };
+        if short
+            && args.erase.is_none()
+            && args.yes
+            && crate::detection::transport(board, device.as_ref(), settings.protocol)
+                == Protocol::SamBa
+        {
+            settings.erase = Erase::Chip;
+        }
+        let plan = Prepared::new(board, device, settings, &source)
+            .map_err(|e| Error::from_anyhow(2, e))?;
         let check = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
-        let text =
-            serde_json::to_string_pretty(&check).map_err(|e| Error::new(1, e.to_string()))?;
+        let text = reports::flash_preview(&check, options.concise);
         return Ok(Output::new(check, text));
     }
     let protocol = args
@@ -1210,12 +1938,10 @@ fn flash_command(args: FlashArgs) -> Result<Output, Error> {
         .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
         .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
     let (board, device) = if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        let selected = if args.selector.device.is_some()
-            || args.selector.alias.is_some()
-            || args.selector.port.is_some()
-        {
+        let selected = if args.selector.is_explicit() {
             let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            manual_selection(&args.selector, &snapshot).map_err(|e| Error::from_anyhow(3, e))?
+            manual_selection(&args.selector, &snapshot, board)
+                .map_err(|e| Error::from_anyhow(3, e))?
         } else {
             None
         };
@@ -1234,8 +1960,17 @@ fn flash_command(args: FlashArgs) -> Result<Output, Error> {
         (board, Some(Device::explicit_port(port)))
     } else {
         let devices = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-        choose_target(&args, &devices, board).map_err(|e| Error::from_anyhow(3, e))?
+        choose_target(&args, &devices, board, &settings).map_err(|e| Error::from_anyhow(3, e))?
     };
+    if short
+        && args.erase.is_none()
+        && (args.yes || interactive_erase)
+        && crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa
+    {
+        settings.erase = Erase::Chip;
+    }
+    let full_erase = settings.erase == Erase::Chip;
+    let target_name = device.as_ref().map(|device| device.id.clone());
     let plan =
         Prepared::new(board, device, settings, &source).map_err(|e| Error::from_anyhow(2, e))?;
     let report_file = args
@@ -1252,14 +1987,20 @@ fn flash_command(args: FlashArgs) -> Result<Output, Error> {
         .transpose()
         .map_err(|e| Error::from_anyhow(2, e))?;
     let cancel = interruptible()?;
-    let mut last_message = String::new();
     let preflight = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
-    let outcome = flash::execute(plan, &cancel, |progress| {
-        if progress.message != last_message {
-            eprintln!("{}", progress.message);
-            last_message = progress.message;
-        }
-    });
+    if full_erase && !args.yes {
+        let target = target_name.as_deref().unwrap_or(&board.id);
+        confirm(
+            options,
+            progress,
+            &format!(
+                "Flashing {} ({target}) will erase the entire chip.",
+                board.name
+            ),
+            "Erase and flash",
+        )?;
+    }
+    let outcome = flash::execute(plan, &cancel, |p| progress.update(p));
     let document = match &outcome {
         Ok(report) => json!({"schema_version":2,"status":"ok","result":report}),
         Err(error) => {
@@ -1312,28 +2053,199 @@ fn flash_command(args: FlashArgs) -> Result<Output, Error> {
     })?;
     let status = match report.verification {
         Verification::Verified => "Uploaded and verified",
-        Verification::Unverified => "Uploaded, unverified",
+        Verification::Unverified => "Transferred without flash readback",
     };
-    let text = format!(
-        "{status}: {} → {} ({} bytes)",
-        report.firmware, board.name, report.bytes_written
-    );
+    let text = if options.concise {
+        format!(
+            "{status}: {} -> {} ({} bytes)",
+            report.firmware, board.name, report.bytes_written
+        )
+    } else {
+        reports::fields(
+            status,
+            &[
+                ("Firmware", report.firmware.as_str()),
+                ("Board profile", &board.id),
+                ("Device ID", &report.device),
+                ("Protocol", report.protocol.name()),
+                ("Bytes written", &report.bytes_written.to_string()),
+            ],
+        )
+    };
     Ok(Output::new(report, text))
 }
 
-fn alias_command(command: AliasCommand) -> Result<Output> {
+fn extract_command(
+    mut args: ExtractArgs,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
+    let invalid = |e| Error::from_anyhow(2, e);
+    positional_target(Some(&args.target), &mut args.selector, &mut args.board).map_err(invalid)?;
+    flash::extract::destination_parent(&args.output).map_err(invalid)?;
+    let board = args
+        .board
+        .as_deref()
+        .map(boards::get)
+        .transpose()
+        .map_err(invalid)?;
+    let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+    let target = if let Some(probe) = &args.probe {
+        if args.selector.is_explicit()
+            || args
+                .protocol
+                .is_some_and(|p| !matches!(p, Protocol::Swd | Protocol::Jtag))
+        {
+            return Err(Error::new(
+                2,
+                "--probe requires a board profile and SWD or JTAG",
+            ));
+        }
+        devices::by_id(&snapshot, &format!("probe:{probe}"))
+            .map_err(|e| Error::from_anyhow(3, e))?
+            .clone()
+    } else if args.programmer.is_some() {
+        if args.protocol.is_some_and(|p| p != Protocol::AvrProgrammer) {
+            return Err(Error::new(2, "--programmer requires avr-programmer"));
+        }
+        Device::explicit_port(args.selector.port.as_deref().expect("clap requires --port"))
+    } else {
+        operation_target(&args.selector, &snapshot, board, Operation::Extract)
+            .map_err(|e| Error::from_anyhow(3, e))?
+    };
+    let board = board
+        .or_else(|| crate::detection::board(&target))
+        .ok_or_else(|| Error::new(2, "Select the exact extraction board profile"))?;
+    let requested = args
+        .protocol
+        .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
+        .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer));
+    let protocol = if let Some(protocol) = requested {
+        flash::extract::supports_endpoint(board, &target, protocol).then_some(protocol)
+    } else {
+        flash::extract::transport(board, &target, None)
+    }
+    .ok_or_else(|| {
+        Error::new(
+            3,
+            "The selected connection cannot read firmware for this board",
+        )
+    })?;
+    let cancel = interruptible()?;
+    let report = flash::extract::execute(
+        flash::extract::Plan {
+            board,
+            target,
+            protocol,
+            programmer: args.programmer,
+            output: args.output,
+        },
+        &cancel,
+        |p| progress.update(p),
+    )
+    .map_err(|e| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, e))?;
+    let text = if options.concise {
+        format!(
+            "Extracted {} bytes from 0x{:x} to {}",
+            report.bytes,
+            report.address,
+            report.output.display()
+        )
+    } else {
+        reports::fields(
+            "Firmware extracted",
+            &[
+                ("Board profile", board.id.as_str()),
+                ("Output", &report.output.display().to_string()),
+                ("Start address", &format!("0x{:x}", report.address)),
+                ("Bytes read", &report.bytes.to_string()),
+                ("SHA-256", &report.sha256),
+            ],
+        )
+    };
+    Ok(Output::new(report, text))
+}
+
+fn rename_command(
+    target: &str,
+    name: &str,
+    yes: bool,
+    options: RunOptions,
+    progress: &progress::Bar,
+) -> Result<Output, Error> {
+    let mut selector = Selector::default();
+    let mut board = None;
+    positional_target(Some(target), &mut selector, &mut board)
+        .map_err(|e| Error::from_anyhow(2, e))?;
+    let board = board
+        .as_deref()
+        .map(boards::get)
+        .transpose()
+        .map_err(|e| Error::from_anyhow(2, e))?;
+    let product = flash::klipper_product_name(name).map_err(|e| Error::from_anyhow(2, e))?;
+    let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+    let target = operation_target(&selector, &snapshot, board, Operation::Rename)
+        .map_err(|e| Error::from_anyhow(3, e))?;
+    crate::detection::availability(&target, Operation::Rename).map_err(|e| Error::new(3, e))?;
+    if !yes {
+        confirm(
+            options,
+            progress,
+            &format!(
+                "{} ({}) will restart and update its installed USB descriptor to {product}.",
+                target.name, target.id
+            ),
+            "Rename the USB device",
+        )?;
+    }
+    let cancel = interruptible()?;
+    let renamed = flash::rename_klipper(&target, name, &cancel, |p| progress.update(p))
+        .map_err(|e| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, e))?;
+    let text = if options.concise {
+        format!("Renamed {} to {}", target.name, renamed.name)
+    } else {
+        reports::fields(
+            "USB device renamed",
+            &[
+                ("Device ID", &renamed.id),
+                ("Previous name", &target.name),
+                ("New name", &renamed.name),
+            ],
+        )
+    };
+    Ok(Output::new(
+        json!({"device": renamed.id, "old_name": target.name, "name": renamed.name, "serial": renamed.serial}),
+        text,
+    ))
+}
+
+fn alias_command(command: AliasCommand, concise: bool) -> Result<Output> {
     match command {
         AliasCommand::List => {
             let aliases = aliases::load()?;
-            let mut text = aliases
-                .aliases
-                .iter()
-                .map(|(name, binding)| format!("{name}  ({})", binding.kind()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                text = "No device aliases saved.".into();
-            }
+            let text = if aliases.aliases.is_empty() {
+                if concise {
+                    "No device aliases saved.".into()
+                } else {
+                    reports::panel("Device aliases\nNo device aliases saved.")
+                }
+            } else if concise {
+                aliases
+                    .aliases
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                reports::table(
+                    ["Alias", "Binding"],
+                    aliases
+                        .aliases
+                        .iter()
+                        .map(|(name, binding)| [name.clone(), binding.kind().to_owned()])
+                        .collect(),
+                )
+            };
             Ok(Output::new(aliases, text))
         }
         AliasCommand::Set { name, device } => {
@@ -1346,21 +2258,43 @@ fn alias_command(command: AliasCommand) -> Result<Output> {
                 .ok_or_else(|| anyhow!("Saved alias is unavailable."))?;
             Ok(Output::new(
                 json!({"name": name, "binding": binding}),
-                format!("Saved {name} ({}).", binding.kind()),
+                if concise {
+                    format!("Saved {name} ({}).", binding.kind())
+                } else {
+                    reports::fields(
+                        "Alias saved",
+                        &[
+                            ("Alias", name.as_str()),
+                            ("Binding", binding.kind()),
+                            ("Device ID", &device.id),
+                        ],
+                    )
+                },
             ))
         }
         AliasCommand::Rename { old, new } => {
             aliases::rename(&old, &new)?;
             Ok(Output::new(
                 json!({"name": new}),
-                format!("Renamed {old} to {new}."),
+                if concise {
+                    format!("Renamed {old} to {new}.")
+                } else {
+                    reports::fields(
+                        "Alias renamed",
+                        &[("Previous alias", &old), ("New alias", &new)],
+                    )
+                },
             ))
         }
         AliasCommand::Remove { name } => {
             aliases::remove(&name)?;
             Ok(Output::new(
                 json!({"name": name}),
-                format!("Removed {name}."),
+                if concise {
+                    format!("Removed {name}.")
+                } else {
+                    reports::fields("Alias removed", &[("Alias", &name)])
+                },
             ))
         }
         AliasCommand::ExportUdev { name } => {
@@ -1370,27 +2304,53 @@ fn alias_command(command: AliasCommand) -> Result<Output> {
     }
 }
 
-fn monitor_command(args: MonitorArgs) -> Result<()> {
-    use crate::monitor::{Event, Monitor, Options};
+fn monitor_command(
+    args: MonitorArgs,
+    options: RunOptions,
+    progress: &mut progress::Bar,
+) -> Result<(), Error> {
+    monitor_stream(args, options, progress).map_err(|error| {
+        error.downcast::<MonitorTimeout>().map_or_else(
+            |error| Error::from_anyhow(1, error),
+            |error| Error::new(124, error.to_string()),
+        )
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The serial monitor could not connect within {0} ms.")]
+struct MonitorTimeout(u128);
+
+fn monitor_stream(
+    mut args: MonitorArgs,
+    options: RunOptions,
+    progress: &mut progress::Bar,
+) -> Result<()> {
+    use crate::monitor::{Event, Monitor, Options, Reconnect};
+    let start = std::time::Instant::now();
+    let timeout = args
+        .timeout
+        .map(Duration::from_millis)
+        .or(options.unattended.then_some(UNATTENDED_TIMEOUT));
+    positional_target(args.target.as_deref(), &mut args.selector, &mut args.board)?;
+    let board = args.board.as_deref().map(boards::get).transpose()?;
     let devices = devices::scan()?;
-    let target = match manual_selection(&args.selector, &devices)? {
-        Some(target) => target,
-        None => {
-            let targets: Vec<_> = devices
-                .iter()
-                .filter(|d| d.ports.len() == 1 && d.boot_protocol.is_none())
-                .collect();
-            let [target] = targets.as_slice() else {
-                bail!("Select a serial target using --device, --port, or --alias");
-            };
-            (*target).clone()
-        }
+    let target = match args.selector.port.as_deref() {
+        Some(port) if args.restore => select_serial_port(&devices, port, true)?,
+        _ => operation_target(&args.selector, &devices, board, Operation::Monitor)?,
     };
     let cancel = interruptible().map_err(|e| anyhow!(e.message))?;
+    let defaults = Options::default();
     let monitor = Monitor::start(
         target,
         Options {
-            baud: args.baud,
+            baud: args.baud.unwrap_or(defaults.baud),
+            detect_baud: args.baud.is_none(),
+            reconnect: if args.restore {
+                Reconnect::Device
+            } else {
+                Reconnect::Off
+            },
             data_bits: args.data_bits,
             stop_bits: args.stop_bits,
             parity: args.parity,
@@ -1399,39 +2359,95 @@ fn monitor_command(args: MonitorArgs) -> Result<()> {
             timestamps: args.timestamps,
             dtr: args.dtr,
             rts: args.rts,
-            allow_klipper_takeover: args.allow_klipper_takeover,
+            allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
             log: args.log,
         },
     )?;
     let (tx, rx) = std::sync::mpsc::sync_channel(32);
-    thread::spawn(move || {
-        let stdin = io::stdin();
-        loop {
-            let mut line = String::new();
-            if stdin.read_line(&mut line).unwrap_or(0) == 0 {
-                break;
+    if !options.unattended {
+        thread::spawn(move || {
+            let stdin = io::stdin();
+            loop {
+                let mut line = String::new();
+                if stdin.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if tx
+                    .send(line.trim_end_matches(['\r', '\n']).to_owned())
+                    .is_err()
+                {
+                    break;
+                }
             }
-            if tx
-                .send(line.trim_end_matches(['\r', '\n']).to_owned())
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+        });
+    }
+    let mut connected = false;
+    let mut reconnecting = false;
+    let terminal_stream =
+        !options.concise && io::stdout().is_terminal() && io::stderr().is_terminal();
+    let mut at_line_start = true;
     while !cancel.requested() {
+        let tick = Duration::from_millis(50);
+        let wait = if let Some(timeout) = timeout {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                if !connected {
+                    return Err(MonitorTimeout(timeout.as_millis()).into());
+                }
+                break;
+            }
+            tick.min(remaining)
+        } else {
+            tick
+        };
         while let Ok(line) = rx.try_recv() {
             monitor.send(&line)?;
         }
-        match monitor.events.recv_timeout(Duration::from_millis(50)) {
+        match monitor.events.recv_timeout(wait) {
             Ok(Event::Data(text)) => {
                 print!("{text}");
                 io::stdout().flush()?;
+                if !text.is_empty() {
+                    at_line_start = text.ends_with('\n');
+                }
             }
-            Ok(Event::Status(text)) => eprintln!("{text}"),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Event::Connected(text)) => {
+                connected = true;
+                reconnecting = false;
+                progress.finish(true);
+                if !options.concise {
+                    eprintln!("{}", terminal::notice("●", &text, terminal::SUCCESS));
+                }
+            }
+            Ok(Event::Reconnecting(text)) => {
+                if connected && !reconnecting {
+                    if terminal_stream && !at_line_start {
+                        eprintln!();
+                        at_line_start = true;
+                    }
+                    *progress =
+                        progress::Bar::start("Reconnecting serial monitor", !options.concise);
+                }
+                reconnecting = true;
+                progress.update(flash::Progress {
+                    stage: flash::Stage::Connecting,
+                    message: text,
+                    fraction: None,
+                });
+            }
+            Ok(Event::Status(text)) if !options.concise => {
+                progress.suspend(|| eprintln!("{}", terminal::notice("•", &text, terminal::KEY)))
+            }
+            Ok(Event::Status(_)) => {}
+            Ok(Event::Failed(text)) => bail!("{text}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("The serial monitor stopped unexpectedly")
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
+    }
+    if connected && reconnecting {
+        *progress = progress::Bar::default();
     }
     Ok(())
 }

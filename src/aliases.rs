@@ -67,7 +67,7 @@ pub struct Aliases {
 
 const LEGACY_DIRECTORY: &str = "afk";
 
-fn configuration_root() -> Result<PathBuf> {
+pub(crate) fn configuration_root() -> Result<PathBuf> {
     let path = if cfg!(windows) {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
