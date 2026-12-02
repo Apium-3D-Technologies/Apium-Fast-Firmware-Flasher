@@ -1,18 +1,17 @@
 ![ApiumLogo](doc/resource/apium_logo.png?raw=true)
 
 # Fast Firmware Flasher
-`fff` is a command-line and terminal utility for flashing, identifying,
-erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
+`fff` is a command-line and terminal utility for identifying, flashing, erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
 ### Quick Install
-**Unix/Linux/macOS:**
+**Linux & macOS:**
 
 ```sh
 curl -qfsSL --proto-redir '=https' https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware-Kit/main/scripts/install.sh | bash
 ```
 
-**Windows PowerShell:**
+**Windows (PowerShell):**
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware-Kit/main/scripts/install.ps1 | iex
