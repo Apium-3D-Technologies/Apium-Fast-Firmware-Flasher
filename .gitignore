@@ -32,10 +32,13 @@
 !test-firmware/
 !test-firmware/Cargo.toml
 !test-firmware/Cargo.lock
+!test-firmware/pattern.rs
 !test-firmware/*/
 !test-firmware/*/Cargo.toml
 !test-firmware/*/src/
 !test-firmware/*/src/*.rs
+!test-firmware/esp8266/platformio.ini
+!test-firmware/esp8266/src/main.cpp
 /test-firmware/out/
 /test-firmware/target/
 
@@ -60,5 +63,9 @@
 !resources/pico/
 !resources/pico/rp2040-jedec.s
 !resources/pico/rp2040-jedec.bin
+!resources/setup-linux.sh
+!resources/windows/
+!resources/windows/fff-winusb.inf
+!resources/windows/setup-bind.ps1
 !doc/resource/
 !doc/resource/fff-logo.svg

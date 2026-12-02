@@ -1,6 +1,29 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if windows {
+        println!("cargo:rerun-if-env-changed=FFF_WINDOWS_DRIVER_DIR");
+        let directory = env::var_os("FFF_WINDOWS_DRIVER_DIR").map(PathBuf::from);
+        for name in ["cp210x.cab", "ch340.cab", "fff-winusb.cat"] {
+            let data = directory
+                .as_ref()
+                .map(|directory| {
+                    let path = directory.join(name);
+                    println!("cargo:rerun-if-changed={}", path.display());
+                    if path.exists() {
+                        fs::read(&path).unwrap_or_else(|error| {
+                            panic!("Could not read {}: {error}", path.display())
+                        })
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .unwrap_or_default();
+            fs::write(output.join(name), data).expect("Write embedded driver input");
+        }
+    }
     println!("cargo:rerun-if-env-changed=FFF_AVRDUDE_DIR");
     println!("cargo:rerun-if-env-changed=AFK_AVRDUDE_DIR");
     println!("cargo:rustc-check-cfg=cfg(fff_avrdude)");
@@ -10,12 +33,7 @@ fn main() {
     else {
         return;
     };
-    let executable = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        "avrdude.exe"
-    } else {
-        "avrdude"
-    };
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
+    let executable = if windows { "avrdude.exe" } else { "avrdude" };
     for (name, destination) in [
         (executable, "avrdude.bin"),
         ("avrdude.conf", "avrdude.conf"),

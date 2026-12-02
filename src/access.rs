@@ -147,11 +147,21 @@ mod linux {
         }
         ensure!(
             holders.iter().all(|p| p.klipper),
-            "Serial connection is in use: {holders:?}. Close the owning application before retrying."
+            crate::diagnostics::Remedy::new(
+                "port_busy",
+                format!(
+                    "Serial connection is in use: {holders:?}. Close the owning application before retrying."
+                )
+            )
         );
         ensure!(
             allow_klipper_takeover,
-            "Klipper owns the port: {holders:?}. Free the port or explicitly allow a temporary USB disconnect (--allow-klipper-takeover)."
+            crate::diagnostics::Remedy::new(
+                "port_busy",
+                format!(
+                    "Klipper owns the port: {holders:?}. Free the port or explicitly allow a temporary USB disconnect (--allow-klipper-takeover)."
+                )
+            )
         );
         ensure!(
             device.board_candidates.len() == 1 && device.location.is_some(),

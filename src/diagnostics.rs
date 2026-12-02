@@ -2,6 +2,63 @@ use crate::{devices, flash};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+/// A recovery action shared by the device views, CLI errors, and operation reports.
+#[derive(Clone, Debug, serde::Serialize, thiserror::Error)]
+#[error("{action}")]
+pub struct Remedy {
+    pub reason: &'static str,
+    pub action: String,
+    pub interface: Option<u8>,
+    pub transport: Option<devices::AccessTransport>,
+}
+
+impl Remedy {
+    pub(crate) fn new(reason: &'static str, action: impl Into<String>) -> Self {
+        Self {
+            reason,
+            action: action.into(),
+            interface: None,
+            transport: None,
+        }
+    }
+
+    pub(crate) fn boot(instructions: &str) -> Self {
+        Self::new("bootloader_required", instructions)
+    }
+
+    pub(crate) fn for_error(error: &anyhow::Error) -> Option<Self> {
+        if let Some(issue) = error.downcast_ref::<devices::AccessIssue>() {
+            use devices::AccessReason::*;
+            let reason = match issue.reason {
+                DriverMissing => "driver_missing",
+                UsbEnumerationFailed => "usb_enumeration_failed",
+                DeviceProblem => "device_problem",
+                PermissionDenied => "permission_denied",
+                SerialUnavailable => "serial_unavailable",
+            };
+            return Some(Self {
+                reason,
+                action: issue.message.clone(),
+                interface: issue.interface,
+                transport: Some(issue.transport),
+            });
+        }
+        if let Some(remedy) = error.downcast_ref::<Self>() {
+            return Some(remedy.clone());
+        }
+        if matches!(
+            error.downcast_ref::<espflash::Error>(),
+            Some(espflash::Error::ChipMismatch(..))
+        ) {
+            return Some(Self::new(
+                "chip_mismatch",
+                "Select the board profile matching the reported chip.",
+            ));
+        }
+        None
+    }
+}
+
 pub fn doctor(active: bool, selected: Option<&str>) -> Result<Value> {
     let (snapshot, warnings) = devices::scan_with_diagnostics()?;
     let mut entries = Vec::new();
@@ -56,6 +113,30 @@ pub fn summary(report: &Value) -> String {
             d["name"].as_str().unwrap_or("?"),
             entry["identification"].as_str().unwrap_or("unknown")
         ));
+        let profiles = d["board_candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if !profiles.is_empty() {
+            lines.push(format!("  Board profiles: {}", profiles.join(", ")));
+        }
+        let endpoints = d["ports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(d["volume"].as_str())
+            .collect::<Vec<_>>();
+        if !endpoints.is_empty() {
+            lines.push(format!("  Ports / drives: {}", endpoints.join(", ")));
+        }
+        for issue in d["access"].as_array().into_iter().flatten() {
+            if let Some(message) = issue["message"].as_str() {
+                lines.push(format!("  {message}"));
+            }
+        }
         for owner in entry["port_owners"].as_array().into_iter().flatten() {
             let program = owner["program"].as_str().unwrap_or("unknown");
             let pid = owner["pid"].as_u64().unwrap_or_default();
@@ -92,5 +173,37 @@ pub fn summary(report: &Value) -> String {
             .map(str::to_owned),
     );
     lines.push("Run fff guide recovery or fff guide permissions for next steps".into());
+    lines.join("\n")
+}
+
+pub(crate) fn concise_summary(report: &Value) -> String {
+    let devices = report["devices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let probes = report["probes"].as_array().map_or(0, Vec::len);
+    let mut lines = vec![format!("Devices: {}  Probes: {probes}", devices.len())];
+    lines.extend(devices.iter().flat_map(|entry| {
+        entry["device"]["access"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|issue| issue["message"].as_str())
+            .map(str::to_owned)
+    }));
+    if let Some(error) = report["programmers"]["unavailable"].as_str() {
+        lines.push(format!("AVRDUDE: {error}"));
+    }
+    if !report["active_test"].is_null() {
+        lines.push("Serial port opened".into());
+    }
+    lines.extend(
+        report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
     lines.join("\n")
 }

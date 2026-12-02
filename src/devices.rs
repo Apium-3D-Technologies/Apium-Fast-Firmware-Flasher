@@ -17,6 +17,42 @@ use serde::Serialize;
 
 use crate::boards::{self, Board, Protocol, Reset};
 
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessTransport {
+    Enumeration,
+    Serial,
+    Picoboot,
+    DirectUsb,
+    Uf2Drive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessReason {
+    DriverMissing,
+    UsbEnumerationFailed,
+    DeviceProblem,
+    PermissionDenied,
+    SerialUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
+#[error("{message}")]
+pub struct AccessIssue {
+    pub transport: AccessTransport,
+    pub reason: AccessReason,
+    pub os_code: Option<u32>,
+    pub interface: Option<u8>,
+    pub port: Option<PathBuf>,
+    pub message: String,
+    #[serde(skip)]
+    pub(crate) windows_instance: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Device {
     pub id: String,
@@ -32,6 +68,8 @@ pub struct Device {
     pub boot_protocol: Option<Protocol>,
     /// Pico SDK-compatible vendor reset interface (FF/00/01), discovered passively.
     pub pico_reset_interface: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessIssue>,
     #[serde(skip)]
     pub(crate) attachment: String,
     #[serde(skip)]
@@ -43,6 +81,34 @@ pub struct Device {
 }
 
 impl Device {
+    pub(crate) fn access_issue(&self, transport: AccessTransport) -> Option<&AccessIssue> {
+        self.access.iter().find(|issue| {
+            issue.transport == AccessTransport::Enumeration
+                || (issue.transport == transport
+                    && issue
+                        .port
+                        .as_ref()
+                        .is_none_or(|port| self.ports.len() == 1 && self.ports.contains(port)))
+        })
+    }
+
+    pub(crate) fn protocol_access_issue(&self, protocol: Protocol) -> Option<&AccessIssue> {
+        let transport = match protocol {
+            Protocol::Picoboot => AccessTransport::Picoboot,
+            Protocol::Stm32Dfu | Protocol::Swd | Protocol::Jtag => AccessTransport::DirectUsb,
+            Protocol::Uf2 => AccessTransport::Uf2Drive,
+            Protocol::AvrProgrammer if self.ports.iter().any(|port| port.starts_with("usb")) => {
+                AccessTransport::DirectUsb
+            }
+            _ => AccessTransport::Serial,
+        };
+        self.access_issue(transport).or_else(|| {
+            (protocol == Protocol::Picoboot)
+                .then(|| self.access_issue(AccessTransport::DirectUsb))
+                .flatten()
+        })
+    }
+
     pub fn boot_ready(&self, protocol: Protocol) -> bool {
         if protocol == Protocol::Picoboot {
             return self.boot_protocol == Some(Protocol::Uf2)
@@ -68,7 +134,7 @@ impl Device {
             return board.supports(protocol)
                 && matches!(protocol, Protocol::Uf2 | Protocol::Picoboot)
                 && self.board_candidates.iter().any(|id| id == &board.id)
-                && (protocol != Protocol::Picoboot || self.boot_ready(protocol));
+                && self.boot_ready(protocol);
         }
         match protocol {
             Protocol::Swd | Protocol::Jtag => {
@@ -374,6 +440,16 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                     .map_or_else(|| port.port_name.clone(), clean_label),
                 vid: Some(meta.vid),
                 pid: Some(meta.pid),
+                serial: meta
+                    .serial_number
+                    .as_ref()
+                    .filter(|serial| !serial.trim().is_empty())
+                    .cloned(),
+                interfaces: meta
+                    .interface
+                    .map(|interface| (path.clone(), interface))
+                    .into_iter()
+                    .collect(),
                 ports: vec![path],
                 board_candidates: boards::matching(meta.vid, meta.pid, meta.product.as_deref())
                     .into_iter()
@@ -478,6 +554,12 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
             ..Device::default()
         });
     }
+    #[cfg(target_os = "windows")]
+    windows::add_access_issues(&usb, &mut devices);
+    #[cfg(target_os = "linux")]
+    add_linux_access_issues(&usb, &mut devices);
+    #[cfg(target_os = "macos")]
+    add_macos_access_issues(&mut devices);
     devices.sort_by(|left, right| left.id.cmp(&right.id));
     if devices.is_empty() && warnings.len() == 2 {
         bail!(warnings.join(". "));
@@ -489,6 +571,141 @@ fn clean_label(text: &str) -> String {
     text.chars()
         .filter(|character| !character.is_control())
         .collect()
+}
+
+pub(crate) const USB_SERIAL_BRIDGES: &[(u16, u16, &str)] = &[
+    (0x10c4, 0xea60, "CP210x USB-UART bridge"),
+    (0x10c4, 0xea70, "CP2105 USB-UART bridge"),
+    (0x10c4, 0xea71, "CP2108 USB-UART bridge"),
+    (0x1a86, 0x7523, "CH340 USB-UART bridge"),
+    (0x1a86, 0x5523, "CH341 USB-UART bridge"),
+    (0x1a86, 0x55d4, "CH9102 USB-UART bridge"),
+    (0x0403, 0x6001, "FTDI USB-UART bridge"),
+    (0x0403, 0x6015, "FTDI USB-UART bridge"),
+    (0x067b, 0x2303, "PL2303 USB-UART bridge"),
+    (0x303a, 0x1001, "Espressif USB Serial/JTAG"),
+];
+
+#[cfg(target_os = "macos")]
+fn add_macos_access_issues(devices: &mut [Device]) {
+    for device in devices {
+        if !device.ports.is_empty() || device.boot_protocol.is_some() {
+            continue;
+        }
+        let bridge = USB_SERIAL_BRIDGES
+            .iter()
+            .find(|&&(vid, pid, _)| device.vid == Some(vid) && device.pid == Some(pid));
+        if let Some(&(vid, _, bridge)) = bridge {
+            let driver = match vid {
+                0x10c4 => {
+                    "Check the Silicon Labs CP210x VCP driver at https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers"
+                }
+                0x1a86 => {
+                    "Check the WCH macOS driver at https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html"
+                }
+                _ => "Check the USB bridge manufacturer's macOS support.",
+            };
+            device.access.push(AccessIssue {
+                transport: AccessTransport::Serial,
+                reason: AccessReason::SerialUnavailable,
+                os_code: None,
+                interface: None,
+                port: None,
+                message: format!("{bridge} has no serial endpoint. Approve the USB accessory in macOS and reconnect. If the port is still missing, run fff setup --check. {driver}"),
+                windows_instance: None,
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    fn denied(path: &Path) -> bool {
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // Check the effective account without opening a device or toggling its signals.
+        let result = unsafe {
+            libc::faccessat(
+                libc::AT_FDCWD,
+                path.as_ptr(),
+                libc::R_OK | libc::W_OK,
+                libc::AT_EACCESS,
+            )
+        };
+        result != 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+
+    for (index, device) in devices.iter_mut().enumerate() {
+        for port in &device.ports {
+            if denied(port) {
+                device.access.push(AccessIssue {
+                    transport: AccessTransport::Serial,
+                    reason: AccessReason::PermissionDenied,
+                    os_code: None,
+                    interface: None,
+                    port: Some(port.clone()),
+                    windows_instance: None,
+                    message: format!(
+                        "Permission denied for {}; run fff setup or check the serial group.",
+                        port.display()
+                    ),
+                });
+            }
+        }
+        if let Some(volume) = &device.volume
+            && denied(volume)
+        {
+            device.access.push(AccessIssue {
+                transport: AccessTransport::Uf2Drive,
+                reason: AccessReason::PermissionDenied,
+                os_code: None,
+                interface: None,
+                port: None,
+                windows_instance: None,
+                message: format!("The BOOTSEL volume {} is not writable.", volume.display()),
+            });
+        }
+        let direct_usb = device.id.starts_with("probe:")
+            || device.pico_reset_interface.is_some()
+            || matches!(
+                device.boot_protocol,
+                Some(Protocol::Uf2 | Protocol::Stm32Dfu)
+            );
+        if !direct_usb {
+            continue;
+        }
+        let info = usb.get(index).or_else(|| {
+            device.location.as_ref().and_then(|location| {
+                usb.iter()
+                    .find(|info| usb_location(info).as_ref() == Some(location))
+            })
+        });
+        if let Some(info) = info {
+            let path = PathBuf::from(format!(
+                "/dev/bus/usb/{:03}/{:03}",
+                info.busnum(),
+                info.device_address()
+            ));
+            if denied(&path) {
+                device.access.push(AccessIssue {
+                    transport: AccessTransport::DirectUsb,
+                    reason: AccessReason::PermissionDenied,
+                    os_code: None,
+                    interface: None,
+                    port: None,
+                    windows_instance: None,
+                    message: format!(
+                        "Permission denied for {}; run fff setup to configure USB access.",
+                        path.display()
+                    ),
+                });
+            }
+        }
+    }
 }
 
 fn add_port(device: &mut Device, path: PathBuf) {
@@ -536,36 +753,13 @@ fn windows_serial_instances() -> BTreeMap<String, Vec<String>> {
     use std::{mem::size_of, ptr};
     use windows_sys::Win32::{
         Devices::DeviceAndDriverInstallation::{
-            CM_Get_Device_ID_Size, CM_Get_Device_IDW, CM_Get_Parent, CR_SUCCESS, DICS_FLAG_GLOBAL,
-            DIGCF_PRESENT, DIREG_DEV, GUID_DEVCLASS_PORTS, HDEVINFO, SP_DEVINFO_DATA,
-            SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
-            SetupDiOpenDevRegKey,
+            CM_Get_Parent, CR_SUCCESS, DICS_FLAG_GLOBAL, DIGCF_PRESENT, DIREG_DEV,
+            GUID_DEVCLASS_PORTS, HDEVINFO, SP_DEVINFO_DATA, SetupDiEnumDeviceInfo,
+            SetupDiGetClassDevsW, SetupDiOpenDevRegKey,
         },
         Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE},
         System::Registry::{KEY_READ, REG_SZ, RegCloseKey, RegQueryValueExW},
     };
-
-    struct InfoSet(HDEVINFO);
-
-    impl Drop for InfoSet {
-        fn drop(&mut self) {
-            // The handle was returned by SetupDiGetClassDevsW.
-            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-        }
-    }
-
-    fn instance_id(device: u32) -> Option<String> {
-        let mut length = 0;
-        if unsafe { CM_Get_Device_ID_Size(&mut length, device, 0) } != CR_SUCCESS || length > 4096 {
-            return None;
-        }
-        let mut id = vec![0u16; length as usize + 1];
-        if unsafe { CM_Get_Device_IDW(device, id.as_mut_ptr(), id.len() as u32, 0) } != CR_SUCCESS {
-            return None;
-        }
-        let end = id.iter().position(|&value| value == 0)?;
-        String::from_utf16(&id[..end]).ok()
-    }
 
     let set = unsafe {
         SetupDiGetClassDevsW(
@@ -578,7 +772,7 @@ fn windows_serial_instances() -> BTreeMap<String, Vec<String>> {
     if set == INVALID_HANDLE_VALUE as HDEVINFO {
         return BTreeMap::new();
     }
-    let set = InfoSet(set);
+    let set = windows::InfoSet(set);
     let mut result = BTreeMap::new();
     let port_name: Vec<u16> = "PortName\0".encode_utf16().collect();
     for index in 0.. {
@@ -619,7 +813,7 @@ fn windows_serial_instances() -> BTreeMap<String, Vec<String>> {
         let mut instance = data.DevInst;
         let mut ancestors = Vec::new();
         for _ in 0..16 {
-            if let Some(id) = instance_id(instance) {
+            if let Some(id) = windows::instance_id(instance) {
                 ancestors.push(id);
             }
             let mut parent = 0;
@@ -795,7 +989,7 @@ pub fn by_id<'a>(devices: &'a [Device], id: &str) -> Result<&'a Device> {
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(220);
 pub const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(30);
-const SETTLE: Duration = Duration::from_millis(900);
+pub(crate) const SETTLE: Duration = Duration::from_millis(900);
 
 pub enum Identification<'a> {
     Pending,

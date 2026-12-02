@@ -1,14 +1,40 @@
 # Device access and names
 
-Start with `fff detect`. Find the device and its current endpoint before changing drivers or permissions.
+Start with `fff list` to see connected devices, their endpoints, and any access problems.
+To identify a particular board, run `fff detect` and plug it in or reconnect it.
+`fff doctor --json` exposes the same access evidence for scripts.
+Run `fff setup --check --offline` to inspect the host. Run `fff setup` to grant
+the requested permissions or stage approved driver packages. The first launch
+in a terminal also offers setup. Device commands continue to run offline.
 
 | OS | What to check |
 | --- | --- |
-| Windows | Confirm the serial driver. For STM32 DFU or Pico direct USB, identify the exact vendor interface by VID/PID and interface number, then follow the board vendor's WinUSB instructions. Keep existing storage and CDC drivers on their own interfaces. |
-| Linux | Check the serial group (often `dialout` or `uucp`) and USB access under `/dev/bus/usb`. Start a new login session after a group change. Mount BOOTSEL with write access for drive uploads. Picoboot uses direct USB. |
-| macOS | Use the `/dev/cu.*` serial endpoint. Approve USB accessories if prompted. Mounted BOOTSEL drives appear under `/Volumes`. |
+| Windows | Setup finds installed driver packages and can stage verified CP210x and CH340 archives from the Microsoft Update Catalog. Approve the download and UAC prompt when offered. For direct RP2040 Picoboot and STM32 ROM DFU, setup accepts the trusted catalog for FFF's WinUSB INF. Picoboot uses interface 1. The BOOTSEL drive uses its own storage driver. |
+| Linux | Setup installs scoped udev rules and configures access for your account. Reconnect USB devices and start a fresh login or SSH session after group changes. Picoboot uses direct USB. UF2 drive uploads require a writable mounted BOOTSEL volume. |
+| macOS | Use the `/dev/cu.*` serial endpoint. Approve USB accessories if prompted. Mounted BOOTSEL drives appear under `/Volumes`. Some USB-UART adapters may require an approved manufacturer driver when macOS exposes no serial endpoint. |
 
 Close other tools using the port. Pico Blink firmware includes descriptors for automatic WinUSB binding on supported Windows systems.
+
+On Windows, code 28 means Windows has no driver selected for the interface.
+A failed USB device descriptor request with code 43 is an enumeration error.
+Try the board's ROM bootloader or the known working programming connector
+before looking for a USB driver package.
+
+```sh
+fff setup --offline --package cp210x=cp210x.cab --yes
+fff setup --offline --package winusb=fff-winusb.inf --yes
+```
+
+For a Pico without a Picoboot binding, `fff flash pico image.uf2` can
+use the mounted BOOTSEL volume. Extract, erase and verified flash require
+direct access. On an RP2040 with Code 28, select **RP2 Boot (Interface 1)**
+in Zadig, check **2E8A:0003 MI_01**, bind WinUSB and run `fff setup --check`.
+The storage interface continues to serve the UF2 drive. [Zadig](https://zadig.akeo.ie/)
+
+For the WinUSB package, place the matching signed `fff-winusb.cat` alongside
+`fff-winusb.inf`. The online setup in scripts uses `--yes --allow-download`.
+On a headless Linux machine managed as root, select the regular login with
+`fff setup --user ACCOUNT --yes`.
 
 ## Names on Linux
 
