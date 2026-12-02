@@ -1,4 +1,4 @@
-![Apium Flashing Kit logo](doc/resource/apium_logo.png)
+![Fast Firmware Flasher logo](doc/resource/fff-logo.svg)
 
 # Fast Firmware Flasher
 FFF is an offline command-line and terminal utility for flashing, identifying,

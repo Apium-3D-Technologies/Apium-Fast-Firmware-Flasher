@@ -1,15 +1,8 @@
 use super::*;
 
-const AFK: [&str; 5] = [
-    r"    _     _____  _  __",
-    r"   / \   |  ___|| |/ /",
-    r"  / _ \  | |_   | ' / ",
-    r" / ___ \ |  _|  | . \ ",
-    r"/_/   \_\|_|    |_|\_\",
-];
-
-const WIDTH: u16 = AFK[0].len() as u16;
-const HEIGHT: u16 = AFK.len() as u16;
+const F: [&str; 5] = ["╭─────╮", "│ ╭───╯", "│ ╰─╮  ", "│ ╭─╯  ", "╰─╯    "];
+const WIDTH: u16 = 3 * 7 + 2;
+const HEIGHT: u16 = F.len() as u16;
 
 pub(super) fn height(width: u16, available: u16) -> u16 {
     if width >= WIDTH && available >= HEIGHT {
@@ -21,7 +14,22 @@ pub(super) fn height(width: u16, available: u16) -> u16 {
 
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect) {
     let text = if height(area.width, area.height) == HEIGHT {
-        AFK.into_iter().map(Line::raw).collect()
+        F.into_iter()
+            .map(|row| {
+                let mirror: String = row
+                    .chars()
+                    .rev()
+                    .map(|symbol| match symbol {
+                        '╭' => '╮',
+                        '╮' => '╭',
+                        '╰' => '╯',
+                        '╯' => '╰',
+                        _ => symbol,
+                    })
+                    .collect();
+                Line::raw(format!("{row} {mirror} {row}"))
+            })
+            .collect()
     } else {
         vec![Line::raw(DISPLAY_NAME)]
     };

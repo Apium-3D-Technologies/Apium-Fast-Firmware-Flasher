@@ -53,6 +53,7 @@
 !resources/help/*.md
 !resources/package/
 !resources/package/*.md
+!resources/package/fff.icns
 !resources/esp8266/
 !resources/esp8266/esp8266.json
 !resources/esp8266/LICENSE-MIT
@@ -60,4 +61,4 @@
 !resources/pico/rp2040-jedec.s
 !resources/pico/rp2040-jedec.bin
 !doc/resource/
-!doc/resource/apium_logo.png
+!doc/resource/fff-logo.svg

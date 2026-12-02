@@ -999,9 +999,14 @@ impl BundleNames {
 fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
     let contents = bundle.join("Contents");
     let macos = contents.join("MacOS");
+    let resources = contents.join("Resources");
     fs::create_dir_all(&macos)?;
-    fs::create_dir_all(contents.join("Resources"))?;
+    fs::create_dir_all(&resources)?;
     fs::copy(executable, macos.join(NAME))?;
+    fs::write(
+        resources.join("fff.icns"),
+        include_bytes!("../../resources/package/fff.icns"),
+    )?;
     fs::write(
         contents.join("Info.plist"),
         format!(
@@ -1011,6 +1016,7 @@ fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>{NAME}</string>
+  <key>CFBundleIconFile</key><string>fff.icns</string>
   <key>CFBundleIdentifier</key><string>com.apium.{NAME}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>{DISPLAY_NAME}</string>

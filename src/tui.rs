@@ -3135,7 +3135,8 @@ mod tests {
                             assert!(rendered.contains(item), "Missing home item {item}");
                         }
                         if rows >= 25 {
-                            assert!(rendered.contains(r"/_/   \_\|_|    |_|\_\"));
+                            assert!(rendered.contains("╭─────╮ ╭─────╮ ╭─────╮"));
+                            assert!(rendered.contains("│ ╭───╯ ╰───╮ │ │ ╭───╯"));
                         }
                         assert!(!rendered.contains("F L A S H I N G"));
                         assert!(!rendered.contains('▀'));
