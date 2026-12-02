@@ -12,7 +12,7 @@ use serialport::SerialPort;
 use super::mcu_info::{Report, hex};
 use super::{Job, Prepared, Stage, Verification, touch_1200};
 use crate::{
-    boards::{Protocol, Reset},
+    boards::{Board, Protocol, Reset},
     devices::{self, Device},
     firmware::Segment,
 };
@@ -34,6 +34,37 @@ const SET_BOOT_BIT: u8 = 0x0b;
 const CLEAR_BOOT_BIT: u8 = 0x0c;
 const READ_BOOT_BITS: u8 = 0x0d;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    // The normal 1200-baud transition can erase both banks. Open only an active ROM monitor.
+    let native = target.boot_ready(Protocol::SamBa);
+    let mut monitor = SerialMonitor::connect(target.serial_path()?, native).context(
+        "No active SAM-BA connection. To read installed Due firmware, connect an external SWD probe and select it in Extract Firmware. The normal USB bootloader entry erases flash.",
+    )?;
+    monitor.check_chip()?;
+    super::extract::read_range(
+        board.flash_start..board.flash_end,
+        PAGE_SIZE,
+        job,
+        |address, data, _| monitor.read_bytes(address, data),
+    )
+}
+
+pub(super) fn read_chip_registers(
+    mut read_word: impl FnMut(u32) -> Result<u32>,
+) -> Result<(u32, u32)> {
+    let cpu = read_word(0xe000_ed00)?;
+    ensure!(
+        cpu & 0xfff0 == 0xc230,
+        "Expected a Cortex-M3, found CPUID 0x{cpu:08x}."
+    );
+    let chip = read_word(CHIP_ID)?;
+    ensure!(
+        chip & 0x7fff_ffe0 == SAM3X8E,
+        "Expected SAM3X8E, found chip ID 0x{chip:08x}."
+    );
+    Ok((cpu, chip))
+}
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
     let pages = firmware_pages(&plan.firmware.segments)?;
@@ -371,17 +402,7 @@ impl<T: Read + Write> Monitor<T> {
     }
 
     fn chip_registers(&mut self) -> Result<(u32, u32)> {
-        let cpu = self.read_word(0xe000_ed00)?;
-        ensure!(
-            cpu & 0xfff0 == 0xc230,
-            "SAM-BA endpoint is not a Cortex-M3."
-        );
-        let chip = self.read_word(CHIP_ID)?;
-        ensure!(
-            chip & 0x7fff_ffe0 == SAM3X8E,
-            "Expected SAM3X8E, found chip ID 0x{chip:08x}."
-        );
-        Ok((cpu, chip))
+        read_chip_registers(|address| self.read_word(address))
     }
 
     fn read_uid(&mut self, job: &Job<'_>) -> Result<String> {

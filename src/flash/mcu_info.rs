@@ -359,7 +359,7 @@ pub(crate) fn inspect(
     Ok(report)
 }
 
-fn enter_bootsel(target: &Device, board: &Board, job: &mut Job<'_>) -> Result<Device> {
+pub(super) fn enter_bootsel(target: &Device, board: &Board, job: &mut Job<'_>) -> Result<Device> {
     job.check()?;
     if target.can_pico_reset(board) {
         pico::request_bootsel(target)?;

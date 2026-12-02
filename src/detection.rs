@@ -216,6 +216,7 @@ mod tests {
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
     Flash,
+    Extract,
     Monitor,
     Erase,
     Reset,
@@ -224,8 +225,20 @@ pub enum Operation {
     McuInfo,
 }
 
-fn selectable_protocol(device: &Device, board: &Board, protocol: Protocol) -> bool {
-    if device.compatible_protocol(board, protocol) {
+fn selectable_protocol(
+    device: &Device,
+    board: &Board,
+    protocol: Protocol,
+    operation: Operation,
+) -> bool {
+    let compatible = |endpoint: &Device| {
+        if matches!(operation, Operation::Extract) {
+            crate::flash::extract::supports_endpoint(board, endpoint, protocol)
+        } else {
+            endpoint.compatible_protocol(board, protocol)
+        }
+    };
+    if compatible(device) {
         return true;
     }
     // A composite device can be selected first, then narrowed to one serial endpoint.
@@ -233,7 +246,7 @@ fn selectable_protocol(device: &Device, board: &Board, protocol: Protocol) -> bo
         && device.ports.iter().any(|port| {
             let mut endpoint = device.clone();
             endpoint.ports = vec![port.clone()];
-            endpoint.compatible_protocol(board, protocol)
+            compatible(&endpoint)
         })
 }
 
@@ -248,11 +261,10 @@ pub(crate) fn profiles_for(
         let protocols = std::iter::once(board.protocol)
             .chain(board.protocols.iter().copied())
             .chain([Protocol::Swd, Protocol::Jtag, Protocol::AvrProgrammer]);
-        let usable = protocols.filter(|&protocol| {
-            board.supports(protocol) && selectable_protocol(device, board, protocol)
-        });
+        let usable =
+            protocols.filter(|&protocol| selectable_protocol(device, board, protocol, operation));
         match operation {
-            Operation::Flash => usable.count() != 0,
+            Operation::Flash | Operation::Extract => usable.count() != 0,
             Operation::McuInfo => usable.clone().any(|protocol| protocol != Protocol::Uf2),
             Operation::Erase => usable.clone().any(|protocol| {
                 [
@@ -318,6 +330,10 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
         Err(match operation {
             Operation::Monitor => "No application serial interface on this connection",
             Operation::Flash => "No compatible flash profile on this connection",
+            Operation::Extract if board(device).is_some_and(|board| board.mcu == "sam3x8e") => {
+                "Select a Due debug probe or an already active SAM-BA connection"
+            }
+            Operation::Extract => "Use a readable serial bootloader, ROM USB, or debug connection",
             Operation::Erase => {
                 "No native erase command on this connection; use a ROM transport or programmer"
             }
@@ -424,6 +440,7 @@ pub fn operations(device: &Device) -> std::collections::BTreeMap<&'static str, O
         ("flash", Operation::Flash),
         ("monitor", Operation::Monitor),
         ("erase", Operation::Erase),
+        ("extract", Operation::Extract),
         ("reset", Operation::Reset),
         ("bootloader", Operation::Bootloader),
         ("rename", Operation::Rename),

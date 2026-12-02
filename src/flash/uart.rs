@@ -10,7 +10,7 @@ use stm32_uart_loader::protocol::{Command, MAX_CHUNK, UART_ACK, UART_DISC, UART_
 
 use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification};
-use crate::devices::Device;
+use crate::{boards::Board, devices::Device};
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_millis(550);
 const ERASE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -293,6 +293,41 @@ fn open_rom(target: &Device, baud: u32) -> Result<Box<dyn SerialPort>> {
     port.write_all(&[UART_DISC])?;
     ack(port.as_mut()).context("STM32 ROM did not answer. Enter ROM mode with BOOT0 and RESET.")?;
     Ok(port)
+}
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    let mut port = open_rom(target, board.baud[0])?;
+    let (_, commands) = get_commands(port.as_mut())?;
+    ensure!(
+        [Command::GetId, Command::ReadMemory]
+            .into_iter()
+            .all(|command| commands.contains(&(command as u8))),
+        "STM32 ROM does not provide flash readback"
+    );
+    let controller = board.controller();
+    let identity = read_id(port.as_mut())?;
+    ensure!(
+        controller.chip_id == Some(identity),
+        "STM32 identity does not match {}",
+        board.name
+    );
+    let size_address = if controller.id.starts_with("stm32f103") {
+        0x1fff_f7e0
+    } else {
+        0x1fff_7a22
+    };
+    let mut capacity = [0; 2];
+    read_memory(port.as_mut(), size_address, &mut capacity, job)?;
+    ensure!(
+        u32::from(u16::from_le_bytes(capacity)) * 1024 == controller.flash_size,
+        "Detected flash capacity does not match the selected profile"
+    );
+    super::extract::read_range(
+        board.flash_start..board.flash_end,
+        4096,
+        job,
+        |address, data, job| read_memory(port.as_mut(), address, data, job),
+    )
 }
 
 pub(super) fn mcu_info(

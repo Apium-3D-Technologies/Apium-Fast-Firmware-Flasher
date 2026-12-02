@@ -54,7 +54,12 @@ impl App {
             .and_then(|progress| progress.fraction)
             .filter(|fraction| fraction.is_finite())
             .map(|fraction| fraction.clamp(0.0, 1.0));
-        if fraction.is_none() && !matches!(self.purpose, Purpose::Flash | Purpose::Erase) {
+        if fraction.is_none()
+            && !matches!(
+                self.purpose,
+                Purpose::Flash | Purpose::Erase | Purpose::Extract
+            )
+        {
             return area;
         }
         let [body, gauge] = Layout::vertical([
@@ -198,8 +203,12 @@ impl App {
             self.purpose
         };
         let (steps, current): (&[&'static str], usize) = match purpose {
-            Purpose::Flash => (
-                &["Board", "Firmware", "Review", "Flash", "Result"],
+            Purpose::Flash | Purpose::Extract => (
+                if purpose == Purpose::Extract {
+                    &["Board", "Destination", "Review", "Extract", "Result"]
+                } else {
+                    &["Board", "Firmware", "Review", "Flash", "Result"]
+                },
                 match screen {
                     Screen::Files => 1,
                     Screen::Review | Screen::Advanced => 2,
@@ -446,14 +455,19 @@ impl App {
             self.profiles
                 .iter()
                 .map(|board| {
-                    if narrow {
-                        vec![board.name.clone(), board.protocol.name().into()]
+                    let protocol = if self.purpose == Purpose::Extract {
+                        self.device
+                            .as_ref()
+                            .and_then(|device| self.extract_protocol(board, device))
+                            .unwrap_or(board.protocol)
                     } else {
-                        vec![
-                            board.name.clone(),
-                            board.mcu.clone(),
-                            board.protocol.name().into(),
-                        ]
+                        board.protocol
+                    };
+                    let name = self.operation_board_name(board, protocol).to_owned();
+                    if narrow {
+                        vec![name, protocol.name().into()]
+                    } else {
+                        vec![name, board.mcu.clone(), protocol.name().into()]
                     }
                 })
                 .collect(),
@@ -477,6 +491,10 @@ impl App {
             .map(|entry| {
                 let name = if self.directory.is_none() {
                     clean_path_label(&entry.path.to_string_lossy())
+                } else if self.purpose == Purpose::Extract
+                    && self.directory.as_ref() == Some(&entry.path)
+                {
+                    ".".into()
                 } else {
                     file_label(&entry.path)
                 };
@@ -612,12 +630,28 @@ impl App {
         );
     }
 
+    fn operation_board_name<'a>(&self, board: &'a Board, protocol: Protocol) -> &'a str {
+        if self.purpose == Purpose::Extract && board.mcu == "sam3x8e" && protocol == Protocol::Swd {
+            "Arduino Due (SWD)"
+        } else {
+            &board.name
+        }
+    }
+
     fn target_details(&self) -> Vec<(&'static str, String)> {
         let mut rows = vec![
             (
                 "Board",
-                self.board
-                    .map_or_else(|| "Not selected".into(), |board| board.name.clone()),
+                self.board.map_or_else(
+                    || "Not selected".into(),
+                    |board| {
+                        self.operation_board_name(
+                            board,
+                            self.settings.protocol.unwrap_or(board.protocol),
+                        )
+                        .into()
+                    },
+                ),
             ),
             (
                 "Connection",
@@ -641,6 +675,23 @@ impl App {
     }
 
     pub(super) fn render_review(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.purpose == Purpose::Extract {
+            let mut rows = Vec::new();
+            if let Some(path) = &self.extract_output {
+                rows.push(("Save to", clean_path_label(&path.to_string_lossy())));
+            }
+            rows.extend(self.target_details());
+            if let Some(board) = self.board {
+                rows.push(("Start address", format!("0x{:08x}", board.flash_start)));
+            }
+            if self.settings.protocol == Some(Protocol::SamBa) {
+                rows.push(("SAM-BA", "Requires an already active bootloader. For a running Due, select an external SWD probe.".into()));
+            } else {
+                rows.push(("Reset or halt", "Depending on the connection".into()));
+            }
+            self.render_details(frame, area, "Review extraction", rows);
+            return;
+        }
         if self.purpose == Purpose::Rename {
             let mut rows = self.target_details();
             if let Some(device) = &self.device {
@@ -763,6 +814,10 @@ impl App {
 
     pub(super) fn render_upload(&self, frame: &mut Frame<'_>, area: Rect) {
         let area = self.render_progress_bar(frame, area);
+        if self.purpose == Purpose::Extract {
+            self.render_details(frame, area, "Extracting firmware", self.target_details());
+            return;
+        }
         if self.purpose == Purpose::McuInfo {
             let mut rows = self.target_details();
             let action = self
@@ -855,6 +910,26 @@ impl App {
     }
 
     pub(super) fn render_result(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.purpose == Purpose::Extract {
+            let mut rows = Vec::new();
+            let title = if let Some(report) = &self.extract_report {
+                rows.extend([
+                    (
+                        "Saved to",
+                        clean_path_label(&report.output.to_string_lossy()),
+                    ),
+                    ("Payload", byte_count(report.bytes)),
+                    ("Start address", format!("0x{:08x}", report.address)),
+                    ("SHA-256", report.sha256.clone()),
+                ]);
+                "Extracted firmware"
+            } else {
+                "Extraction failed"
+            };
+            rows.extend(self.target_details());
+            self.render_details(frame, area, title, rows);
+            return;
+        }
         if matches!(self.purpose, Purpose::Reset | Purpose::Rename) {
             let mut rows = self.target_details();
             if self.purpose == Purpose::Rename
@@ -934,6 +1009,7 @@ pub(super) fn stage_name(stage: Stage) -> (&'static str, usize) {
     match stage {
         Stage::Connecting => ("Connecting", 0),
         Stage::WaitingForBootloader => ("Waiting for bootloader", 0),
+        Stage::Reading => ("Reading", 0),
         Stage::Erasing => ("Erasing", 1),
         Stage::Writing => ("Writing", 2),
         Stage::Verifying => ("Verifying", 3),

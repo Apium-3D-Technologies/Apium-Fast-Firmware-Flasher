@@ -482,18 +482,58 @@ pub(super) fn mcu_info(
     Ok(())
 }
 
-pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+fn check_family(board: &Board, target: &Device) -> Result<()> {
     ensure!(
         target.boot_ready(crate::boards::Protocol::Picoboot),
         "Select a Pico ROM USB device"
     );
     ensure!(
         matches!(
-            (plan.board.mcu.as_str(), target.pid),
+            (board.mcu.as_str(), target.pid),
             ("rp2040", Some(0x0003)) | ("rp2350", Some(0x000f))
         ),
         "Pico ROM family does not match the board"
     );
+    Ok(())
+}
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    check_family(board, target)?;
+    let mut pico = open(target)?;
+    let conn = pico.connection().expect("connected");
+    pollster::block_on(conn.reset_interface())?;
+    pollster::block_on(conn.set_exclusive_access(Access::Exclusive))?;
+    let result = (|| {
+        let capacity = if board.mcu == "rp2350" {
+            rp2350_capacity(conn)?
+        } else {
+            rp2040_capacity(conn)?
+        };
+        ensure!(
+            capacity.is_none_or(|size| board.flash_end - board.controller().flash_start <= size),
+            "The profile range exceeds the installed Pico flash capacity"
+        );
+        pollster::block_on(conn.enter_xip())?;
+        super::extract::read_range(
+            board.flash_start..board.flash_end,
+            16384,
+            job,
+            |address, data, _| {
+                let bytes = pollster::block_on(conn.flash_read(address, data.len() as u32))?;
+                ensure!(bytes.len() == data.len(), "Short PICOBOOT flash read");
+                data.copy_from_slice(&bytes);
+                Ok(())
+            },
+        )
+    })();
+    let released = pollster::block_on(conn.reset_interface());
+    let data = result?;
+    released.context("Could not release the PICOBOOT interface")?;
+    Ok(data)
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    check_family(plan.board, target)?;
     let mut pico = open(target)?;
     let conn = pico.connection().expect("connected");
     pollster::block_on(conn.reset_interface())?;

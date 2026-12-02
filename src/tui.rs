@@ -37,6 +37,7 @@ use crate::{
 
 mod dashboard;
 mod details;
+mod extract;
 mod home;
 mod logo;
 mod mcu_info;
@@ -44,7 +45,7 @@ mod navigation;
 mod path_input;
 
 use details::{DetailPanel, DetailRow};
-use path_input::{PathInput, clean_path_label, resolve_path, visible_path};
+use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, visible_path};
 
 const ACCENT: Color = Color::Rgb(0xBA, 0x07, 0x13);
 const ON_ACCENT: Color = Color::White;
@@ -84,6 +85,7 @@ enum Screen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Erase,
+    Extract,
     Flash,
     Bootloader,
     Reset,
@@ -101,6 +103,7 @@ enum Edit {
     Baud,
     UsbName,
     Segment(PathBuf),
+    ExtractFilename(PathBuf),
     SaveReport,
 }
 
@@ -117,6 +120,7 @@ enum Message {
     OperationFailed(u64),
     Finished(u64, Result<flash::Report, flash::Failure>),
     EraseFinished(u64, Result<flash::EraseReport, flash::Failure>),
+    ExtractFinished(u64, Result<flash::extract::Report>),
     ResetFinished(u64, Result<String>),
     RenameFinished(u64, Result<Device>),
     BootFinished(u64, Result<flash::BootReport>),
@@ -128,6 +132,8 @@ struct App {
     purpose: Purpose,
     erase_mode: flash::EraseMode,
     erase_report: Option<flash::EraseReport>,
+    extract_output: Option<PathBuf>,
+    extract_report: Option<flash::extract::Report>,
     resetting: bool,
     operation: Option<u64>,
     quit_confirmation: bool,
@@ -192,6 +198,8 @@ impl App {
             purpose: Purpose::Flash,
             erase_mode: flash::EraseMode::Application,
             erase_report: None,
+            extract_output: None,
+            extract_report: None,
             resetting: false,
             operation: None,
             quit_confirmation: false,
@@ -206,10 +214,7 @@ impl App {
             device: None,
             board: None,
             profiles: Vec::new(),
-            directory: std::env::current_dir()
-                .ok()
-                .or_else(std::env::home_dir)
-                .or_else(|| cfg!(unix).then(|| PathBuf::from("/"))),
+            directory: explorer_directory(),
             files: Vec::new(),
             path_input: None,
             segments: Vec::new(),
@@ -306,6 +311,20 @@ impl App {
         match message {
             Message::Inspected(id, result) if self.operation == Some(id) => {
                 self.finish_mcu_info(result);
+            }
+            Message::ExtractFinished(id, result) if self.operation == Some(id) => {
+                self.finish_operation();
+                self.operation_succeeded = Some(result.is_ok());
+                match result {
+                    Ok(report) => {
+                        self.status = "Firmware saved.".into();
+                        self.extract_report = Some(report);
+                    }
+                    Err(_) if self.cancel.requested() => {
+                        self.status = "Firmware extraction cancelled.".into();
+                    }
+                    Err(error) => self.status = format!("{error:#}"),
+                }
             }
             Message::RenameFinished(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
@@ -532,6 +551,7 @@ impl App {
         match self.purpose {
             Purpose::Flash => Operation::Flash,
             Purpose::Erase => Operation::Erase,
+            Purpose::Extract => Operation::Extract,
             Purpose::Reset => Operation::Reset,
             Purpose::Monitor => Operation::Monitor,
             Purpose::Bootloader => Operation::Bootloader,
@@ -802,6 +822,20 @@ impl App {
             self.set_screen(Screen::Review);
             return;
         }
+        if self.purpose == Purpose::Extract {
+            let Some(protocol) = self
+                .device
+                .as_ref()
+                .and_then(|d| self.extract_protocol(board, d))
+            else {
+                self.status = "Select a readable connection for this controller.".into();
+                return;
+            };
+            self.board = Some(board);
+            self.settings.protocol = Some(protocol);
+            self.open_firmware_explorer();
+            return;
+        }
         if self.board.map(|previous| &previous.id) != Some(&board.id) {
             self.source = None;
             self.segments.clear();
@@ -852,8 +886,13 @@ impl App {
             self.show_review();
             return;
         }
+        self.open_firmware_explorer();
+    }
+
+    fn open_firmware_explorer(&mut self) {
         self.set_screen(Screen::Files);
         self.files.clear();
+        self.directory = explorer_directory();
         if let Some(directory) = self.directory.clone() {
             self.load_directory(directory);
         } else {
@@ -883,6 +922,7 @@ impl App {
                 let protocol = self
                     .board
                     .map(|board| self.settings.protocol.unwrap_or(board.protocol));
+                let extracting = self.purpose == Purpose::Extract;
                 self.files = entries
                     .flatten()
                     .filter_map(|entry| {
@@ -895,13 +935,12 @@ impl App {
                                 size: None,
                             });
                         }
-                        (eligible_firmware(&path, protocol) && metadata.is_file()).then_some(
-                            Entry {
+                        (!extracting && eligible_firmware(&path, protocol) && metadata.is_file())
+                            .then_some(Entry {
                                 path,
                                 directory: false,
                                 size: Some(metadata.len()),
-                            },
-                        )
+                            })
                     })
                     .collect();
                 self.files.sort_by(|left, right| {
@@ -910,9 +949,19 @@ impl App {
                         .cmp(&left.directory)
                         .then_with(|| left.path.cmp(&right.path))
                 });
+                if extracting {
+                    self.files.insert(
+                        0,
+                        Entry {
+                            path: directory.clone(),
+                            directory: true,
+                            size: None,
+                        },
+                    );
+                }
                 self.directory = Some(directory);
                 self.set_screen(Screen::Files);
-                self.status = FILE_HINT.into();
+                self.status = self.file_hint().into();
                 true
             }
             Err(error) => {
@@ -962,7 +1011,11 @@ impl App {
     fn open_selected(&mut self, include_files: bool) {
         if let Some(entry) = self.files.get(self.index) {
             if entry.directory {
-                self.load_directory(entry.path.clone());
+                if include_files && self.purpose == Purpose::Extract {
+                    self.prompt_extract_name(entry.path.clone());
+                } else if self.directory.as_ref() != Some(&entry.path) {
+                    self.load_directory(entry.path.clone());
+                }
             } else if include_files {
                 self.select_file(entry.path.clone());
             }
@@ -977,6 +1030,22 @@ impl App {
         self.show_review();
     }
 
+    fn file_hint(&self) -> &'static str {
+        if self.purpose == Purpose::Extract {
+            "Choose a destination folder or enter a new file path."
+        } else {
+            FILE_HINT
+        }
+    }
+
+    fn path_hint(&self) -> &'static str {
+        if self.purpose == Purpose::Extract {
+            "Enter a destination folder or a new file path."
+        } else {
+            PATH_HINT
+        }
+    }
+
     fn focus_path(&mut self) {
         let mut value = self.directory.as_deref().map_or_else(String::new, |path| {
             clean_path_label(&path.to_string_lossy())
@@ -985,10 +1054,12 @@ impl App {
             value.push(MAIN_SEPARATOR);
         }
         self.path_input = Some(PathInput::new(value));
-        self.status = PATH_HINT.into();
+        self.status = self.path_hint().into();
     }
 
     fn path_key(&mut self, key: KeyEvent) {
+        let path_hint = self.path_hint();
+        let extracting = self.purpose == Purpose::Extract;
         let Some(input) = self.path_input.as_mut() else {
             return;
         };
@@ -1003,18 +1074,23 @@ impl App {
         match code {
             KeyCode::BackTab => {
                 self.path_input = None;
-                self.status = FILE_HINT.into();
+                self.status = self.file_hint().into();
             }
             KeyCode::Tab => {
                 self.status = match input.complete(self.directory.as_deref(), |path| {
-                    eligible_firmware(path, protocol)
+                    !extracting && eligible_firmware(path, protocol)
                 }) {
-                    Ok(status) if status.is_empty() => PATH_HINT.into(),
+                    Ok(status) if status.is_empty() => path_hint.into(),
                     Ok(status) => status,
                     Err(error) => format!("{error:#}"),
                 };
             }
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                let directory_only = input.value.ends_with(is_separator);
+                if extracting && input.value.is_empty() {
+                    self.status = path_hint.into();
+                    return;
+                }
                 let path = match resolve_path(self.directory.as_deref(), &input.value) {
                     Ok(path) => path,
                     Err(error) => {
@@ -1022,6 +1098,16 @@ impl App {
                         return;
                     }
                 };
+                if extracting {
+                    if path.is_dir() {
+                        self.prompt_extract_name(path);
+                    } else if directory_only {
+                        self.status = format!("Folder {} does not exist.", path.display());
+                    } else if let Err(error) = self.choose_extract_output(path) {
+                        self.status = format!("{error:#}");
+                    }
+                    return;
+                }
                 match fs::metadata(&path) {
                     Ok(metadata) if metadata.is_dir() => {
                         self.load_directory(path);
@@ -1040,7 +1126,7 @@ impl App {
             }
             _ => {
                 input.edit(key);
-                self.status = PATH_HINT.into();
+                self.status = path_hint.into();
             }
         }
     }
@@ -1181,6 +1267,10 @@ impl App {
                 self.segments.push((address, path));
                 self.set_screen(Screen::Files);
             }
+            Edit::ExtractFilename(directory) => {
+                let name = input.to_owned();
+                self.confirm_extract_name(&directory, &name)?;
+            }
             Edit::SaveReport => {
                 let report = self
                     .operation_report()
@@ -1245,7 +1335,7 @@ impl App {
         }
         if key.code == KeyCode::Esc {
             if self.operation_active() {
-                if self.purpose == Purpose::McuInfo
+                if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract)
                     || self
                         .progress
                         .as_ref()
@@ -1346,6 +1436,9 @@ impl App {
             });
             return false;
         }
+        if self.screen == Screen::Home && self.navigate_home(key.code) {
+            return false;
+        }
         if self.can_scroll_details() && self.scroll_details(key.code) {
             return false;
         }
@@ -1377,7 +1470,7 @@ impl App {
             key.code
         };
         match (self.screen, action) {
-            (Screen::Home, KeyCode::Char('e' | 'E')) => self.open_home_item(2),
+            (Screen::Home, KeyCode::Char('e' | 'E')) => self.open_home_item(home::ERASE),
             (Screen::EraseReview, KeyCode::Char('a' | 'A')) => {
                 self.select_erase_mode(flash::EraseMode::Application);
             }
@@ -1401,12 +1494,13 @@ impl App {
             (Screen::Home, KeyCode::Enter) if key.kind == KeyEventKind::Press => {
                 self.open_home_item(self.index)
             }
-            (Screen::Home, KeyCode::Char('f' | 'F')) => self.open_home_item(0),
-            (Screen::Home, KeyCode::Char('r' | 'R')) => self.open_home_item(1),
-            (Screen::Home, KeyCode::Char('m' | 'M')) => self.open_home_item(3),
-            (Screen::Home, KeyCode::Char('b' | 'B')) => self.open_home_item(4),
-            (Screen::Home, KeyCode::Char('n' | 'N')) => self.open_home_item(5),
-            (Screen::Home, KeyCode::Char('s' | 'S')) => self.open_home_item(7),
+            (Screen::Home, KeyCode::Char('f' | 'F')) => self.open_home_item(home::FLASH),
+            (Screen::Home, KeyCode::Char('r' | 'R')) => self.open_home_item(home::RESET),
+            (Screen::Home, KeyCode::Char('x' | 'X')) => self.open_home_item(home::EXTRACT),
+            (Screen::Home, KeyCode::Char('m' | 'M')) => self.open_home_item(home::MONITOR),
+            (Screen::Home, KeyCode::Char('b' | 'B')) => self.open_home_item(home::BOOTLOADER),
+            (Screen::Home, KeyCode::Char('n' | 'N')) => self.open_home_item(home::RENAME),
+            (Screen::Home, KeyCode::Char('s' | 'S')) => self.open_home_item(home::SETTINGS),
             (Screen::Devices, KeyCode::Char('m' | 'M'))
                 if self.purpose == Purpose::Monitor && self.can_select_device() =>
             {
@@ -1451,7 +1545,7 @@ impl App {
             (Screen::Devices, KeyCode::Char('p' | 'P'))
                 if matches!(
                     self.purpose,
-                    Purpose::Flash | Purpose::Erase | Purpose::McuInfo
+                    Purpose::Flash | Purpose::Erase | Purpose::Extract | Purpose::McuInfo
                 ) =>
             {
                 match flash::avr::programmers() {
@@ -1476,7 +1570,11 @@ impl App {
                 if self.can_select_device()
                     && matches!(
                         self.purpose,
-                        Purpose::Flash | Purpose::Reset | Purpose::Erase | Purpose::Bootloader
+                        Purpose::Flash
+                            | Purpose::Reset
+                            | Purpose::Erase
+                            | Purpose::Extract
+                            | Purpose::Bootloader
                     )
                     && key.kind == KeyEventKind::Press =>
             {
@@ -1496,6 +1594,7 @@ impl App {
             {
                 match self.purpose {
                     Purpose::Flash
+                    | Purpose::Extract
                     | Purpose::Reset
                     | Purpose::Erase
                     | Purpose::Bootloader
@@ -1539,9 +1638,10 @@ impl App {
                 self.focus_path()
             }
             (Screen::Files, KeyCode::Char('+'))
-                if self
-                    .board
-                    .is_some_and(|board| board.protocol == Protocol::Esp) =>
+                if self.purpose == Purpose::Flash
+                    && self
+                        .board
+                        .is_some_and(|board| board.protocol == Protocol::Esp) =>
             {
                 if let Some(entry) = self.files.get(self.index).filter(|entry| !entry.directory) {
                     self.start_input(Edit::Segment(entry.path.clone()), String::new());
@@ -1556,6 +1656,7 @@ impl App {
                 match self.purpose {
                     Purpose::Bootloader => self.start_bootloader(),
                     Purpose::Reset => self.start_reset(),
+                    Purpose::Extract => self.start_extract(),
                     Purpose::Rename => self.start_device_rename(),
                     Purpose::Monitor => {
                         if let Some(target) = self.device.clone() {
@@ -1566,7 +1667,8 @@ impl App {
                 }
             }
             (Screen::Review | Screen::EraseReview, KeyCode::Char('t' | 'T'))
-                if self.klipper_owns_target && self.purpose != Purpose::Reset =>
+                if self.klipper_owns_target
+                    && !matches!(self.purpose, Purpose::Reset | Purpose::Extract) =>
             {
                 self.settings.allow_klipper_takeover = !self.settings.allow_klipper_takeover;
                 let approved = self.settings.allow_klipper_takeover;
@@ -1661,7 +1763,6 @@ impl App {
 
     fn item_count(&self) -> usize {
         match self.screen {
-            Screen::Home => home::ITEMS.len(),
             Screen::Programmers => self.programmers.len(),
             Screen::Devices => self.visible_devices().len(),
             Screen::Ports => self.device.as_ref().map_or(0, |device| device.ports.len()),
@@ -1732,6 +1833,8 @@ impl App {
             Some(json!({"schema_version": 2, "status": "ok", "result": report}))
         } else if let Some(report) = &self.erase_report {
             Some(json!({"schema_version": 2, "status": "ok", "result": report}))
+        } else if let Some(report) = &self.extract_report {
+            Some(json!({"schema_version": 2, "status": "ok", "result": report}))
         } else {
             self.last_failure
                 .as_ref()
@@ -1747,6 +1850,13 @@ impl App {
             return "Stopping safely. Waiting for the current transfer before quitting.".into();
         }
         if self.operation_active() {
+            if self.purpose == Purpose::Extract {
+                return if self.cancel.requested() {
+                    "Stopping extraction after the current transfer.".into()
+                } else {
+                    self.status.as_str().into()
+                };
+            }
             if self.purpose == Purpose::McuInfo {
                 return if self.cancel.requested() {
                     "Stopping MCU read after the current transfer."
@@ -1796,7 +1906,8 @@ impl App {
             Screen::Ports => "Select a serial endpoint.",
             Screen::Programmers if self.programmers.is_empty() => "No programmers available.",
             Screen::Programmers => "Select a programmer.",
-            Screen::Files if self.path_input.is_some() => PATH_HINT,
+            Screen::Files if self.path_input.is_some() => self.path_hint(),
+            Screen::Files if self.purpose == Purpose::Extract => self.file_hint(),
             Screen::Files if self.files.is_empty() => {
                 "No matching files. Open a folder or enter a path."
             }
@@ -1812,6 +1923,7 @@ impl App {
                 Some(Edit::ProgrammerPort(_)) => "Enter usb[:serial] or a serial path.",
                 Some(Edit::Offset | Edit::Baud) => "Leave empty for automatic settings.",
                 Some(Edit::MonitorLog) => "Leave empty to disable logging.",
+                Some(Edit::ExtractFilename(_)) => "Accept the suggested name or enter your own.",
                 _ => "",
             },
             Screen::Diagnostics => "See afk guide recovery or permissions.",
@@ -1833,6 +1945,7 @@ impl App {
             Screen::Identify if self.can_confirm_device() => Some(ENTER_CONFIRM),
             Screen::Review => match self.purpose {
                 Purpose::Flash if self.prepared.is_some() => Some(ENTER_CONFIRM),
+                Purpose::Extract if self.extract_output.is_some() => Some(ENTER_CONFIRM),
                 Purpose::Reset | Purpose::Bootloader
                     if self.device.is_some() && self.board.is_some() =>
                 {
@@ -1861,26 +1974,39 @@ impl App {
         }
     }
 
-    fn mode_title(&self) -> Option<&'static str> {
-        match self.context_screen() {
-            Screen::Home => None,
-            Screen::Settings => Some("Settings"),
-            Screen::Monitor => Some("Monitor"),
-            _ => Some(match self.purpose {
-                Purpose::Flash => "Flash",
-                Purpose::Reset => "Reset",
-                Purpose::Erase => "Erase",
-                Purpose::Monitor => "Monitor",
-                Purpose::Bootloader => "Bootloader",
-                Purpose::Rename => home::RENAME_KLIPPER_DEVICE,
-                Purpose::McuInfo => "MCU Info",
-            }),
-        }
+    fn mode_title(&self, width: u16) -> Option<&'static str> {
+        let index = match self.context_screen() {
+            Screen::Home => return None,
+            Screen::Settings => home::SETTINGS,
+            Screen::Monitor => home::MONITOR,
+            _ => match self.purpose {
+                Purpose::Flash => home::FLASH,
+                Purpose::Extract => home::EXTRACT,
+                Purpose::Reset => home::RESET,
+                Purpose::Erase => home::ERASE,
+                Purpose::Monitor => home::MONITOR,
+                Purpose::Bootloader => home::BOOTLOADER,
+                Purpose::Rename => home::RENAME,
+                Purpose::McuInfo => home::MCU_INFO,
+            },
+        };
+        let full = home::ITEMS[index];
+        let side_width = (VERSION.len() + 2).max(DISPLAY_NAME.len() + 1);
+        Some(if full.len() + 4 + 2 * side_width <= usize::from(width) {
+            full
+        } else {
+            home::COMPACT_ITEMS[index]
+        })
     }
 
     fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        if area.width < 40 || area.height < 15 {
+        let min_width = if self.screen == Screen::Home && !self.quit_confirmation {
+            18
+        } else {
+            40
+        };
+        if area.width < min_width || area.height < 15 {
             let keys = if self.quit_confirmation {
                 self.shortcuts()
             } else {
@@ -1895,14 +2021,17 @@ impl App {
                 Constraint::Length(u16::from(show_shortcuts)),
             ])
             .areas(area);
-            render_header(frame, header, self.mode_title());
+            render_header(frame, header, self.mode_title(header.width));
             if self.quit_confirmation {
                 self.render_quit_confirmation(frame, message);
             } else {
                 let message_text = if self.quit_after_upload && self.operation_active() {
                     "Stopping safely before exit.".into()
                 } else {
-                    format!("Resize to at least 40 × 15 cells.\n{}", self.status)
+                    format!(
+                        "Resize to at least {min_width} × 15 cells.\n{}",
+                        self.status
+                    )
                 };
                 frame.render_widget(
                     Paragraph::new(message_text)
@@ -1956,7 +2085,7 @@ impl App {
             Constraint::Length(shortcuts.len() as u16),
         ])
         .areas(area);
-        render_header(frame, header, self.mode_title());
+        render_header(frame, header, self.mode_title(header.width));
         if let Some(workflow) = workflow {
             frame.render_widget(workflow, navigation);
         }
@@ -2102,6 +2231,8 @@ impl App {
                     Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
                 let title = if self.directory.is_none() {
                     "Drives".into()
+                } else if self.purpose == Purpose::Extract {
+                    "Save firmware".into()
                 } else if self.segments.is_empty() {
                     self.board.map_or_else(
                         || "Firmware".into(),
@@ -2129,6 +2260,7 @@ impl App {
                     Some(Edit::Baud) => "Baud rate",
                     Some(Edit::UsbName) => "Klipper board name",
                     Some(Edit::Segment(_)) => "ESP segment address",
+                    Some(Edit::ExtractFilename(_)) => "Firmware filename",
                     Some(Edit::SaveReport) => "Report path",
                     None => "Input",
                 };
@@ -2137,7 +2269,15 @@ impl App {
                 frame.render_widget(block, area);
                 let inner = self.render_enter_hint(frame, inner);
                 let (value, cursor) = self.input.visible(inner.width);
-                frame.render_widget(Paragraph::new(value), inner);
+                let style = if self.input.selected {
+                    Style::new().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::new()
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(value, style))),
+                    inner,
+                );
                 if inner.width != 0 && inner.height != 0 {
                     frame.set_cursor_position((inner.x + cursor, inner.y));
                 }
@@ -2226,7 +2366,7 @@ impl App {
             return vec!["[ESC] Continue"];
         }
         if self.operation_active() {
-            if self.purpose == Purpose::McuInfo {
+            if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract) {
                 keys.push("[ESC] Cancel read");
             } else if self
                 .progress
@@ -2238,12 +2378,14 @@ impl App {
             return keys;
         }
         match self.screen {
-            Screen::Home => keys.extend(["[ESC] Home", "[UP/DOWN] Move", "[ENTER] Open"]),
+            Screen::Home => keys.extend(["[UP/DOWN] Move", "[ENTER] Open"]),
             Screen::Settings => keys.push("[ESC] Home"),
             Screen::Devices => {
                 if self.can_select_device() {
                     keys.push(match self.purpose {
-                        Purpose::Flash | Purpose::Reset | Purpose::Erase => "[ENTER] Select",
+                        Purpose::Flash | Purpose::Reset | Purpose::Erase | Purpose::Extract => {
+                            "[ENTER] Select"
+                        }
                         Purpose::Bootloader => "[ENTER] Bootloader",
                         Purpose::Monitor => "[ENTER] Monitor",
                         Purpose::Rename => "[ENTER] Rename",
@@ -2253,7 +2395,11 @@ impl App {
                 if self.can_select_device()
                     && matches!(
                         self.purpose,
-                        Purpose::Flash | Purpose::Erase | Purpose::Reset | Purpose::Bootloader
+                        Purpose::Flash
+                            | Purpose::Erase
+                            | Purpose::Extract
+                            | Purpose::Reset
+                            | Purpose::Bootloader
                     )
                 {
                     keys.push("[I] Identify by reconnecting");
@@ -2271,7 +2417,7 @@ impl App {
                 if self.purpose != Purpose::Rename {
                     keys.push("[D] Diagnose");
                 }
-                if self.purpose == Purpose::McuInfo {
+                if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract) {
                     keys.push("[P] Programmer");
                 }
                 keys.push("[ESC] Home");
@@ -2294,7 +2440,12 @@ impl App {
             }
             Screen::Identify => keys.push("[ESC] Back"),
             Screen::Files if self.path_input.is_some() => {
-                keys.extend(["[TAB] Complete", "[ENTER] Open", "[SHIFT+TAB] Files"]);
+                let enter = if self.purpose == Purpose::Extract {
+                    "[ENTER] Use path"
+                } else {
+                    "[ENTER] Open"
+                };
+                keys.extend(["[TAB] Complete", enter, "[SHIFT+TAB] Files"]);
             }
             Screen::Files => {
                 if self
@@ -2305,10 +2456,12 @@ impl App {
                     keys.push("[LEFT] Parent");
                 }
                 if let Some(entry) = self.files.get(self.index) {
-                    if entry.directory {
+                    if entry.directory && self.directory.as_ref() != Some(&entry.path) {
                         keys.push("[RIGHT] Folder");
                     }
-                    keys.push(if entry.directory {
+                    keys.push(if self.purpose == Purpose::Extract {
+                        "[ENTER] Use folder"
+                    } else if entry.directory {
                         "[ENTER] Open"
                     } else {
                         "[ENTER] Select"
@@ -2374,7 +2527,7 @@ impl App {
             Screen::Help => keys.push("[ESC] Back"),
         }
         if self.klipper_owns_target
-            && self.purpose != Purpose::Reset
+            && !matches!(self.purpose, Purpose::Reset | Purpose::Extract)
             && matches!(self.screen, Screen::Review | Screen::EraseReview)
         {
             keys.insert(
@@ -2591,7 +2744,7 @@ fn event_loop(
                     Event::Paste(text) => {
                         if let Some(input) = app.path_input.as_mut() {
                             input.insert(&clean_path_label(&text));
-                            app.status = PATH_HINT.into();
+                            app.status = app.path_hint().into();
                         } else if app.screen == Screen::Monitor {
                             if app.monitor_input.len() + text.len() <= 8192 {
                                 app.monitor_input.push_str(&clean_path_label(&text));
@@ -2629,7 +2782,6 @@ mod tests {
         fs::write(&image, [0x42; 256])?;
         let (sender, receiver) = mpsc::channel();
         let mut app = App::new(sender);
-        app.directory = Some(directory.path().to_owned());
         app.device = Some(Device {
             vid: Some(0x2e8a),
             pid: Some(0x0003),
@@ -2641,6 +2793,8 @@ mod tests {
         app.select_board(boards::get("pico")?);
         assert_eq!(app.settings.protocol, Some(Protocol::Picoboot));
         assert!(!app.settings.allow_unverified);
+        assert_eq!(app.directory, explorer_directory());
+        assert!(app.load_directory(directory.path().to_owned()));
         assert!(app.files.iter().any(|entry| entry.path == image));
         app.path_input = Some(PathInput::new("blink.bin".into()));
         app.path_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -2717,7 +2871,7 @@ mod tests {
     }
 
     #[test]
-    fn bootloader_is_only_opened_from_home_and_name_shortcut_opens_input() {
+    fn name_shortcut_opens_input_and_bootloader_shortcut_is_ignored_on_devices() {
         let mut app = verification_app();
         app.purpose = Purpose::Rename;
         klipper_due(&mut app.devices[0]);
@@ -2729,9 +2883,6 @@ mod tests {
         app.purpose = Purpose::Flash;
         app.key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT));
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Flash);
-        app.open_home();
-        app.key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT));
-        assert!(app.screen == Screen::Devices && app.purpose == Purpose::Bootloader);
     }
 
     #[test]
@@ -2954,7 +3105,10 @@ mod tests {
                         let cell = &buffer[(column, footer_start - 1)];
                         cell.symbol() == " " && cell.bg == Color::Reset
                     }));
-                    assert_eq!(first.starts_with("[ESC]"), screen != Screen::Upload);
+                    assert_eq!(
+                        first.starts_with("[ESC]"),
+                        !matches!(screen, Screen::Home | Screen::Upload)
+                    );
                     let last = (0..columns)
                         .map(|column| buffer[(column, rows - 1)].symbol())
                         .collect::<String>();
@@ -3070,15 +3224,99 @@ mod tests {
     }
 
     #[test]
+    fn home_shows_upcoming_items_and_skips_them_during_selection() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 11))?;
+        terminal.draw(|frame| app.render_home_menu(frame, frame.area()))?;
+        let buffer = terminal.backend().buffer();
+        for (row, label) in [
+            (home::BOOTLOADER + 1, "Flash Bootloader (Coming soon)"),
+            (home::SETTINGS + 1, "Settings (Coming soon)"),
+        ] {
+            let cells = &buffer.content[row * 40..(row + 1) * 40];
+            let line = cells.iter().map(|cell| cell.symbol()).collect::<String>();
+            let start = line[..line.find(label).unwrap()].chars().count();
+            assert!(
+                cells[start..start + label.len()]
+                    .iter()
+                    .all(|cell| cell.fg == MUTED)
+            );
+        }
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (code, index) in [
+            (KeyCode::Up, home::FLASH),
+            (KeyCode::Down, home::RESET),
+            (KeyCode::Down, home::ERASE),
+            (KeyCode::Down, home::EXTRACT),
+            (KeyCode::Down, home::MONITOR),
+            (KeyCode::Down, home::RENAME),
+            (KeyCode::Up, home::MONITOR),
+            (KeyCode::End, home::MCU_INFO),
+            (KeyCode::Down, home::MCU_INFO),
+            (KeyCode::Home, home::FLASH),
+        ] {
+            app.key(key(code));
+            assert!(app.screen == Screen::Home);
+            assert_eq!(app.index, index);
+        }
+        for shortcut in ['b', 'B', 's', 'S'] {
+            app.key(key(KeyCode::Char(shortcut)));
+            assert!(app.screen == Screen::Home && app.index == 0);
+        }
+        for index in [home::BOOTLOADER, home::SETTINGS] {
+            app.index = index;
+            app.key(key(KeyCode::Enter));
+            assert!(app.screen == Screen::Home && app.home_index == 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_home_shows_the_compact_operation_names_without_escape_hint() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let app = App::new(sender);
+        let width = 30u16;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 22))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let lines = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(usize::from(width))
+            .map(|line| line.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        let first = lines
+            .iter()
+            .position(|line| line.contains("Operations"))
+            .unwrap()
+            + 1;
+        for (row, name) in [
+            "Flash", "Reset", "Erase", "Extract", "Monitor", "BLoader", "Rename", "Info",
+            "Settings",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = lines[first + row].trim_matches(['│', ' ', '›']);
+            assert_eq!(line, name);
+        }
+        assert!(lines.iter().all(|line| !line.contains("[ESC] Home")));
+        Ok(())
+    }
+
+    #[test]
     fn home_routes_actions_without_skipping_flash_confirmation() {
         assert_eq!(
             home::ITEMS,
             [
-                "Flash",
-                "Reset",
-                "Erase",
-                "Monitor",
-                "Bootloader",
+                "Flash Firmware",
+                "Reset Controller",
+                "Erase Flash",
+                "Extract Firmware",
+                "Serial Monitor",
+                "Flash Bootloader",
                 "Rename Klipper Device",
                 "MCU Info",
                 "Settings"
@@ -3086,6 +3324,9 @@ mod tests {
         );
         for width in [40, 120] {
             for (index, mode) in home::ITEMS.iter().enumerate() {
+                if matches!(index, home::BOOTLOADER | home::SETTINGS) {
+                    continue;
+                }
                 let mut app = verification_app();
                 app.open_home_item(index);
                 let mut terminal =
@@ -3104,7 +3345,7 @@ mod tests {
                         && cell.bg == BAR_BACKGROUND
                         && cell.modifier.contains(Modifier::BOLD)
                 }));
-                if mode != "> Flash <" {
+                if index != home::FLASH {
                     assert!((0..width).all(|column| buffer[(column, 1)].fg != ACCENT));
                 }
             }
@@ -3128,13 +3369,18 @@ mod tests {
         assert!(!app.resetting);
         app.key(esc);
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 1);
+        assert!(app.screen == Screen::Home && app.index == home::RESET);
 
         app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.key(enter);
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Erase);
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 2);
+        assert!(app.screen == Screen::Home && app.index == home::ERASE);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.key(enter);
+        assert!(app.screen == Screen::Devices && app.purpose == Purpose::Extract);
+        app.key(esc);
+        assert!(app.screen == Screen::Home && app.index == home::EXTRACT);
         app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.key(enter);
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Monitor);
@@ -3144,15 +3390,8 @@ mod tests {
 
         app.key(esc);
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 3);
-        app.index = 4;
-        app.key(enter);
-        assert!(app.screen == Screen::Devices && app.purpose == Purpose::Bootloader);
-
-        app.key(esc);
-        app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 4);
-        app.index = 5;
+        assert!(app.screen == Screen::Home && app.index == home::MONITOR);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.key(enter);
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Rename);
         klipper_due(&mut app.devices[0]);
@@ -3162,15 +3401,10 @@ mod tests {
 
         app.key(esc);
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 5);
-        app.index = 7;
-        app.key(enter);
-        assert!(app.screen == Screen::Settings);
-        app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 7);
+        assert!(app.screen == Screen::Home && app.index == home::RENAME);
         app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         app.key(esc);
-        assert!(app.screen == Screen::Home && app.index == 3);
+        assert!(app.screen == Screen::Home && app.index == home::MONITOR);
         let (sender, _) = mpsc::channel();
         let fresh = App::new(sender);
         assert_eq!(fresh.home_index, 0);
@@ -3197,7 +3431,7 @@ mod tests {
     #[test]
     fn rename_klipper_device_cannot_open_a_due_without_running_klipper() {
         let mut app = verification_app();
-        app.open_home_item(5);
+        app.open_home_item(home::RENAME);
         klipper_due(&mut app.devices[0]);
         app.devices[0].usb_manufacturer = Some("Arduino".into());
         for key in [KeyCode::Enter, KeyCode::Char('n')] {
@@ -3216,7 +3450,7 @@ mod tests {
             ..Device::default()
         }];
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        app.open_home_item(6);
+        app.open_home_item(home::MCU_INFO);
         app.key(key(KeyCode::Enter));
         assert!(app.screen == Screen::Ports);
         app.key(key(KeyCode::Down));
@@ -3257,7 +3491,7 @@ mod tests {
             board_candidates: vec!["esp32".into()],
             ..Device::default()
         }];
-        app.open_home_item(6);
+        app.open_home_item(home::MCU_INFO);
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.screen == Screen::Upload && app.operation_active());
         assert_eq!(app.board.unwrap().id, "esp32");
@@ -3559,7 +3793,7 @@ mod erase_ui_tests {
     fn unavailable_devices_stay_visible_gray_and_cannot_be_activated() -> Result<()> {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
-        app.open_home_item(home::ITEMS.iter().position(|s| *s == "Erase").unwrap());
+        app.open_home_item(home::ERASE);
         app.scan_ready = true;
         app.devices = vec![
             Device {

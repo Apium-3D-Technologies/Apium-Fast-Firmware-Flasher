@@ -217,6 +217,73 @@ pub(super) fn resolve_path(directory: Option<&Path>, input: &str) -> Result<Path
     Ok(normalized)
 }
 
+pub(super) fn explorer_directory() -> Option<PathBuf> {
+    let home = env::home_dir();
+    desktop_directory(home.as_deref())
+        .filter(|path| path.is_dir())
+        .or_else(|| home.filter(|path| path.is_dir()))
+        .or_else(|| env::current_dir().ok())
+        .or_else(|| cfg!(unix).then(|| PathBuf::from("/")))
+}
+
+#[cfg(windows)]
+fn desktop_directory(home: Option<&Path>) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath},
+    };
+
+    let mut raw = ptr::null_mut();
+    // The shell allocates and null-terminates the path for the current user.
+    unsafe {
+        let status = SHGetKnownFolderPath(&FOLDERID_Desktop, 0, ptr::null_mut(), &mut raw);
+        let path = if status >= 0 && !raw.is_null() {
+            let length = (0..).take_while(|&index| *raw.add(index) != 0).count();
+            Some(PathBuf::from(OsString::from_wide(
+                std::slice::from_raw_parts(raw, length),
+            )))
+        } else {
+            None
+        };
+        CoTaskMemFree(raw.cast());
+        path.or_else(|| home.map(|home| home.join("Desktop")))
+    }
+}
+
+#[cfg(not(windows))]
+fn desktop_directory(home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    #[cfg(target_os = "linux")]
+    {
+        let config = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        if let Ok(dirs) = fs::read_to_string(config.join("user-dirs.dirs"))
+            && let Some(value) = dirs.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix("XDG_DESKTOP_DIR=")?
+                    .strip_prefix('"')?
+                    .strip_suffix('"')
+            })
+        {
+            let value = value.replace("\\\\", "\\").replace("\\\"", "\"");
+            if value == "$HOME" {
+                return Some(home.to_owned());
+            }
+            if let Some(relative) = value.strip_prefix("$HOME/") {
+                return Some(home.join(relative));
+            }
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                return Some(path);
+            }
+        }
+    }
+    Some(home.join("Desktop"))
+}
+
 fn is_drive_letter(input: &str) -> bool {
     cfg!(windows) && matches!(input.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }

@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::mcu_info::{Report, hex};
 use super::{Erase, Job, Prepared, Stage, Verification};
-use crate::{devices::Device, firmware::Segment};
+use crate::{boards::Board, devices::Device, firmware::Segment};
 
 const STUB: &[u8] = include_bytes!("../../resources/esp8266/esp8266.json");
 const STUB_SHA256: &str = "107d561df88f60efae8d4ebf404e8adc68aa4d289f1d8532608c4452740085d3";
@@ -381,8 +381,13 @@ fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>
     send(connection, Command::FlashEnd { reboot: false }, 0)
 }
 
-pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
-    let deadline = Instant::now() + plan.settings.wait.unwrap_or(Duration::from_secs(15));
+fn connect_stub(
+    board: &Board,
+    target: &Device,
+    wait: Option<Duration>,
+    job: &mut Job<'_>,
+) -> Result<(Connection, u32)> {
+    let deadline = Instant::now() + wait.unwrap_or(Duration::from_secs(15));
     let mut before = ResetBeforeOperation::DefaultReset;
     let mut connection = loop {
         job.check()?;
@@ -390,11 +395,11 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         match connection.begin() {
             Ok(()) => break connection,
             Err(error) if Instant::now() >= deadline => {
-                return Err(error).context(plan.board.instructions.clone());
+                return Err(error).context(board.instructions.clone());
             }
             Err(_) => {
                 before = ResetBeforeOperation::NoReset;
-                job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
+                job.emit(Stage::WaitingForBootloader, &board.instructions, None);
                 job.wait()?;
             }
         }
@@ -421,6 +426,34 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         },
         0,
     )?;
+    Ok((connection, capacity))
+}
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    let (mut connection, capacity) =
+        connect_stub(board, target, Some(Duration::from_secs(30)), job)?;
+    ensure!(
+        capacity <= board.flash_end,
+        "Detected ESP8266 flash exceeds the profile's supported range"
+    );
+    super::extract::read_range(
+        board.flash_start..capacity,
+        65536,
+        job,
+        |address, data, job| {
+            data.copy_from_slice(&read_flash(
+                &mut connection,
+                address,
+                data.len() as u32,
+                job,
+            )?);
+            Ok(())
+        },
+    )
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    let (mut connection, capacity) = connect_stub(plan.board, target, plan.settings.wait, job)?;
     if let Some(baud) = plan.settings.baud.filter(|&baud| baud != 115200) {
         send(
             &mut connection,

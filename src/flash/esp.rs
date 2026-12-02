@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, ensure};
 use espflash::{
@@ -12,39 +15,87 @@ use serialport::UsbPortInfo;
 
 use super::mcu_info::Report;
 use super::{Erase, Job, Prepared, Stage, Verification};
-use crate::devices::Device;
+use crate::{boards::Board, devices::Device};
+
+fn connect_flasher(
+    board: &Board,
+    target: &Device,
+    chip: Chip,
+    baud: Option<u32>,
+    wait: Option<Duration>,
+    job: &mut Job<'_>,
+) -> Result<Flasher> {
+    let deadline = wait.map(|duration| Instant::now() + duration);
+    let mut reset = ResetBeforeOperation::DefaultReset;
+    loop {
+        job.check()?;
+        let connection = connect(target, reset)?;
+        match Flasher::connect(connection, true, true, false, Some(chip), baud) {
+            Ok(flasher) => return Ok(flasher),
+            Err(error) => {
+                if matches!(error, espflash::Error::ChipMismatch(..))
+                    || deadline.is_none_or(|end| Instant::now() >= end)
+                {
+                    return Err(error).context(board.instructions.clone());
+                }
+                job.emit(Stage::WaitingForBootloader, &board.instructions, None);
+                reset = ResetBeforeOperation::NoReset;
+                job.wait()?;
+            }
+        }
+    }
+}
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    if board.mcu == "esp8266" {
+        return super::esp8266::extract(board, target, job);
+    }
+    let chip = board.mcu.parse::<Chip>()?;
+    let mut flasher = connect_flasher(
+        board,
+        target,
+        chip,
+        None,
+        Some(Duration::from_secs(30)),
+        job,
+    )?;
+    ensure!(
+        !flasher.secure_download_mode(),
+        "ESP secure download mode prevents flash readback"
+    );
+    let size = flash_size(flasher.connection(), chip)?;
+    ensure!(
+        size.size() <= board.flash_end,
+        "Detected ESP flash exceeds the profile's supported range"
+    );
+    flasher.set_flash_size(size);
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("chunk.bin");
+    super::extract::read_range(
+        board.flash_start..size.size(),
+        65536,
+        job,
+        |address, data, _| {
+            flasher.read_flash(address, data.len() as u32, 4096, 1, path.clone())?;
+            std::fs::File::open(&path)?.read_exact(data)?;
+            Ok(())
+        },
+    )
+}
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
     if plan.board.mcu == "esp8266" {
         return super::esp8266::run(plan, target, job);
     }
     let chip = plan.board.mcu.parse::<Chip>()?;
-    let deadline = plan.settings.wait.map(|duration| Instant::now() + duration);
-    let mut reset = ResetBeforeOperation::DefaultReset;
-    let mut flasher = loop {
-        job.check()?;
-        let connection = connect(target, reset)?;
-        match Flasher::connect(
-            connection,
-            true,
-            true,
-            false,
-            Some(chip),
-            plan.settings.baud,
-        ) {
-            Ok(flasher) => break flasher,
-            Err(error) => {
-                if matches!(error, espflash::Error::ChipMismatch(..))
-                    || deadline.is_none_or(|end| Instant::now() >= end)
-                {
-                    return Err(error).context(plan.board.instructions.clone());
-                }
-                job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
-                reset = ResetBeforeOperation::NoReset;
-                job.wait()?;
-            }
-        }
-    };
+    let mut flasher = connect_flasher(
+        plan.board,
+        target,
+        chip,
+        plan.settings.baud,
+        plan.settings.wait,
+        job,
+    )?;
     ensure!(
         !flasher.secure_download_mode(),
         "ESP secure download mode prevents verified flashing."

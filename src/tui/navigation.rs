@@ -25,7 +25,7 @@ impl App {
 
     pub(super) fn go_back(&mut self) {
         if self.path_input.take().is_some() {
-            self.status = FILE_HINT.into();
+            self.status = self.file_hint().into();
             return;
         }
         let screen = match self.screen {
@@ -41,6 +41,10 @@ impl App {
             Screen::Review if self.purpose == Purpose::Flash => {
                 self.pending = self.pending.wrapping_add(1);
                 self.prepared = None;
+                Screen::Files
+            }
+            Screen::Review if self.purpose == Purpose::Extract => {
+                self.extract_output = None;
                 Screen::Files
             }
             Screen::Review
@@ -133,6 +137,8 @@ impl App {
         self.detail_max_scroll.set(0);
         self.repeat_firmware = false;
         self.erase_report = None;
+        self.extract_output = None;
+        self.extract_report = None;
         self.progress = None;
         self.edit = None;
         self.input = PathInput::default();
@@ -156,6 +162,7 @@ impl App {
         self.report = None;
         self.last_failure = None;
         self.erase_report = None;
+        self.extract_report = None;
         self.progress = None;
         self.quit_confirmation = false;
         self.quit_after_upload = false;
@@ -178,7 +185,7 @@ impl App {
     pub(super) fn render_quit_confirmation(&self, frame: &mut Frame<'_>, area: Rect) {
         let risk = match self.purpose {
             Purpose::Reset => "The reset request cannot be undone.",
-            Purpose::McuInfo => "The device may remain in its programming mode.",
+            Purpose::McuInfo | Purpose::Extract => "The device may remain in its programming mode.",
             _ => "Firmware may be incomplete.",
         };
         self.render_detail_rows(
@@ -186,7 +193,7 @@ impl App {
             area,
             "Stop and quit?",
             vec![DetailRow::Message(ratatui::text::Text::raw(format!(
-                "Warning: {risk}\nAFK waits for the current transfer before exiting."
+                "Warning: {risk}\nFFF waits for the current transfer before exiting."
             )))],
         );
     }

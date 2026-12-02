@@ -1,7 +1,7 @@
 use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification, lock_target};
 use crate::{
-    boards::Protocol,
+    boards::{Board, Protocol},
     devices::{self, Device},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -12,6 +12,8 @@ use probe_rs::{
 };
 use serde::Serialize;
 use std::{fs::File, time::Duration};
+
+const SAM3X8E_TARGET: &str = "ATSAM3X8E";
 
 #[derive(Debug, Serialize)]
 pub struct ProbeInfo {
@@ -57,12 +59,16 @@ pub(super) fn inspect(
     let mut session = inspection_session(board, target, protocol)?;
     let target_name = session.target().name.clone();
     let mut core = session.core(0)?;
+    read_identity(&mut core, board, target_name.starts_with("STM32F103"))
+}
+
+fn read_identity(
+    core: &mut impl MemoryInterface,
+    board: Option<&Board>,
+    stm32f103: bool,
+) -> Result<(u16, u32)> {
     let identity = (core.read_word_32(u64::from(mcu_info::STM32_DBG_ID))? & 0xfff) as u16;
-    let size_address = if target_name.starts_with("STM32F103") {
-        0x1fff_f7e0
-    } else {
-        0x1fff_7a22
-    };
+    let size_address = if stm32f103 { 0x1fff_f7e0 } else { 0x1fff_7a22 };
     if let Some(board) = board {
         ensure!(
             board.controller().chip_id == Some(identity),
@@ -74,16 +80,76 @@ pub(super) fn inspect(
     Ok((identity, u32::from(u16::from_le_bytes(capacity)) * 1024))
 }
 
+pub(super) fn extract(
+    board: &Board,
+    target: &Device,
+    protocol: Protocol,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
+    let due = board.mcu == "sam3x8e";
+    let mut session = if due {
+        attach_debug_probe(target, protocol, Some(SAM3X8E_TARGET))
+            .context("Could not attach to the Due. Check board power and the SWD connection")?
+    } else {
+        inspection_session(Some(board), target, protocol)?
+    };
+    let mut core = session.core(0)?;
+    let was_running = !core.core_halted()?;
+    if was_running {
+        core.halt(Duration::from_secs(2))?;
+    }
+    let result = (|| {
+        if due {
+            super::sam::read_chip_registers(|address| Ok(core.read_word_32(u64::from(address))?))?;
+        } else {
+            let (_, capacity) =
+                read_identity(&mut core, Some(board), board.mcu.starts_with("stm32f103"))?;
+            ensure!(
+                capacity == board.controller().flash_size,
+                "Detected flash capacity does not match the selected profile"
+            );
+        }
+        super::extract::read_range(
+            board.flash_start..board.flash_end,
+            4096,
+            job,
+            |address, data, _| Ok(core.read_8(u64::from(address), data)?),
+        )
+    })();
+    if was_running {
+        let resumed = core.run();
+        if result.is_ok() {
+            resumed.context("Could not resume the debug target")?;
+        }
+    }
+    result
+}
+
 fn inspection_session(
     board: Option<&crate::boards::Board>,
     target: &Device,
     protocol: Protocol,
 ) -> Result<probe_rs::Session> {
+    let chip = board.and_then(|board| board.controller().probe_target.as_deref());
+    let session = attach_debug_probe(target, protocol, chip)
+        .context("Could not identify the debug target. Check wiring or specify --board.")?;
+    let target_name = &session.target().name;
+    ensure!(
+        target_name.starts_with("STM32"),
+        "Debug probe identified {target_name}, outside AFK's STM32 probe profiles"
+    );
+    Ok(session)
+}
+
+fn attach_debug_probe(
+    target: &Device,
+    protocol: Protocol,
+    chip: Option<&str>,
+) -> Result<probe_rs::Session> {
     let requested = target
         .id
         .strip_prefix("probe:")
         .context("Select a debug probe")?;
-    let chip = board.and_then(|board| board.controller().probe_target.as_deref());
     let probes: Vec<_> = Lister::new()
         .list_all()
         .into_iter()
@@ -98,15 +164,7 @@ fn inspection_session(
     } else {
         WireProtocol::Swd
     })?;
-    let session = probe
-        .attach(chip, Permissions::default())
-        .context("Could not identify the debug target. Check wiring or specify --board.")?;
-    let target_name = &session.target().name;
-    ensure!(
-        target_name.starts_with("STM32"),
-        "Debug probe identified {target_name}, outside AFK's STM32 probe profiles"
-    );
-    Ok(session)
+    Ok(probe.attach(chip, Permissions::default())?)
 }
 
 pub(super) fn mcu_info(

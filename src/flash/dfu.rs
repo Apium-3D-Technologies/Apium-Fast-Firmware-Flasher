@@ -10,7 +10,7 @@ use nusb::{MaybeFuture, transfer::TransferError};
 
 use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification};
-use crate::devices::Device;
+use crate::{boards::Board, devices::Device};
 
 const DOWNLOAD: u8 = 1;
 const UPLOAD: u8 = 2;
@@ -233,8 +233,7 @@ fn info_read(dfu: &impl Transport, address: u32, bytes: &mut [u8]) -> Result<()>
     cleanup
 }
 
-pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
-    let dfu = connect(target)?;
+fn flash_geometry(dfu: &DfuNusb, board: &Board) -> Result<usize> {
     let descriptor = dfu.functional_descriptor();
     let transfer = usize::from(descriptor.transfer_size).min(2048) / 4 * 4;
     ensure!(
@@ -252,7 +251,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     else {
         bail!("Target does not expose a DfuSe flash map.");
     };
-    let controller = plan.board.controller();
+    let controller = board.controller();
     let expected: Vec<_> = controller
         .sectors()
         .iter()
@@ -262,6 +261,24 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         *address == controller.flash_start && memory_layout.as_ref() == expected,
         "DFU flash geometry does not match the selected controller"
     );
+    Ok(transfer)
+}
+
+pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+    let dfu = connect(target)?;
+    let transfer = flash_geometry(&dfu, board)?;
+    super::extract::read_range(
+        board.flash_start..board.flash_end,
+        transfer,
+        job,
+        |address, data, _| info_read(&dfu, address, data),
+    )
+}
+
+pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    let dfu = connect(target)?;
+    let transfer = flash_geometry(&dfu, plan.board)?;
+    let controller = plan.board.controller();
     let sectors = if plan.erase_only.is_some() {
         plan.erase_sectors()?
     } else {

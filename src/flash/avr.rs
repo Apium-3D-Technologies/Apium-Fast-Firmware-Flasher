@@ -231,6 +231,86 @@ pub(super) fn controller_for_signature(signature: [u8; 3]) -> Option<&'static st
     }
 }
 
+pub(super) fn extract(
+    board: &crate::boards::Board,
+    target: &Device,
+    protocol: Protocol,
+    programmer: Option<&str>,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
+    let helper = Helper::open()?;
+    let programmer = match protocol {
+        Protocol::Avr109 => "avr109",
+        Protocol::Stk500v1 => "arduino",
+        Protocol::Stk500v2 => "wiring",
+        Protocol::Jtag2Updi => "nanoevery",
+        Protocol::AvrProgrammer => programmer.context("Select an AVRDUDE programmer")?,
+        _ => bail!("This connection is not an AVR programming transport"),
+    };
+    let target = if protocol == Protocol::Avr109 {
+        super::recovery::caterina(board, None, target, job)?
+    } else {
+        target.clone()
+    };
+    let mut diagnostic = String::new();
+    let path = helper.directory.path().join("firmware.bin");
+    for baud in &board.baud {
+        job.check()?;
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        let mut command = helper.command();
+        command
+            .args([
+                "-c",
+                programmer,
+                "-p",
+                &board.mcu,
+                "-b",
+                &baud.to_string(),
+                "-P",
+            ])
+            .arg(target.serial_path()?)
+            .args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
+        if protocol == Protocol::Jtag2Updi {
+            command.arg("-r");
+        }
+        job.emit(
+            Stage::Reading,
+            format!("Reading AVR flash at {baud} baud"),
+            None,
+        );
+        let mut session = Session::start(&mut command)?;
+        session.close_input();
+        if session.finish_transfer(Duration::from_secs(120), job, true)? {
+            let controller = board.controller();
+            let start = (board.flash_start - controller.flash_start) as usize;
+            let end = (board.flash_end - controller.flash_start) as usize;
+            let mut bytes = fs::read(&path)?;
+            ensure!(
+                bytes.len() >= end,
+                "AVR read did not cover the selected firmware range"
+            );
+            bytes.truncate(end);
+            if start != 0 {
+                bytes.drain(..start);
+            }
+            return Ok(bytes);
+        }
+        diagnostic = session.output()?;
+        if diagnostic
+            .to_ascii_lowercase()
+            .contains("expected signature")
+        {
+            break;
+        }
+    }
+    bail!(
+        "Could not read AVR firmware. {} {diagnostic}",
+        board.instructions
+    )
+}
+
 fn simulator_smoke_test() -> Result<()> {
     use crate::{
         boards,
@@ -781,9 +861,21 @@ impl Session {
     }
 
     fn finish(&mut self, timeout: Duration, job: &mut Job<'_>) -> Result<bool> {
+        self.finish_transfer(timeout, job, false)
+    }
+
+    fn finish_transfer(
+        &mut self,
+        timeout: Duration,
+        job: &mut Job<'_>,
+        read_only: bool,
+    ) -> Result<bool> {
         let deadline = Instant::now() + timeout;
         let mut last_progress = None;
         loop {
+            if read_only {
+                job.check()?;
+            }
             if let Some(status) = self.child.try_wait()? {
                 if !status.success() {
                     job.check()?;
@@ -795,7 +887,8 @@ impl Session {
                 job.check()?;
                 bail!("AVRDUDE timed out");
             }
-            if let Some(progress) = avr_progress(&read_tail(&self.stderr)?)
+            if !read_only
+                && let Some(progress) = avr_progress(&read_tail(&self.stderr)?)
                 && last_progress != Some(progress)
             {
                 job.emit(

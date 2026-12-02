@@ -1,5 +1,6 @@
 pub(crate) mod avr;
 mod erase;
+pub(crate) mod extract;
 mod identity;
 pub(crate) mod mcu_info;
 mod preflight;
@@ -202,6 +203,7 @@ impl Prepared {
 pub enum Stage {
     Connecting,
     WaitingForBootloader,
+    Reading,
     Erasing,
     Writing,
     Verifying,
