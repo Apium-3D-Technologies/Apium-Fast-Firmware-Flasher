@@ -26,7 +26,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .dtr_on_open(false)
         .timeout(RESPONSE_TIMEOUT)
         .open()
-        .context("Could not open the STM32 serial port. Run `afk guide permissions`.")?;
+        .context("Could not open the STM32 serial port. Run `fff guide permissions`.")?;
     let timeout = plan.settings.wait.map(|duration| Instant::now() + duration);
 
     loop {

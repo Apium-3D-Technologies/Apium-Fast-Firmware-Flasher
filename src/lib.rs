@@ -10,7 +10,7 @@ pub mod manpages;
 pub mod tui;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
-pub const DISPLAY_NAME: &str = "AFK";
+pub const DISPLAY_NAME: &str = "FFF";
 pub const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

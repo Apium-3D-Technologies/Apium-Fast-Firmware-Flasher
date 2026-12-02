@@ -412,7 +412,7 @@ pub fn execute(
 }
 
 pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
-    let dir = crate::aliases::location()?.join("locks");
+    let dir = crate::aliases::target_lock_directory()?;
     fs::create_dir_all(&dir)?;
     let mut hash = DefaultHasher::new();
     if protocol == Protocol::AvrProgrammer
@@ -440,7 +440,7 @@ pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
         .write(true)
         .open(dir.join(format!("{:016x}.lock", hash.finish())))?;
     file.try_lock()
-        .context("The selected target is already being used by another afk process")?;
+        .context("The selected target is already being used by another fff process")?;
     Ok(file)
 }
 

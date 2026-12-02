@@ -19,7 +19,7 @@ use object::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use afk::VERSION;
+use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION};
 
 #[path = "xtask/blink.rs"]
 mod blink;
@@ -167,7 +167,7 @@ fn main() -> Result<()> {
 impl Workspace {
     fn new() -> Result<Self> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let work = root.join("target").join("afk");
+        let work = root.join("target").join("fff");
         fs::create_dir_all(&work)?;
         let host = output(Command::new("rustc").arg("-vV"))?
             .lines()
@@ -250,14 +250,14 @@ impl Workspace {
                 let profile = profile::current(&self.root)?;
                 let build = Command::new("cargo")
                     .current_dir(&self.root)
-                    .env("AFK_AVRDUDE_DIR", &helper.directory)
+                    .env("FFF_AVRDUDE_DIR", &helper.directory)
                     .args([
                         "build",
                         "--locked",
                         "--profile",
                         profile,
                         "--bin",
-                        "afk",
+                        "fff",
                         "--message-format=json-render-diagnostics",
                     ])
                     .stderr(Stdio::inherit())
@@ -486,7 +486,7 @@ impl Workspace {
                 Command::new("sh")
             };
             if !target.contains("windows") {
-                command.env("AFK_AVR_DEPS", self.native_sources()?);
+                command.env("FFF_AVR_DEPS", self.native_sources()?);
             }
             run(command
                 .arg(script)
@@ -547,18 +547,18 @@ impl Workspace {
             .unwrap_or_else(|| self.work.join("build"));
         run(cargo
             .current_dir(&self.root)
-            .env("AFK_AVRDUDE_DIR", &helper.directory)
+            .env("FFF_AVRDUDE_DIR", &helper.directory)
             .args([
                 "--locked",
                 "--release",
                 "--bin",
-                "afk",
+                "fff",
                 "--target",
                 target,
                 "--target-dir",
             ])
             .arg(&outputs))?;
-        let cargo_executable = outputs.join(target).join("release").join(afk_name(target));
+        let cargo_executable = outputs.join(target).join("release").join(fff_name(target));
         verify_binary(&cargo_executable, target)?;
         let executable = outputs.join(BundleNames::new(target).executable);
         let staged = tempfile::NamedTempFile::new_in(&outputs)?;
@@ -585,7 +585,7 @@ impl Workspace {
             return Ok(());
         }
         let temp = tempfile::tempdir_in(&self.work)?;
-        let local = temp.path().join(afk_name(target));
+        let local = temp.path().join(fff_name(target));
         fs::copy(executable, &local)?;
         let native = self.host.split('-').next() == target.split('-').next();
         let emulator = match (native, target) {
@@ -611,7 +611,7 @@ impl Workspace {
         };
         let version = output(command(&local).arg("--version"))?;
         ensure!(
-            version.trim() == format!("afk {VERSION}"),
+            version.trim() == format!("fff {VERSION}"),
             "Packaged binary returned an unexpected version."
         );
         let boards = output(command(&local).args(["boards", "--json"]))?;
@@ -820,6 +820,7 @@ impl Workspace {
         }
         run(Command::new("cargo")
             .current_dir(checkout.path())
+            .env_remove("FFF_AVRDUDE_DIR")
             .env_remove("AFK_AVRDUDE_DIR")
             .args([
                 "check",
@@ -868,7 +869,7 @@ impl Workspace {
         man_pages(&files.join("share/man/man1"))?;
         let licenses = files.join("licenses");
         fs::create_dir_all(&licenses)?;
-        fs::copy(self.root.join("LICENSE"), licenses.join("afk.txt"))?;
+        fs::copy(self.root.join("LICENSE"), licenses.join("fff.txt"))?;
         fs::copy(
             self.root.join("resources/esp8266/LICENSE-MIT"),
             licenses.join("esp-flasher-stub.txt"),
@@ -918,7 +919,7 @@ impl Workspace {
             .split_once('\n')
             .context("Missing helper checksums")?;
         fs::write(files.join("AVRDUDE-SHA256.txt"), payload_hashes)?;
-        let guides = files.join("share/doc/afk");
+        let guides = files.join("share/doc/fff");
         fs::create_dir_all(&guides)?;
         for name in [
             "recovery.md",
@@ -969,7 +970,7 @@ impl BundleNames {
             } else {
                 ("linux", "bin", "tar.gz")
             };
-        let base = format!("apium_afk_{platform}_{arch}");
+        let base = format!("fff_{platform}_{arch}");
         let executable = format!("{base}.{executable_extension}");
         let binary = if platform == "macos" {
             format!("{base}.app")
@@ -1000,7 +1001,7 @@ fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
     let macos = contents.join("MacOS");
     fs::create_dir_all(&macos)?;
     fs::create_dir_all(contents.join("Resources"))?;
-    fs::copy(executable, macos.join("afk"))?;
+    fs::copy(executable, macos.join(NAME))?;
     fs::write(
         contents.join("Info.plist"),
         format!(
@@ -1009,16 +1010,16 @@ fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>afk</string>
-  <key>CFBundleIdentifier</key><string>com.apium.afk</string>
+  <key>CFBundleExecutable</key><string>{NAME}</string>
+  <key>CFBundleIdentifier</key><string>com.apium.{NAME}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>AFK</string>
-  <key>CFBundleDisplayName</key><string>AFK - Apium Flashing Kit</string>
+  <key>CFBundleName</key><string>{DISPLAY_NAME}</string>
+  <key>CFBundleDisplayName</key><string>{DESCRIPTION}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>{VERSION}</string>
   <key>CFBundleVersion</key><string>{VERSION}</string>
   <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>afk uses Terminal to display its interactive firmware uploader.</string>
+  <key>NSAppleEventsUsageDescription</key><string>{DESCRIPTION} uses Terminal to display its interactive firmware uploader.</string>
 </dict>
 </plist>
 "#
@@ -1054,7 +1055,7 @@ fn dist_lock(work: &Path) -> Result<File> {
 
 fn refresh_dist_checksums(require_all: bool) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let work = root.join("target/afk");
+    let work = root.join("target/fff");
     fs::create_dir_all(&work)?;
     let _lock = dist_lock(&work)?;
     write_checksums(&root.join("dist"), require_all)
@@ -1127,11 +1128,11 @@ fn print_release_notes(download_url: &str) {
     println!("\n[SHA-256 checksums]({download_url}/checksums.json)");
 }
 
-fn afk_name(target: &str) -> &'static str {
+fn fff_name(target: &str) -> &'static str {
     if target.contains("windows") {
-        "afk.exe"
+        "fff.exe"
     } else {
-        "afk"
+        "fff"
     }
 }
 
@@ -1144,7 +1145,7 @@ fn helper_name(target: &str) -> &'static str {
 }
 
 fn man_pages(out: &Path) -> Result<()> {
-    afk::manpages::generate(out)
+    fff::manpages::generate(out)
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -1466,34 +1467,34 @@ mod tests {
     fn release_names_match_all_six_targets() {
         let expected = [
             (
-                "apium_afk_windows_amd64.exe",
-                "apium_afk_windows_amd64.exe",
-                "apium_afk_windows_amd64.zip",
+                "fff_windows_amd64.exe",
+                "fff_windows_amd64.exe",
+                "fff_windows_amd64.zip",
             ),
             (
-                "apium_afk_macos_amd64.bin",
-                "apium_afk_macos_amd64.app",
-                "apium_afk_macos_amd64.app.zip",
+                "fff_macos_amd64.bin",
+                "fff_macos_amd64.app",
+                "fff_macos_amd64.app.zip",
             ),
             (
-                "apium_afk_macos_arm64.bin",
-                "apium_afk_macos_arm64.app",
-                "apium_afk_macos_arm64.app.zip",
+                "fff_macos_arm64.bin",
+                "fff_macos_arm64.app",
+                "fff_macos_arm64.app.zip",
             ),
             (
-                "apium_afk_linux_amd64.bin",
-                "apium_afk_linux_amd64.bin",
-                "apium_afk_linux_amd64.tar.gz",
+                "fff_linux_amd64.bin",
+                "fff_linux_amd64.bin",
+                "fff_linux_amd64.tar.gz",
             ),
             (
-                "apium_afk_linux_arm64.bin",
-                "apium_afk_linux_arm64.bin",
-                "apium_afk_linux_arm64.tar.gz",
+                "fff_linux_arm64.bin",
+                "fff_linux_arm64.bin",
+                "fff_linux_arm64.tar.gz",
             ),
             (
-                "apium_afk_linux_armv7.bin",
-                "apium_afk_linux_armv7.bin",
-                "apium_afk_linux_armv7.tar.gz",
+                "fff_linux_armv7.bin",
+                "fff_linux_armv7.bin",
+                "fff_linux_armv7.tar.gz",
             ),
         ];
         for (target, (executable, binary, archive)) in TARGETS.iter().zip(expected) {

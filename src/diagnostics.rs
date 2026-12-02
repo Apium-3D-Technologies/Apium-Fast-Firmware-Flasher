@@ -28,7 +28,7 @@ pub fn doctor(active: bool, selected: Option<&str>) -> Result<Value> {
             .serial_path()?
             .to_str()
             .context("Unsupported port path")?;
-        let _port=serialport::new(path,115200).dtr_on_open(false).timeout(std::time::Duration::from_millis(250)).open().context("Cannot open serial port. Check competing applications, driver binding and afk guide permissions")?;
+        let _port=serialport::new(path,115200).dtr_on_open(false).timeout(std::time::Duration::from_millis(250)).open().context("Cannot open serial port. Check competing applications, driver binding and fff guide permissions")?;
         json!({"device":device.id,"serial_access":"opened","chip_identity":"not_probed"})
     } else {
         Value::Null
@@ -91,6 +91,6 @@ pub fn summary(report: &Value) -> String {
             .filter_map(Value::as_str)
             .map(str::to_owned),
     );
-    lines.push("Run afk guide recovery or afk guide permissions for next steps".into());
+    lines.push("Run fff guide recovery or fff guide permissions for next steps".into());
     lines.join("\n")
 }

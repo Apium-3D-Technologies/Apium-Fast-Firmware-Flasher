@@ -1,4 +1,4 @@
-# Build AFK on Windows
+# Build FFF on Windows
 
 - Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with **Desktop development with C++** and a Windows SDK.
 - Make sure `curl.exe` is available. Building AVRDUDE from source also needs CMake and WinFlexBison on `PATH`.
@@ -12,4 +12,4 @@ task build
 task bundle
 ```
 
-The Rust target is `x86_64-pc-windows-msvc`. The build writes `target/afk/build/apium_afk_windows_amd64.exe`, and the bundle copies it to `dist/` with an `apium_afk_windows_amd64.zip` archive.
+The Rust target is `x86_64-pc-windows-msvc`. The build writes `target/fff/build/fff_windows_amd64.exe`, and the bundle copies it to `dist/` with an `fff_windows_amd64.zip` archive.

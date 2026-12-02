@@ -1,4 +1,4 @@
-# Build AFK on Linux
+# Build FFF on Linux
 
 - Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), and put [Zig 0.15.2](https://ziglang.org/download/#0.15.2) on `PATH`.
 - On Debian/Ubuntu, install the packages below. Cross-architecture bundle checks also need `qemu-user-static`.
@@ -18,7 +18,7 @@ task build -- --target x86_64-unknown-linux-musl
 task bundle -- --target x86_64-unknown-linux-musl
 ```
 
-For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf`. The build writes a static executable to `target/afk/build/apium_afk_linux_<arch>.bin`, and the bundle copies it to `dist/` with a `.tar.gz` archive. The architecture labels are `amd64`, `arm64`, and `armv7`.
+For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf`. The build writes a static executable to `target/fff/build/fff_linux_<arch>.bin`, and the bundle copies it to `dist/` with a `.tar.gz` archive. The architecture labels are `amd64`, `arm64`, and `armv7`.
 
 ## Cross-build Windows and macOS
 
@@ -42,4 +42,4 @@ task bundle -- --target aarch64-apple-darwin
 
 CI and release jobs run when a new `v*` tag is pushed. The release tag must match the package version in `Cargo.toml`.
 
-To build macOS on Ubuntu, configure a repository secret `AFK_MACOS_SDK_URL` with the HTTPS URL of your SDK archive and a repository variable `AFK_MACOS_SDK_SHA256` with its SHA-256 digest. Use a tar.gz with `MacOSX.sdk/` at its root. Builds without the SDK variable use native macOS runners for the two macOS bundles.
+To build macOS on Ubuntu, configure a repository secret `FFF_MACOS_SDK_URL` with the HTTPS URL of your SDK archive and a repository variable `FFF_MACOS_SDK_SHA256` with its SHA-256 digest. Use a tar.gz with `MacOSX.sdk/` at its root. Builds without the SDK variable use native macOS runners for the two macOS bundles.

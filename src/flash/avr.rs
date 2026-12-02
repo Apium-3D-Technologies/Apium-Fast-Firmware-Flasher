@@ -15,12 +15,12 @@ use crate::{boards::Protocol, devices::Device, firmware};
 mod info;
 pub(super) use info::mcu_info;
 
-#[cfg(afk_avrdude)]
+#[cfg(fff_avrdude)]
 const EMBEDDED: Option<(&[u8], &[u8])> = Some((
     include_bytes!(concat!(env!("OUT_DIR"), "/avrdude.bin")),
     include_bytes!(concat!(env!("OUT_DIR"), "/avrdude.conf")),
 ));
-#[cfg(not(afk_avrdude))]
+#[cfg(not(fff_avrdude))]
 const EMBEDDED: Option<(&[u8], &[u8])> = None;
 
 struct Helper {
@@ -36,7 +36,7 @@ impl Helper {
                 "This development build has no AVRDUDE payload. Run `task setup` followed by `task build`."
             );
         };
-        let directory = tempfile::Builder::new().prefix("afk-avr-").tempdir()?;
+        let directory = tempfile::Builder::new().prefix("fff-avr-").tempdir()?;
         let executable = directory.path().join(if cfg!(windows) {
             "avrdude.exe"
         } else {
@@ -59,7 +59,7 @@ impl Helper {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
-        // Keep terminal interrupts with afk so it can finish an in-flight write.
+        // Keep terminal interrupts with fff so it can finish an in-flight write.
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

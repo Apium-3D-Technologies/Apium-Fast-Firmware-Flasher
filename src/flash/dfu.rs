@@ -38,9 +38,9 @@ fn connect(target: &Device) -> Result<DfuNusb> {
         })
         .ok_or_else(|| anyhow!("The selected DFU device disconnected."))?;
     let diagnostic = if cfg!(windows) {
-        "Check the selected DFU interface's WinUSB binding. Run `afk guide permissions`."
+        "Check the selected DFU interface's WinUSB binding. Run `fff guide permissions`."
     } else {
-        "Check permissions for the selected USB device. Run `afk guide permissions`."
+        "Check permissions for the selected USB device. Run `fff guide permissions`."
     };
     let device = candidate
         .open()

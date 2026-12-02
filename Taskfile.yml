@@ -23,7 +23,7 @@ tasks:
       - cargo xtask bundle {{.CLI_ARGS}}
 
   dev:
-    desc: Build, expose afk on the user PATH, and run it with optional arguments
+    desc: Build, expose fff on the user PATH, and run it with optional arguments
     cmds:
       - cargo update --workspace --offline
       - cargo xtask dev -- {{.CLI_ARGS}}

@@ -3,7 +3,8 @@ use std::{fs, io::Write, path::Path};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-const CONFIG: &str = ".cargo/afk-local.toml";
+const CONFIG: &str = ".cargo/fff-local.toml";
+const LEGACY_CONFIG: &str = ".cargo/afk-local.toml";
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -12,20 +13,25 @@ struct Preferences {
 }
 
 pub(super) fn current(root: &Path) -> Result<&'static str> {
-    let path = root.join(CONFIG);
-    let preferences: Preferences = match fs::read_to_string(&path) {
-        Ok(contents) => toml::from_str(&contents)
-            .with_context(|| format!("Invalid build preferences in {}.", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Preferences::default(),
-        Err(error) => {
-            return Err(error).with_context(|| format!("Could not read {}.", path.display()));
+    for config in [CONFIG, LEGACY_CONFIG] {
+        let path = root.join(config);
+        match fs::read_to_string(&path) {
+            Ok(contents) => {
+                let preferences: Preferences = toml::from_str(&contents)
+                    .with_context(|| format!("Invalid build preferences in {}.", path.display()))?;
+                return Ok(if preferences.nodebug {
+                    "nodebug"
+                } else {
+                    "dev"
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not read {}.", path.display()));
+            }
         }
-    };
-    Ok(if preferences.nodebug {
-        "nodebug"
-    } else {
-        "dev"
-    })
+    }
+    Ok("dev")
 }
 
 pub(super) fn save(root: &Path, nodebug: bool) -> Result<()> {
@@ -48,10 +54,13 @@ mod tests {
     fn profile_selection_persists_and_can_be_restored() -> Result<()> {
         let root = tempfile::tempdir()?;
         assert_eq!(current(root.path())?, "dev");
-        save(root.path(), true)?;
+        fs::create_dir(root.path().join(".cargo"))?;
+        fs::write(root.path().join(LEGACY_CONFIG), "nodebug = true\n")?;
         assert_eq!(current(root.path())?, "nodebug");
         save(root.path(), false)?;
         assert_eq!(current(root.path())?, "dev");
+        save(root.path(), true)?;
+        assert_eq!(current(root.path())?, "nodebug");
         Ok(())
     }
 

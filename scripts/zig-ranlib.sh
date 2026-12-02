@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
 
-exec "${AFK_ZIG:-zig}" ranlib "$@"
+exec "${FFF_ZIG:-zig}" ranlib "$@"

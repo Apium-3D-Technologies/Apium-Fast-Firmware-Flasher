@@ -22,10 +22,10 @@ jobs:
           - { target: aarch64-unknown-linux-musl, platform: linux, arch: arm64 }
           - { target: armv7-unknown-linux-musleabihf, platform: linux, arch: armv7 }
     # macOS uses its native runner when a pinned SDK is unavailable.
-    runs-on: ${{ matrix.native_os && vars.AFK_MACOS_SDK_SHA256 == '' && matrix.native_os || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.native_os && (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) == '' && matrix.native_os || 'ubuntu-24.04' }}
     timeout-minutes: 75
     env:
-      AFK_ARTIFACT: apium_afk_${{ matrix.platform }}_${{ matrix.arch }}
+      FFF_ARTIFACT: fff_${{ matrix.platform }}_${{ matrix.arch }}
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
@@ -36,8 +36,8 @@ jobs:
         if: github.ref_name != 'v0.0.0'
         shell: bash
         env:
-          AFK_TAG: ${{ github.ref_name }}
-        run: cargo xtask check-tag "$AFK_TAG"
+          FFF_TAG: ${{ github.ref_name }}
+        run: cargo xtask check-tag "$FFF_TAG"
       - run: rustup target add ${{ matrix.target }}
       - name: Install Zig build tools
         if: runner.os == 'Linux' && matrix.target != 'x86_64-pc-windows-msvc'
@@ -64,11 +64,11 @@ jobs:
       - name: Install macOS SDK and bundle signer
         if: runner.os == 'Linux' && endsWith(matrix.target, 'apple-darwin')
         env:
-          SDK_URL: ${{ secrets.AFK_MACOS_SDK_URL }}
-          SDK_SHA256: ${{ vars.AFK_MACOS_SDK_SHA256 }}
+          SDK_URL: ${{ secrets.FFF_MACOS_SDK_URL || secrets.AFK_MACOS_SDK_URL }}
+          SDK_SHA256: ${{ vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256 }}
         run: |
           if [[ -z "$SDK_URL" || ! "$SDK_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
-            echo "::error::Configure AFK_MACOS_SDK_URL and AFK_MACOS_SDK_SHA256 for macOS cross-builds."
+            echo "::error::Configure FFF_MACOS_SDK_URL and FFF_MACOS_SDK_SHA256 for macOS cross-builds."
             exit 1
           fi
           sdk_archive="$RUNNER_TEMP/macos-sdk.tar.gz"
@@ -86,13 +86,13 @@ jobs:
       - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.AFK_ARTIFACT }}
+          name: ${{ env.FFF_ARTIFACT }}
           path: |
-            dist/${{ env.AFK_ARTIFACT }}.exe
-            dist/${{ env.AFK_ARTIFACT }}.bin
-            dist/${{ env.AFK_ARTIFACT }}.zip
-            dist/${{ env.AFK_ARTIFACT }}.app.zip
-            dist/${{ env.AFK_ARTIFACT }}.tar.gz
+            dist/${{ env.FFF_ARTIFACT }}.exe
+            dist/${{ env.FFF_ARTIFACT }}.bin
+            dist/${{ env.FFF_ARTIFACT }}.zip
+            dist/${{ env.FFF_ARTIFACT }}.app.zip
+            dist/${{ env.FFF_ARTIFACT }}.tar.gz
           if-no-files-found: error
           compression-level: 0
 
@@ -108,13 +108,13 @@ jobs:
       - run: rustup toolchain install
       - uses: actions/download-artifact@v8
         with:
-          name: apium_afk_windows_amd64
+          name: fff_windows_amd64
           path: dist
-      - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/apium_afk_windows_amd64.exe
+      - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/fff_windows_amd64.exe
 
   smoke-macos:
     name: Smoke test on macos ${{ matrix.arch }}
-    if: vars.AFK_MACOS_SDK_SHA256 != ''
+    if: (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) != ''
     needs: bundle
     strategy:
       fail-fast: false
@@ -125,8 +125,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      AFK_TARGET: ${{ matrix.target }}
-      AFK_ARTIFACT: apium_afk_macos_${{ matrix.arch }}
+      FFF_TARGET: ${{ matrix.target }}
+      FFF_ARTIFACT: fff_macos_${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -134,14 +134,14 @@ jobs:
       - run: rustup toolchain install
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ env.AFK_ARTIFACT }}
+          name: ${{ env.FFF_ARTIFACT }}
           path: dist
       - name: Verify signature and run native smoke test
         run: |
-          ditto -x -k "dist/$AFK_ARTIFACT.app.zip" dist
-          app="dist/$AFK_ARTIFACT.app"
+          ditto -x -k "dist/$FFF_ARTIFACT.app.zip" dist
+          app="dist/$FFF_ARTIFACT.app"
           codesign --verify --strict "$app"
-          cargo xtask smoke --target "$AFK_TARGET" "$app/Contents/MacOS/afk"
+          cargo xtask smoke --target "$FFF_TARGET" "$app/Contents/MacOS/fff"
 
   assemble:
     name: Assemble release metadata
@@ -159,7 +159,7 @@ jobs:
       - run: rustup toolchain install
       - uses: actions/download-artifact@v8
         with:
-          pattern: apium_afk_*
+          pattern: fff_*
           path: dist
           merge-multiple: true
       - name: Prepare release files

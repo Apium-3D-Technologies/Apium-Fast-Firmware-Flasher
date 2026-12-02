@@ -41,17 +41,17 @@ impl Handler for Reset<'_> {
 
 pub fn run(usb: Peri<'static, USB>, blink: impl Future) -> ! {
     #[cfg(feature = "pico")]
-    let product = "AFK Pico Blink";
+    let product = "FFF Pico Blink";
     #[cfg(feature = "pico-w")]
-    let product = "AFK Pico W Blink";
+    let product = "FFF Pico W Blink";
     #[cfg(feature = "pico-2")]
-    let product = "AFK Pico 2 Blink";
+    let product = "FFF Pico 2 Blink";
     #[cfg(feature = "pico-2-w")]
-    let product = "AFK Pico 2 W Blink";
+    let product = "FFF Pico 2 W Blink";
     #[cfg(feature = "nano-connect")]
-    let product = "AFK Nano RP2040 Blink";
+    let product = "FFF Nano RP2040 Blink";
     #[cfg(feature = "skr-pico")]
-    let product = "AFK SKR Pico Blink";
+    let product = "FFF SKR Pico Blink";
 
     let mut config = Config::new(0x1209, 0x0001); // private test PID, like the Due firmware
     config.manufacturer = Some("Apium");

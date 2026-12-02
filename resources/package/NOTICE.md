@@ -1,6 +1,6 @@
 # Third-party notices
 
-AFK is licensed under GPL-3.0-only. Third-party components retain their own licenses.
+FFF is licensed under GPL-3.0-only. Third-party components retain their own licenses.
 
 ## Bundled components
 

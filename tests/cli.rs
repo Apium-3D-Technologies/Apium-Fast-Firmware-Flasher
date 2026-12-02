@@ -14,20 +14,20 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
 
     let directory = tempfile::tempdir().unwrap();
     let manuals = if cfg!(windows) {
-        directory.path().join("afk/man/man1")
+        directory.path().join("fff/man/man1")
     } else {
         directory.path().join("man/man1")
     };
     fs::create_dir_all(&manuals).unwrap();
-    fs::write(manuals.join("afk-flash.1"), "stale manual").unwrap();
+    fs::write(manuals.join("fff-flash.1"), "stale manual").unwrap();
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(manuals.join(".afk.lock"))
+        .open(manuals.join(".fff.lock"))
         .unwrap();
     lock.lock().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fff"))
         .arg("--help")
         .env("XDG_DATA_HOME", directory.path())
         .env("LOCALAPPDATA", directory.path())
@@ -53,14 +53,16 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         .expect("--help output pipes stayed open while the background updater was locked")
         .unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: afk"));
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("Usage: fff"));
+    assert!(help.contains("Fast Firmware Flasher"));
     assert!(output.stderr.is_empty());
-    assert!(!manuals.join("afk.1").exists());
+    assert!(!manuals.join("fff.1").exists());
     lock.unlock().unwrap();
 
     // The foreground process is already gone; its worker must still finish.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !manuals.join("afk-guide.1").is_file() {
+    while !manuals.join("fff-guide.1").is_file() {
         assert!(
             Instant::now() < deadline,
             "background manpage generation did not finish"
@@ -68,26 +70,57 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        fs::read_to_string(manuals.join("afk.1"))
+        fs::read_to_string(manuals.join("fff.1"))
             .unwrap()
-            .contains(&format!("afk {}", env!("CARGO_PKG_VERSION")))
+            .contains(&format!("fff {}", env!("CARGO_PKG_VERSION")))
     );
     assert_ne!(
-        fs::read_to_string(manuals.join("afk-flash.1")).unwrap(),
+        fs::read_to_string(manuals.join("fff-flash.1")).unwrap(),
         "stale manual"
     );
-    assert!(manuals.join("afk-alias-rename.1").is_file());
-    assert!(manuals.join("afk-mcu-info.1").is_file());
+    assert!(manuals.join("fff-alias-rename.1").is_file());
+    assert!(manuals.join("fff-mcu-info.1").is_file());
+}
+
+#[test]
+fn legacy_aliases_are_used_until_the_first_edit_under_fff() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join("afk");
+    std::fs::create_dir(&legacy).unwrap();
+    let saved = "[aliases.workbench]\nbinding = 'usb_port'\nlocation = 'port-1'\n";
+    std::fs::write(legacy.join("aliases.toml"), saved).unwrap();
+    let alias = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .arg("alias")
+            .args(args)
+            .env("XDG_CONFIG_HOME", directory.path())
+            .env("APPDATA", directory.path())
+            .env("XDG_DATA_HOME", directory.path())
+            .env("LOCALAPPDATA", directory.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    assert!(alias(&["list"]).contains("workbench"));
+    alias(&["rename", "workbench", "bench"]);
+    assert!(alias(&["list"]).starts_with("bench "));
+    assert!(directory.path().join("fff/aliases.toml").is_file());
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("aliases.toml")).unwrap(),
+        saved
+    );
 }
 
 #[test]
 fn cli_reports_the_cargo_version_and_provides_flash_help() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     let version = Command::new(app).arg("--version").output().unwrap();
     assert!(version.status.success());
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
-        format!("afk {}", env!("CARGO_PKG_VERSION"))
+        format!("fff {}", env!("CARGO_PKG_VERSION"))
     );
 
     let help = Command::new(app)
@@ -96,15 +129,15 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("afk flash"));
+    assert!(help.contains("fff flash"));
     assert!(help.contains("--allow-unverified"));
     assert!(help.contains("jtag2updi"));
-    assert!(help.contains("afk guide offsets"));
+    assert!(help.contains("fff guide offsets"));
 }
 
 #[test]
 fn mcu_info_help_and_selectors_work_without_opening_hardware() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     let help = Command::new(app)
         .args(["mcu-info", "--help"])
         .output()
@@ -145,7 +178,7 @@ fn mcu_info_help_and_selectors_work_without_opening_hardware() {
 
 #[test]
 fn json_stdout_contains_exactly_one_result() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     let output = Command::new(app)
         .args(["boards", "pico-2", "--json"])
         .output()
@@ -195,7 +228,7 @@ fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
     block[32..288].fill(0x42);
     std::fs::write(&uf2, block).unwrap();
     for image in [&bin, &uf2] {
-        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
             .args([
                 "flash",
                 image.to_str().unwrap(),
@@ -216,7 +249,7 @@ fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
         assert_eq!(json["result"]["write_ranges"][0]["start"], 0x10000000u32);
         assert_eq!(json["result"]["erase_ranges"][0]["end"], 0x10001000u32);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             uf2.to_str().unwrap(),
@@ -241,7 +274,7 @@ fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
 
 #[test]
 fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             "image.uf2",
@@ -267,7 +300,7 @@ fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
 
 #[test]
 fn arduino_due_erase_requires_explicit_confirmation_before_discovery() {
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             "image.bin",
@@ -303,7 +336,7 @@ fn arduino_due_dry_run_accepts_the_klipper_stack_pointer() {
     .unwrap();
 
     for board in ["arduino-due-programming", "arduino-due-native"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
             .args([
                 "flash",
                 image.to_str().unwrap(),
@@ -328,7 +361,7 @@ fn arduino_due_dry_run_accepts_the_klipper_stack_pointer() {
 
 #[test]
 fn unsupported_probe_chip_erase_is_rejected_before_discovery() {
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             "missing.bin",
@@ -368,7 +401,7 @@ fn dry_run_checks_images_without_opening_the_selected_port() {
         .concat(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             image.to_str().unwrap(),
@@ -406,7 +439,7 @@ fn dry_run_checks_images_without_opening_the_selected_port() {
 
 #[test]
 fn programmer_erase_cannot_silently_destroy_a_board_bootloader() {
-    let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args([
             "flash",
             "missing.hex",
@@ -438,7 +471,7 @@ fn programmer_erase_cannot_silently_destroy_a_board_bootloader() {
 
 #[test]
 fn monitor_and_active_diagnostics_require_explicit_intent() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     for args in [
         vec!["doctor", "--active", "--json"],
         vec!["monitor", "--json"],
@@ -472,7 +505,7 @@ fn controller_profiles_and_formats_are_exposed_in_schema_two() {
         "stm32f401cc",
         "stm32f411ce",
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_afk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
             .args(["boards", id, "--json"])
             .output()
             .unwrap();
@@ -495,7 +528,7 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
     let report = directory.path().join("report.json");
     std::fs::write(&image, [0u8; 4]).unwrap();
     let run = || {
-        Command::new(env!("CARGO_BIN_EXE_afk"))
+        Command::new(env!("CARGO_BIN_EXE_fff"))
             .env("XDG_CONFIG_HOME", directory.path())
             .env("APPDATA", directory.path())
             .args([
@@ -506,7 +539,7 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
                 "--protocol",
                 "avr-programmer",
                 "--programmer",
-                "__nonexistent_afk_test__",
+                "__nonexistent_fff_test__",
                 "--port",
                 "usb",
                 "--erase",
@@ -534,7 +567,7 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
 
 #[test]
 fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     let output = Command::new(app)
         .args(["erase", "--board", "arduino-due-programming", "--json"])
         .output()
@@ -593,7 +626,7 @@ fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
 
 #[test]
 fn active_detection_and_inactive_firmware_require_explicit_intent() {
-    let app = env!("CARGO_BIN_EXE_afk");
+    let app = env!("CARGO_BIN_EXE_fff");
     let output = Command::new(app)
         .args(["detect", "--active", "--json"])
         .output()

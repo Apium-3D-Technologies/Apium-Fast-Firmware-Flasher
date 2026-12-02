@@ -1,11 +1,11 @@
 [package]
-name = "afk"
+name = "fff"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Apium Flashing Kit"
+description = "Fast Firmware Flasher"
 license = "GPL-3.0-only"
-default-run = "afk"
+default-run = "fff"
 
 [features]
 maintainer = ["dep:flate2", "dep:tar", "dep:zip", "object/macho", "object/pe"]

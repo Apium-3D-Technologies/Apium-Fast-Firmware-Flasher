@@ -409,7 +409,7 @@ pub(super) fn stm32_registers(
         0x421 | 0x423 | 0x431 => (0x1fff_7a22, 0x1fff_7a10, 0x4002_3c14),
         _ => {
             for key in ["flash_capacity_bytes", "unique_id", "readout_protection"] {
-                report.missing(key, "No documented register map for this device ID in AFK");
+                report.missing(key, "No documented register map for this device ID in FFF");
             }
             return Ok(());
         }

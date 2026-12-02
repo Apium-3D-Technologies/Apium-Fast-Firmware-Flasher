@@ -1,4 +1,4 @@
-# Build AFK on macOS
+# Build FFF on macOS
 
 - Install [Rustup](https://rust-lang.org/install/) and [Task](https://taskfile.dev/docs/installation).
 - Run `xcode-select --install`. For native AVRDUDE builds, install these packages with Homebrew.
@@ -16,7 +16,7 @@ task build
 task bundle
 ```
 
-The default target follows the host. The build writes `target/afk/build/apium_afk_macos_<arch>.bin`. Bundles are written to `dist/` as `apium_afk_macos_<arch>.app` and `.app.zip`, where `<arch>` is `arm64` for Apple Silicon or `amd64` for Intel.
+The default target follows the host. The build writes `target/fff/build/fff_macos_<arch>.bin`. Bundles are written to `dist/` as `fff_macos_<arch>.app` and `.app.zip`, where `<arch>` is `arm64` for Apple Silicon or `amd64` for Intel.
 
 ### Cross-build for Intel macOS
 

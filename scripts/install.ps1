@@ -12,11 +12,11 @@
     $architecture = $env:PROCESSOR_ARCHITECTURE
   }
   if ($architecture -ne 'AMD64') {
-    throw "Unsupported Windows architecture: $architecture. AFK publishes an x64 build."
+    throw "Unsupported Windows architecture: $architecture. FFF publishes an x64 build."
   }
 
   if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-    throw 'curl.exe is required to download AFK.'
+    throw 'curl.exe is required to download FFF.'
   }
 
   # Ignore local curl settings and allow only HTTPS, including asset redirects.
@@ -36,10 +36,10 @@
   $tag = $releasePage.Substring($tagPrefix.Length)
   if ($tag -cnotmatch '\Av[0-9][0-9A-Za-z.+-]*\z') { throw 'GitHub did not return an expected release tag.' }
   $assetUrl = "$releaseUrl/download/$tag"
-  $asset = 'apium_afk_windows_amd64.exe'
+  $asset = 'fff_windows_amd64.exe'
 
-  $binDir = Join-Path $env:LOCALAPPDATA 'AFK'
-  $destination = Join-Path $binDir 'afk.exe'
+  $binDir = Join-Path $env:LOCALAPPDATA 'FFF'
+  $destination = Join-Path $binDir 'fff.exe'
   $workDir = Join-Path $binDir ('.install-' + [Guid]::NewGuid().ToString('N'))
   [IO.Directory]::CreateDirectory($workDir) | Out-Null
   try {
@@ -91,8 +91,8 @@
     $env:Path = (@($binDir, $env:Path) | Where-Object { $_ }) -join ';'
   }
   if ($pathChanged) {
-    if (-not ('Afk.EnvironmentNotification' -as [type])) {
-      Add-Type -Namespace Afk -Name EnvironmentNotification -MemberDefinition @'
+    if (-not ('Fff.EnvironmentNotification' -as [type])) {
+      Add-Type -Namespace Fff -Name EnvironmentNotification -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,
     string lParam, uint flags, uint timeout, out UIntPtr result);
@@ -100,10 +100,10 @@ public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UInt
     }
     # HWND_BROADCAST, WM_SETTINGCHANGE, and SMTO_ABORTIFHUNG.
     $result = [UIntPtr]::Zero
-    [Afk.EnvironmentNotification]::SendMessageTimeout(
+    [Fff.EnvironmentNotification]::SendMessageTimeout(
       [IntPtr]0xffff, 0x001a, [UIntPtr]::Zero, 'Environment', 0x0002, 1000, [ref]$result
     ) | Out-Null
   }
 
-  Write-Output "Installed AFK $tag to $destination."
+  Write-Output "Installed FFF $tag to $destination."
 }

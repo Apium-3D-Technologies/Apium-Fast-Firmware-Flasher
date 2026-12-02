@@ -9,44 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "afk"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "clap",
- "clap_mangen",
- "crossterm",
- "ctrlc",
- "dfu-core",
- "dfu-nusb",
- "espflash",
- "flate2",
- "futures-core",
- "hidapi",
- "libc",
- "md-5 0.10.6",
- "nusb",
- "object",
- "picoboot",
- "picoboot-nusb",
- "pollster",
- "probe-rs",
- "ratatui",
- "serde",
- "serde_json",
- "serialport",
- "sha2 0.10.9",
- "stm32-uart-loader",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1023,6 +985,44 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "fff"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "clap_mangen",
+ "crossterm",
+ "ctrlc",
+ "dfu-core",
+ "dfu-nusb",
+ "espflash",
+ "flate2",
+ "futures-core",
+ "hidapi",
+ "libc",
+ "md-5 0.10.6",
+ "nusb",
+ "object",
+ "picoboot",
+ "picoboot-nusb",
+ "pollster",
+ "probe-rs",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "serialport",
+ "sha2 0.10.9",
+ "stm32-uart-loader",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "windows-sys 0.61.2",
+ "zip",
+]
 
 [[package]]
 name = "filetime"

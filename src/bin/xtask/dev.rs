@@ -12,17 +12,17 @@ pub(super) fn executable(messages: &[u8]) -> Result<PathBuf> {
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .find_map(|message| {
-            (message["reason"] == "compiler-artifact" && message["target"]["name"] == "afk")
+            (message["reason"] == "compiler-artifact" && message["target"]["name"] == "fff")
                 .then(|| message["executable"].as_str().map(PathBuf::from))
                 .flatten()
         })
-        .ok_or_else(|| anyhow!("Cargo did not report the afk executable."))
+        .ok_or_else(|| anyhow!("Cargo did not report the fff executable."))
 }
 
 pub(super) fn install(executable: &Path) -> Result<()> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
-        .context("Cannot determine the user home directory for the afk command.")?;
+        .context("Cannot determine the user home directory for the fff command.")?;
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".cargo"));
@@ -38,7 +38,7 @@ pub(super) fn install(executable: &Path) -> Result<()> {
     });
     fs::create_dir_all(&directory)
         .with_context(|| format!("Could not create {}.", directory.display()))?;
-    let command = directory.join(if cfg!(windows) { "afk.exe" } else { "afk" });
+    let command = directory.join(if cfg!(windows) { "fff.exe" } else { "fff" });
     link(executable, &command).with_context(|| {
         format!(
             "Could not install the development command at {}.",
@@ -86,7 +86,7 @@ fn link(executable: &Path, command: &Path) -> Result<()> {
     }
     // Rename a staged link so rebuilding never leaves a partially written command.
     let staging = tempfile::tempdir_in(command.parent().unwrap())?;
-    let staged = staging.path().join("afk");
+    let staged = staging.path().join("fff");
     symlink(executable, &staged)?;
     fs::rename(staged, command)?;
     Ok(())
@@ -108,18 +108,18 @@ mod tests {
     #[test]
     fn reads_cargo_artifact_including_custom_target_paths() {
         let messages = br#"{"reason":"compiler-artifact","target":{"name":"dependency"},"executable":null}
-{"reason":"compiler-artifact","target":{"name":"afk"},"executable":"/custom build/aarch64/debug/afk"}
+{"reason":"compiler-artifact","target":{"name":"fff"},"executable":"/custom build/aarch64/debug/fff"}
 {"reason":"build-finished","success":true}"#;
         assert_eq!(
             executable(messages).unwrap(),
-            Path::new("/custom build/aarch64/debug/afk")
+            Path::new("/custom build/aarch64/debug/fff")
         );
         assert!(executable(b"{\"reason\":\"build-finished\",\"success\":true}").is_err());
     }
 
     #[test]
     fn selects_user_bin_in_path_order() {
-        let root = env::temp_dir().join("afk-path-test");
+        let root = env::temp_dir().join("fff-path-test");
         let local = root.join(".local/bin");
         let cargo = root.join(".cargo/bin");
         let path =
@@ -137,7 +137,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first binary");
         let second = temp.path().join("second binary");
-        let command = temp.path().join("afk");
+        let command = temp.path().join("fff");
         fs::write(&first, "first").unwrap();
         fs::write(&second, "second").unwrap();
         link(&first, &command).unwrap();

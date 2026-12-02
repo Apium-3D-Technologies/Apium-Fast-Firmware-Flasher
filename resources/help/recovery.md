@@ -1,48 +1,48 @@
 # Connection and recovery
 
 ```sh
-afk detect
-afk doctor
-afk detect --active --device ID
-afk detect --active --device ID --board PROFILE --allow-reset
-afk flash image.bin --board PROFILE --dry-run
+fff detect
+fff doctor
+fff detect --active --device ID
+fff detect --active --device ID --board PROFILE --allow-reset
+fff flash image.bin --board PROFILE --dry-run
 ```
 
 - Passive USB discovery identifies connections. Shared bootloader IDs and generic USB-UART adapters need a board profile.
-- Active serial or debug identification with `afk detect` needs `--allow-reset`.
+- Active serial or debug identification with `fff detect` needs `--allow-reset`.
 - `--dry-run` with a profile checks the local image and memory plan without opening hardware. `--report FILE` writes a new JSON report.
 
 To check access to a selected serial endpoint, run the command below. Opening that port can reset some boards.
 
 ```sh
-afk doctor --active --device ID
+fff doctor --active --device ID
 ```
 
 | Board or connection | Recovery path |
 | --- | --- |
 | Arduino Due | If Native USB is absent, use Programming USB. To enter SAM-BA manually, hold ERASE, release it, then press RESET. This removes the current application. Native 1200-baud entry is an erase request. |
-| Leonardo / Micro / Pro Micro | AFK requests Caterina at 1200 baud. If USB is absent, double-tap RESET. Use ISP if Caterina is missing. |
+| Leonardo / Micro / Pro Micro | FFF requests Caterina at 1200 baud. If USB is absent, double-tap RESET. Use ISP if Caterina is missing. |
 | STM32 | Use BOOT0 and RESET for the board's ROM transport, or use SWD/JTAG. Clear BOOT0 before normal startup. |
 | Pico | Use BOOTSEL if running firmware lacks a compatible USB reset interface. Use Picoboot for verified erase. |
-| AVR programmer | Use the full-controller profile and an exact programmer. See `afk guide programmers`. |
+| AVR programmer | Use the full-controller profile and an exact programmer. See `fff guide programmers`. |
 
 To enter a supported bootloader, replace `ID` with the detected device ID. Add `--yes` for the Due, since entry can erase flash.
 
 ```sh
-afk bootloader --device ID
+fff bootloader --device ID
 ```
 
-**Rename Klipper Device** changes the USB product name stored on a supported board running Klipper. The supported connection is currently Arduino Due / SAM3X8E over Native USB. AFK pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
+**Rename Klipper Device** changes the USB product name stored on a supported board running Klipper. The supported connection is currently Arduino Due / SAM3X8E over Native USB. FFF pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
 
 **MCU Info** reads the hardware through the selected programming connection. For a Due, select an already active SAM-BA endpoint. Use these operations while the printer is idle.
 
 ## Erase
 
 ```sh
-afk erase --board arduino-due-programming --dry-run --json
-afk erase --board pico --yes
-afk erase --board esp32 --port COM4 --mode full --yes --report erase.json
-afk erase --board arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
+fff erase --board arduino-due-programming --dry-run --json
+fff erase --board pico --yes
+fff erase --board esp32 --port COM4 --mode full --yes --report erase.json
+fff erase --board arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
 ```
 
 | Mode | Effect |
@@ -54,12 +54,12 @@ afk erase --board arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
 - Isolate motors, heaters, and other loads. Verified flash contents alone cannot establish safe electrical behavior.
 - Confirm real operations with `--yes` or **E** in the TUI. The report shows the verified range and end state.
 - Due erase covers both banks and retains ROM SAM-BA. UF2 drive copy offers no verified erase.
-- After an interruption, re-identify the target and retry explicitly. AFK leaves protection settings, fuses, option bytes, and eFuses untouched.
+- After an interruption, re-identify the target and retry explicitly. FFF leaves protection settings, fuses, option bytes, and eFuses untouched.
 
 ## Linux ports held by Klipper
 
 - `--allow-klipper-takeover` or explicit TUI approval can reconnect the selected, recognized USB device when only Klipper holds its serial port.
 - Use this while the printer is idle. The connection drops and Klipper may need a restart.
-- AFK needs process visibility and permission to write the USB `authorized` attribute. Other processes keep their ports.
+- FFF needs process visibility and permission to write the USB `authorized` attribute. Other processes keep their ports.
 
-See `afk guide permissions`, `afk guide offsets`, and `afk guide monitor`.
+See `fff guide permissions`, `fff guide offsets`, and `fff guide monitor`.

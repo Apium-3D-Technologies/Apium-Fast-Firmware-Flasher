@@ -1,7 +1,7 @@
 ![Apium Flashing Kit logo](doc/resource/apium_logo.png)
 
-## AFK - Apium Flashing Kit
-AFK is an offline command-line and terminal utility for flashing, identifying,
+# Fast Firmware Flasher
+FFF is an offline command-line and terminal utility for flashing, identifying,
 erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
@@ -20,11 +20,11 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Firmware
 ```
 
 Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1).
-On macOS and Linux, open a new terminal to load the PATH update. Run `afk --version` to check the installation.
+On macOS and Linux, open a new terminal to load the PATH update. Run `fff --version` to check the installation.
 
 
 ### Quick start
-1. Connect the board and run `afk`.
+1. Connect the board and run `fff`.
 2. Select **Flash**, the device, and a local firmware image.
 3. Check the target, connection, and flash scope in the preview, then start.
 
@@ -34,10 +34,10 @@ readback verification.
 Inspect the available transports in the [board list](doc/supported_devices.md).
 
 ```sh
-afk detect
-afk mcu-info --device DEVICE_ID --allow-reset
-afk flash image.uf2 --board pico --dry-run
-afk erase --board pico --dry-run
+fff detect
+fff mcu-info --device DEVICE_ID --allow-reset
+fff flash image.uf2 --board pico --dry-run
+fff erase --board pico --dry-run
 ```
 
 
@@ -63,4 +63,4 @@ To build from source follow the guide for your operating system:
 
 
 ### License
-`Apium Flashing Kit` is licensed under the [GNU General Public License, version 3 (GPL-3.0-only)](LICENSE). See the [third-party notices](resources/package/NOTICE.md).
+`Fast Firmware Flasher` is licensed under the [GNU General Public License, version 3 (GPL-3.0-only)](LICENSE). See the [third-party notices](resources/package/NOTICE.md).

@@ -397,7 +397,7 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
         let reason = if restricted {
             "Secure download mode restricts ROM register access"
         } else {
-            "AFK has no registered information map for this ESP chip"
+            "FFF has no registered information map for this ESP chip"
         };
         for key in [
             "revision",
@@ -578,7 +578,7 @@ fn open(path: &str) -> Result<Port> {
         .timeout(Duration::from_secs(3))
         .dtr_on_open(false)
         .open_native()
-        .context("Could not open the ESP serial port. Run `afk guide permissions`.")
+        .context("Could not open the ESP serial port. Run `fff guide permissions`.")
 }
 
 struct EspProgress<'a, 'b> {
@@ -617,7 +617,7 @@ impl ProgressCallbacks for EspProgress<'_, '_> {
 fn validate_security(flags: u32, crypt_counter: u8) -> Result<()> {
     ensure!(
         flags & 1 == 0 && crypt_counter.count_ones().is_multiple_of(2),
-        "Secure Boot or Flash Encryption is enabled. AFK will not erase or overwrite secured firmware automatically"
+        "Secure Boot or Flash Encryption is enabled. FFF will not erase or overwrite secured firmware automatically"
     );
     Ok(())
 }

@@ -5,7 +5,7 @@ use usb_device::{
     prelude::*,
 };
 
-pub const USB_PRODUCT: &str = "AFK Arduino Due Blink";
+pub const USB_PRODUCT: &str = "FFF Arduino Due Blink";
 
 pub fn usb_device<'a, B: UsbBus>(bus: &'a UsbBusAllocator<B>, serial: &'a str) -> UsbDevice<'a, B> {
     // pid.codes reserves 1209:0001 for private testing. It is not universally unique

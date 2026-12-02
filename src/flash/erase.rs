@@ -185,10 +185,10 @@ impl ErasePrepared {
             notes.push("Deactivation firmware remains installed. Electrical pin safety has not been validated; keep loads disconnected.".into());
         }
         if plan.protocol == Protocol::Picoboot {
-            notes.push("AFK stays in BOOTSEL. Application erase covers the selected board's declared flash range. Full erase requires a confirmed physical flash capacity.".into());
+            notes.push("FFF stays in BOOTSEL. Application erase covers the selected board's declared flash range. Full erase requires a confirmed physical flash capacity.".into());
         }
         if matches!(plan.protocol, Protocol::AvrProgrammer | Protocol::Jtag2Updi) {
-            notes.push("AVR chip erase may erase EEPROM depending on EESAVE and clear hardware lock bits. AFK does not program fuse settings.".into());
+            notes.push("AVR chip erase may erase EEPROM depending on EESAVE and clear hardware lock bits. FFF does not program fuse settings.".into());
         }
         if plan.protocol == Protocol::Esp {
             notes.push("Flash capacity is provisional until the device is connected; full erase uses detected capacity. ROM bootloader remains; flash bootloader, partitions and settings are removed.".into());

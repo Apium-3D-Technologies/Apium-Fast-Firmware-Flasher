@@ -1,6 +1,6 @@
 # Hardware validation
 
-Record AFK version, host OS and architecture, board revision, MCU, bootloader version, transport, and result.
+Record FFF version, host OS and architecture, board revision, MCU, bootloader version, transport, and result.
 
 | Reference hardware | Exercise |
 | --- | --- |

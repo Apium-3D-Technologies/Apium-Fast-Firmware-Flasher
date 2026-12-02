@@ -27,13 +27,13 @@ fn selected_info(target: &Device) -> Result<nusb::DeviceInfo> {
 
 fn open(target: &Device) -> Result<Picoboot> {
     let usb = pollster::block_on(UsbDevice::new(selected_info(target)?))
-        .context("Could not open PICOBOOT; check USB permissions / the PICOBOOT interface's WinUSB driver (afk guide permissions)")?;
+        .context("Could not open PICOBOOT; check USB permissions / the PICOBOOT interface's WinUSB driver (fff guide permissions)")?;
     let mut pico = Picoboot::new(usb)?;
     pollster::block_on(pico.connect())?;
     Ok(pico)
 }
 
-/// Pico SDK reset interface, also implemented by AFK's RP blink firmware.
+/// Pico SDK reset interface, also implemented by FFF's RP blink firmware.
 pub(super) fn request_bootsel(target: &Device) -> Result<()> {
     request_reset(target, 1)
 }

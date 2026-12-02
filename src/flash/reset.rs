@@ -114,7 +114,7 @@ mod tests {
         assert!(method(native, &device).is_err());
         device.vid = Some(0x1209);
         device.pid = Some(0x0001);
-        device.name = "AFK Arduino Due Blink".into();
+        device.name = "FFF Arduino Due Blink".into();
         device.usb_revision = Some(0x0010);
         assert!(method(native, &device).is_err());
         device.usb_revision = Some(0x0101);

@@ -109,7 +109,7 @@ pub fn serial_number() -> [u8; 32] {
 pub fn enter_bootloader() -> ! {
     cortex_m::interrupt::disable();
     // Select the factory SAM-BA ROM without erasing the application here.
-    // AFK checks the chip identity and performs the erase during the upload.
+    // FFF checks the chip identity and performs the erase during the upload.
     wait_set(EFC0 + 8, 1);
     write(EFC0 + 4, 0x5a00_010c); // Clear GPNVM1 (boot from ROM).
     wait_set(EFC0 + 8, 1);

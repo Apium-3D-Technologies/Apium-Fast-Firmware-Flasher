@@ -92,7 +92,7 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 "bin" if protocol != Protocol::Uf2 => {
                     let address = offset.or(board.offset).ok_or_else(|| {
                         anyhow!(
-                            "Set --offset for this raw binary. Run `afk guide offsets` for details."
+                            "Set --offset for this raw binary. Run `fff guide offsets` for details."
                         )
                     })?;
                     (

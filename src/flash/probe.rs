@@ -136,7 +136,7 @@ fn inspection_session(
     let target_name = &session.target().name;
     ensure!(
         target_name.starts_with("STM32"),
-        "Debug probe identified {target_name}, outside AFK's STM32 probe profiles"
+        "Debug probe identified {target_name}, outside FFF's STM32 probe profiles"
     );
     Ok(session)
 }
@@ -240,7 +240,7 @@ pub(super) fn select(plan: &Prepared) -> Result<(Device, File)> {
         .filter(|info| requested.is_none_or(|s| s == selector(info)))
         .collect();
     let [info] = probes.as_slice() else {
-        bail!("Select exactly one debug probe with --probe. Run afk doctor to list selectors.");
+        bail!("Select exactly one debug probe with --probe. Run fff doctor to list selectors.");
     };
     let attached = devices::scan()?
         .into_iter()
@@ -302,7 +302,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 format!("Connecting under reset: {error}"),
                 None,
             );
-            open()?.attach_under_reset(chip,Permissions::default()).context("Could not attach; check target power, wiring, reset line and read protection. AFK does not unlock automatically")?
+            open()?.attach_under_reset(chip,Permissions::default()).context("Could not attach; check target power, wiring, reset line and read protection. FFF does not unlock automatically")?
         }
     };
     let mut core = session.core(0)?;

@@ -5,7 +5,7 @@
   umask 077
 
   fail() {
-    printf 'AFK install: %s\n' "$*" >&2
+    printf 'FFF install: %s\n' "$*" >&2
     exit 1
   }
 
@@ -20,23 +20,23 @@
         arch=arm64
       fi
       case "$arch" in
-        arm64) asset=apium_afk_macos_arm64.app.zip ;;
-        x86_64) asset=apium_afk_macos_amd64.app.zip ;;
+        arm64) asset=fff_macos_arm64.app.zip ;;
+        x86_64) asset=fff_macos_amd64.app.zip ;;
         *) fail "Unsupported macOS architecture: $arch" ;;
       esac
       ;;
     Linux)
       case "$arch" in
-        x86_64) asset=apium_afk_linux_amd64.bin ;;
-        aarch64) asset=apium_afk_linux_arm64.bin ;;
-        armv7l) asset=apium_afk_linux_armv7.bin ;;
+        x86_64) asset=fff_linux_amd64.bin ;;
+        aarch64) asset=fff_linux_arm64.bin ;;
+        armv7l) asset=fff_linux_armv7.bin ;;
         *) fail "Unsupported Linux architecture: $arch" ;;
       esac
       ;;
     *) fail "Unsupported operating system: $os" ;;
   esac
 
-  command -v curl >/dev/null || fail 'curl is required to download AFK.'
+  command -v curl >/dev/null || fail 'curl is required to download FFF.'
 
   # Ignore local curl settings and allow only HTTPS, including asset redirects.
   github_curl() {
@@ -93,17 +93,17 @@
 
   # macOS ships an app ZIP. Read only its known executable after verification.
   if [[ "$os" == Darwin ]]; then
-    binary="$download_dir/afk"
-    unzip -p "$download_dir/$asset" "${asset%.zip}/Contents/MacOS/afk" > "$binary"
+    binary="$download_dir/fff"
+    unzip -p "$download_dir/$asset" "${asset%.zip}/Contents/MacOS/fff" > "$binary"
   fi
 
   # Stage the verified file on the destination filesystem for an atomic rename.
   bin_dir="$HOME/.local/bin"
   mkdir -p -- "$bin_dir"
-  [[ ! -d "$bin_dir/afk" ]] || fail "$bin_dir/afk is a directory."
-  stage_dir=$(mktemp -d "$bin_dir/.afk-install.XXXXXXXX")
-  install -m 0755 "$binary" "$stage_dir/afk"
-  mv -f -- "$stage_dir/afk" "$bin_dir/afk"
+  [[ ! -d "$bin_dir/fff" ]] || fail "$bin_dir/fff is a directory."
+  stage_dir=$(mktemp -d "$bin_dir/.fff-install.XXXXXXXX")
+  install -m 0755 "$binary" "$stage_dir/fff"
+  mv -f -- "$stage_dir/fff" "$bin_dir/fff"
 
   # Add a guarded PATH entry once. Bash uses different startup files for
   # interactive and login shells. Fish uses a separate user configuration file.
@@ -113,7 +113,7 @@
       fail "Cannot update $profile because it is not a regular file."
     fi
     if [[ ! -f "$profile" ]] || ! grep -Fqx -- "$line" "$profile"; then
-      printf '\n# AFK user binaries\n%s\n' "$line" >> "$profile"
+      printf '\n# FFF user binaries\n%s\n' "$line" >> "$profile"
     fi
   }
 
@@ -135,12 +135,12 @@
     fish)
       fish_config="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d"
       mkdir -p -- "$fish_config"
-      add_path_line "$fish_config/afk-path.fish" 'contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH'
+      add_path_line "$fish_config/fff-path.fish" 'contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH'
       ;;
     *)
       add_path_line "$HOME/.profile" "$path_line"
       ;;
   esac
 
-  printf 'Installed AFK %s to %s/afk. Open a new terminal to load any PATH changes.\n' "$tag" "$bin_dir"
+  printf 'Installed FFF %s to %s/fff. Open a new terminal to load any PATH changes.\n' "$tag" "$bin_dir"
 }

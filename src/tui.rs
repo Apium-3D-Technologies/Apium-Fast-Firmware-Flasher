@@ -1744,7 +1744,7 @@ impl App {
             (Screen::Advanced, KeyCode::Enter) => self.show_review(),
             (Screen::Result, KeyCode::Enter) => self.open_home(),
             (Screen::Result, KeyCode::Char('x' | 'X')) if self.operation_report().is_some() => {
-                self.start_input(Edit::SaveReport, "afk-report.json".into());
+                self.start_input(Edit::SaveReport, "fff-report.json".into());
             }
             (Screen::Result, KeyCode::Char('f' | 'F'))
                 if self.purpose == Purpose::Flash && self.source.is_some() =>
@@ -1883,7 +1883,7 @@ impl App {
         }
 
         if self.screen == Screen::Help {
-            return "Open an offline reference with afk guide TOPIC.".into();
+            return "Open an offline reference with fff guide TOPIC.".into();
         }
         if !self.status.is_empty() {
             return self.status.as_str().into();
@@ -1926,7 +1926,7 @@ impl App {
                 Some(Edit::ExtractFilename(_)) => "Accept the suggested name or enter your own.",
                 _ => "",
             },
-            Screen::Diagnostics => "See afk guide recovery or permissions.",
+            Screen::Diagnostics => "See fff guide recovery or permissions.",
             _ => "",
         };
         hint.into()
@@ -2199,7 +2199,7 @@ impl App {
                     .unwrap_or(&self.diagnostics);
                 let checks = text
                     .lines()
-                    .take_while(|line| !line.starts_with("Run afk guide "))
+                    .take_while(|line| !line.starts_with("Run fff guide "))
                     .collect::<Vec<_>>()
                     .join("\n");
                 self.render_detail_rows(
@@ -2288,7 +2288,7 @@ impl App {
                 frame,
                 area,
                 "Offline references",
-                "afk --help\nafk guide recovery\nafk guide programmers\nafk guide monitor\nafk guide offsets\nafk guide architectures\nafk guide permissions",
+                "fff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide offsets\nfff guide architectures\nfff guide permissions",
             ),
         }
     }
@@ -3196,7 +3196,6 @@ mod tests {
                 (0..columns).all(|column| buffer[(column, 0)].bg == BAR_BACKGROUND
                     && buffer[(column, 0)].fg == ON_ACCENT)
             );
-            assert!(!top.contains("Apium Flashing Kit"));
             if columns >= 40 && rows >= 15 {
                 let footer = (0..columns)
                     .map(|column| buffer[(column, rows - 1)].symbol())

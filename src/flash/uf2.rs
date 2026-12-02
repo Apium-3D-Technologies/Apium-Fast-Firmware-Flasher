@@ -24,7 +24,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .uf2
         .as_deref()
         .expect("UF2 plan has validated bytes");
-    let destination = mount.join("afk-upload.uf2");
+    let destination = mount.join("fff-upload.uf2");
     job.check()?;
     let mut file = OpenOptions::new()
         .create_new(true)

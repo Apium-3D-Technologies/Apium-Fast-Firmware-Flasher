@@ -23,7 +23,7 @@ pub struct Device {
     pub name: String,
     pub vid: Option<u16>,
     pub pid: Option<u16>,
-    /// USB bcdDevice; only interpreted as a protocol revision for known AFK firmware.
+    /// USB bcdDevice; only interpreted as a protocol revision for known FFF firmware.
     pub usb_revision: Option<u16>,
     pub serial: Option<String>,
     pub ports: Vec<PathBuf>,
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(boot.len(), 1);
         assert_eq!(boot[0].id, "arduino-due-native");
         for (vid, pid, product) in [
-            (0x1209, 0x0001, "AFK Arduino Due Blink"),
+            (0x1209, 0x0001, "FFF Arduino Due Blink"),
             (0x1d50, 0x614e, "P400_Printhead_Motherboard_sam3x8e"),
         ] {
             let (application, protocol) = usb_profiles(vid, pid, Some(product));

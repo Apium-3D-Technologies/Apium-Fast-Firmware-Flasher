@@ -4,15 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use afk::{
-    boards::{self, Board, Protocol},
-    firmware::{self, Segment, Source},
-};
 use anyhow::{Context, Result, bail, ensure};
 use espflash::{
     flasher::{FlashData, FlashSettings, FlashSize},
     image_format::idf::IdfBootloaderFormat,
     target::Chip,
+};
+use fff::{
+    boards::{self, Board, Protocol},
+    firmware::{self, Segment, Source},
 };
 use sha2::{Digest, Sha256};
 

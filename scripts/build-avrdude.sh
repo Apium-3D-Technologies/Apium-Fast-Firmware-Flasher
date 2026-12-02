@@ -8,7 +8,7 @@ target=$4
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # Build pinned static native libraries alongside source-built helpers.
-: "${AFK_AVR_DEPS:?Missing pinned native dependency sources}"
+: "${FFF_AVR_DEPS:?Missing pinned native dependency sources}"
 mkdir -p "$build_dir/native-prefix" "$build_dir/libusb"
 prefix=$(CDPATH= cd -- "$build_dir/native-prefix" && pwd)
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
@@ -17,13 +17,13 @@ darwin_cross=false
 case "$target" in
   *-unknown-linux-musl|*-unknown-linux-musleabihf)
     case "$target" in
-      x86_64-*) AFK_ZIG_TARGET=x86_64-linux-musl; dep_host=x86_64-linux-musl; processor=x86_64 ;;
-      aarch64-*) AFK_ZIG_TARGET=aarch64-linux-musl; dep_host=aarch64-linux-musl; processor=aarch64 ;;
-      armv7-*) AFK_ZIG_TARGET=arm-linux-musleabihf; dep_host=arm-linux-musleabihf; processor=armv7 ;;
+      x86_64-*) FFF_ZIG_TARGET=x86_64-linux-musl; dep_host=x86_64-linux-musl; processor=x86_64 ;;
+      aarch64-*) FFF_ZIG_TARGET=aarch64-linux-musl; dep_host=aarch64-linux-musl; processor=aarch64 ;;
+      armv7-*) FFF_ZIG_TARGET=arm-linux-musleabihf; dep_host=arm-linux-musleabihf; processor=armv7 ;;
     esac
-    export AFK_ZIG_TARGET
+    export FFF_ZIG_TARGET
     export CC="$script_dir/zig-cc.sh" CXX="$script_dir/zig-cxx.sh" AR="$script_dir/zig-ar.sh" RANLIB="$script_dir/zig-ranlib.sh"
-    (cd "$build_dir/libusb"; "$AFK_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static --disable-udev; make -j4; make install) >&2
+    (cd "$build_dir/libusb"; "$FFF_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static --disable-udev; make -j4; make install) >&2
     set -- "-DCMAKE_SYSTEM_NAME=Linux" "-DCMAKE_SYSTEM_PROCESSOR=$processor" \
       "-DCMAKE_C_COMPILER=$CC" "-DCMAKE_CXX_COMPILER=$CXX" "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB" \
       "-DCMAKE_EXE_LINKER_FLAGS=-static -pthread" \
@@ -40,32 +40,32 @@ case "$target" in
     else
       darwin_cross=true
       : "${SDKROOT:?Set SDKROOT to the macOS SDK for a Darwin cross-build}"
-      export AFK_ZIG_TARGET="$zig_arch-macos.11.0"
+      export FFF_ZIG_TARGET="$zig_arch-macos.11.0"
       export CC="$script_dir/zig-cc.sh" CXX="$script_dir/zig-cxx.sh" AR="$script_dir/zig-ar.sh" RANLIB="$script_dir/zig-ranlib.sh"
       export CFLAGS="${CFLAGS:-} -isysroot \"$SDKROOT\""
       export LDFLAGS="${LDFLAGS:-} -isysroot \"$SDKROOT\""
       set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" "-DCMAKE_OSX_SYSROOT=$SDKROOT"
     fi
     dep_host="$target"
-    (cd "$build_dir/libusb"; "$AFK_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static; make -j4; make install) >&2
+    (cd "$build_dir/libusb"; "$FFF_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static; make -j4; make install) >&2
     ;;
   *) printf 'Unsupported native dependency build target: %s\n' "$target" >&2;exit 1 ;;
 esac
-cmake -S "$AFK_AVR_DEPS/hidapi" -B "$build_dir/hidapi" "$@" \
+cmake -S "$FFF_AVR_DEPS/hidapi" -B "$build_dir/hidapi" "$@" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DHIDAPI_BUILD_HIDTEST=OFF \
   -DHIDAPI_WITH_LIBUSB=ON -DHIDAPI_WITH_HIDRAW=OFF \
   -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_PREFIX_PATH="$prefix" >&2
 cmake --build "$build_dir/hidapi" --parallel >&2
 cmake --install "$build_dir/hidapi" >&2
 # The pinned libftdi targets CMake 2.6, below CMake 4's policy floor.
-cmake -S "$AFK_AVR_DEPS/libftdi" -B "$build_dir/libftdi" "$@" \
+cmake -S "$FFF_AVR_DEPS/libftdi" -B "$build_dir/libftdi" "$@" \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
   -DCMAKE_PREFIX_PATH="$prefix" -DSTATICLIBS=ON -DFTDIPP=OFF \
   -DPYTHON_BINDINGS=OFF -DFTDI_EEPROM=OFF -DEXAMPLES=OFF -DBUILD_TESTS=OFF >&2
 cmake --build "$build_dir/libftdi" --target ftdi1-static --parallel >&2
 mkdir -p "$prefix/include/libftdi1"
 cp "$build_dir/libftdi/src/libftdi1.a" "$prefix/lib/libftdi1.a"
-cp "$AFK_AVR_DEPS/libftdi/src/ftdi.h" "$prefix/include/libftdi1/ftdi.h"
+cp "$FFF_AVR_DEPS/libftdi/src/ftdi.h" "$prefix/include/libftdi1/ftdi.h"
 
 set -- -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
   -DFORCE_DISABLE_PYTHON_SUPPORT=ON -DCMAKE_DISABLE_FIND_PACKAGE_Git=ON \
@@ -90,12 +90,12 @@ case "$target" in
     ;;
   *-unknown-linux-musl|*-unknown-linux-musleabihf)
     case "$target" in
-      x86_64-*) AFK_ZIG_TARGET=x86_64-linux-musl; processor=x86_64 ;;
-      aarch64-*) AFK_ZIG_TARGET=aarch64-linux-musl; processor=aarch64 ;;
-      armv7-*) AFK_ZIG_TARGET=arm-linux-musleabihf; processor=armv7 ;;
+      x86_64-*) FFF_ZIG_TARGET=x86_64-linux-musl; processor=x86_64 ;;
+      aarch64-*) FFF_ZIG_TARGET=aarch64-linux-musl; processor=aarch64 ;;
+      armv7-*) FFF_ZIG_TARGET=arm-linux-musleabihf; processor=armv7 ;;
       *) printf 'Unsupported AVRDUDE build target: %s\n' "$target" >&2; exit 1 ;;
     esac
-    export AFK_ZIG_TARGET
+    export FFF_ZIG_TARGET
     set -- "$@" -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=$processor" \
       "-DCMAKE_C_COMPILER=$script_dir/zig-cc.sh" \
       "-DCMAKE_AR=$script_dir/zig-ar.sh" "-DCMAKE_RANLIB=$script_dir/zig-ranlib.sh" \

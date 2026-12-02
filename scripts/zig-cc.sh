@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
 
-exec "${AFK_ZIG:-zig}" cc -target "${AFK_ZIG_TARGET:?Missing Zig target}" "$@"
+exec "${FFF_ZIG:-zig}" cc -target "${FFF_ZIG_TARGET:?Missing Zig target}" "$@"

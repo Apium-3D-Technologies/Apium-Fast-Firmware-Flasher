@@ -6,7 +6,7 @@
 
 ```sh
 tar -xzf ../../avrdude-8.3-source.tar.gz
-export AFK_AVR_DEPS="$PWD/deps"
+export FFF_AVR_DEPS="$PWD/deps"
 sh build-avrdude.sh "$PWD/avrdude-8.3" "$PWD/build" "$PWD/out" aarch64-apple-darwin
 ```
 

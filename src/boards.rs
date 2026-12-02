@@ -158,7 +158,7 @@ pub fn all() -> &'static [Board] {
 pub fn get(id: &str) -> Result<&'static Board> {
     match all().iter().find(|board| board.id == id) {
         Some(board) => Ok(board),
-        None => bail!("Unknown board profile `{id}`. Run `afk boards` to list profiles."),
+        None => bail!("Unknown board profile `{id}`. Run `fff boards` to list profiles."),
     }
 }
 
@@ -175,17 +175,21 @@ mod tests {
 
     #[test]
     fn pico_blink_profiles_use_product_names_on_the_shared_private_test_pid() {
-        for (product, id) in [
-            ("AFK Pico Blink", "pico"),
-            ("AFK Pico W Blink", "pico-w"),
-            ("AFK Pico 2 Blink", "pico-2"),
-            ("AFK Nano RP2040 Blink", "arduino-nano-rp2040-connect"),
-            ("AFK SKR Pico Blink", "btt-skr-pico-v1.0"),
-        ] {
-            let matches = matching(0x1209, 0x0001, Some(product));
-            assert_eq!(matches.len(), 1);
-            assert_eq!(matches[0].id, id);
-            assert!(matches[0].supports(Protocol::Picoboot));
+        for prefix in ["FFF", "AFK"] {
+            for (product, id) in [
+                ("Pico Blink", "pico"),
+                ("Pico W Blink", "pico-w"),
+                ("Pico 2 Blink", "pico-2"),
+                ("Pico 2 W Blink", "pico-2-w"),
+                ("Nano RP2040 Blink", "arduino-nano-rp2040-connect"),
+                ("SKR Pico Blink", "btt-skr-pico-v1.0"),
+            ] {
+                let product = format!("{prefix} {product}");
+                let matches = matching(0x1209, 0x0001, Some(&product));
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].id, id);
+                assert!(matches[0].supports(Protocol::Picoboot));
+            }
         }
         assert!(matching(0x1209, 0x0001, Some("Unknown firmware")).is_empty());
     }
@@ -202,10 +206,9 @@ mod tests {
         assert_eq!(ids(0x2341, 0x003e, None), ["arduino-due-native"]);
         assert_eq!(ids(0x1d50, 0x614e, Some("sam3x8e")), ["arduino-due-native"]);
         assert!(ids(0x1d50, 0x614e, Some("stm32f446xx")).is_empty());
-        assert_eq!(
-            ids(0x1209, 0x0001, Some("AFK Arduino Due Blink")),
-            ["arduino-due-native"]
-        );
+        for product in ["FFF Arduino Due Blink", "AFK Arduino Due Blink"] {
+            assert_eq!(ids(0x1209, 0x0001, Some(product)), ["arduino-due-native"]);
+        }
         assert!(ids(0x1209, 0x0001, None).is_empty());
         assert!(ids(0x1209, 0x0001, Some("Other test device")).is_empty());
     }

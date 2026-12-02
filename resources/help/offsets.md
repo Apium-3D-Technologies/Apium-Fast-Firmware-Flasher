@@ -1,6 +1,6 @@
 # Firmware offsets
 
-Run `afk boards <id>` for the exact writable range and default address.
+Run `fff boards <id>` for the exact writable range and default address.
 
 | Image or board | Address |
 | --- | --- |
@@ -14,5 +14,5 @@ Run `afk boards <id>` for the exact writable range and default address.
 Save settings in affected pages or sectors before flashing. Replace `IMAGE` and `PROFILE` to preview the image and erase ranges.
 
 ```sh
-afk flash IMAGE --board PROFILE --dry-run
+fff flash IMAGE --board PROFILE --dry-run
 ```

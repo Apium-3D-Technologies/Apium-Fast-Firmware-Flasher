@@ -1,10 +1,10 @@
 # Supported devices
 
 ```sh
-afk boards           # List all profiles
-afk boards pico-2-w  # Show one profile and its flash layout
-afk detect           # Find attached devices
-afk mcu-info --device DEVICE_ID --allow-reset --json
+fff boards           # List all profiles
+fff boards pico-2-w  # Show one profile and its flash layout
+fff detect           # Find attached devices
+fff mcu-info --device DEVICE_ID --allow-reset --json
 ```
 
 | Family | Boards | Flash transport and formats |
@@ -17,7 +17,7 @@ afk mcu-info --device DEVICE_ID --allow-reset --json
 | ESP | ESP8266, ESP32, S2, S3, C3, C6, H2 | Serial ROM loader · BIN |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
 
-- Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `afk boards <id>`.
+- Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `fff boards <id>`.
 - Due uploads clear both flash banks. Confirm in the TUI or pass `--erase chip --yes`.
 - **MCU Info** displays live hardware readings with their sources. Supported fields depend on the connection. For example, STM32 DFU reports ROM flash geometry, while UART and debug probes can read the silicon ID. An AVR bootloader signature comes from the bootloader.
 - MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `--allow-reset` in the CLI to permit the interruption. On Arduino Due, select an already active SAM-BA connection.

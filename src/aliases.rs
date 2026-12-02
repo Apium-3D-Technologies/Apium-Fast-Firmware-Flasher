@@ -3,7 +3,7 @@ use std::{
     env, fs,
     fs::{File, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -65,7 +65,9 @@ pub struct Aliases {
     pub aliases: BTreeMap<String, Binding>,
 }
 
-pub(crate) fn location() -> Result<PathBuf> {
+const LEGACY_DIRECTORY: &str = "afk";
+
+fn configuration_root() -> Result<PathBuf> {
     let path = if cfg!(windows) {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -83,8 +85,12 @@ pub(crate) fn location() -> Result<PathBuf> {
                 })
             })
     };
-    path.map(|path| path.join("afk"))
-        .ok_or_else(|| anyhow!("Could not find a per-user configuration directory."))
+    path.ok_or_else(|| anyhow!("Could not find a per-user configuration directory."))
+}
+
+pub(crate) fn target_lock_directory() -> Result<PathBuf> {
+    // Both versions must coordinate when accessing the same hardware.
+    Ok(configuration_root()?.join(LEGACY_DIRECTORY).join("locks"))
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -101,17 +107,25 @@ fn validate_name(name: &str) -> Result<()> {
 }
 
 pub fn load() -> Result<Aliases> {
-    let path = location()?.join("aliases.toml");
-    match fs::read_to_string(&path) {
+    let root = configuration_root()?;
+    if let Some(aliases) = read_aliases(&root.join(crate::NAME).join("aliases.toml"))? {
+        return Ok(aliases);
+    }
+    Ok(read_aliases(&root.join(LEGACY_DIRECTORY).join("aliases.toml"))?.unwrap_or_default())
+}
+
+fn read_aliases(path: &Path) -> Result<Option<Aliases>> {
+    match fs::read_to_string(path) {
         Ok(contents) => toml::from_str(&contents)
+            .map(Some)
             .with_context(|| format!("Invalid aliases in {}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Aliases::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("Could not read {}", path.display())),
     }
 }
 
 fn update(edit: impl FnOnce(&mut Aliases) -> Result<()>) -> Result<()> {
-    let dir = location()?;
+    let dir = configuration_root()?.join(crate::NAME);
     fs::create_dir_all(&dir)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -281,8 +295,8 @@ impl Aliases {
             format!(", ENV{{ID_USB_INTERFACE_NUM}}==\"{number:02x}\"")
         });
         Ok(format!(
-            "# Save as /etc/udev/rules.d/99-afk-{name}.rules, reload udev rules, and reconnect the device.\n\
-             SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"{vid:04x}\", ATTRS{{idProduct}}==\"{pid:04x}\", ATTRS{{serial}}==\"{serial}\"{interface_match}, SYMLINK+=\"serial/by-afk/{name}\"\n"
+            "# Save as /etc/udev/rules.d/99-fff-{name}.rules, reload udev rules, and reconnect the device.\n\
+             SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"{vid:04x}\", ATTRS{{idProduct}}==\"{pid:04x}\", ATTRS{{serial}}==\"{serial}\"{interface_match}, SYMLINK+=\"serial/by-fff/{name}\"\n"
         ))
     }
 }

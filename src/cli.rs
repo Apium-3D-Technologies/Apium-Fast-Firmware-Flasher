@@ -23,8 +23,8 @@ use crate::{
 #[derive(Parser)]
 #[command(name = NAME, version = VERSION, about = DESCRIPTION, max_term_width = 100)]
 #[command(
-    after_long_help = "Run afk in a terminal to launch the interactive interface.\n\
-    Run afk guide offsets, afk guide architectures, or afk guide permissions for offline reference."
+    after_long_help = "Run fff in a terminal to launch the interactive interface.\n\
+    Run fff guide offsets, fff guide architectures, or fff guide permissions for offline reference."
 )]
 pub struct Cli {
     /// Write one machine-readable result to stdout.
@@ -59,14 +59,14 @@ enum Command {
     },
     /// Read hardware information from one selected MCU.
     #[command(
-        after_long_help = "Examples\n  afk mcu-info --device DEV_ID --allow-reset\n  afk mcu-info --port COM4 --protocol esp --allow-reset --json\n  afk mcu-info --probe VID:PID:SERIAL --board stm32f411ce --allow-reset"
+        after_long_help = "Examples\n  fff mcu-info --device DEV_ID --allow-reset\n  fff mcu-info --port COM4 --protocol esp --allow-reset --json\n  fff mcu-info --probe VID:PID:SERIAL --board stm32f411ce --allow-reset"
     )]
     McuInfo(McuInfoArgs),
     /// List board profiles or show flash details for one profile.
     Boards { id: Option<String> },
     /// Upload local firmware to one target.
     #[command(
-        after_long_help = "Examples\n  afk flash sketch.hex --board arduino-uno-r3 --port COM4\n  afk flash firmware.bin --board btt-octopus-v1.1-f446 --wait-for-bootloader 30\n  afk flash --board esp32 --alias controller --segment 0x1000=bootloader.bin --segment 0x10000=app.bin\n  afk flash blink.uf2 --board pico\n  afk flash blink.uf2 --board pico --protocol uf2 --allow-unverified\n\nSee afk guide offsets, afk guide architectures, and afk guide permissions."
+        after_long_help = "Examples\n  fff flash sketch.hex --board arduino-uno-r3 --port COM4\n  fff flash firmware.bin --board btt-octopus-v1.1-f446 --wait-for-bootloader 30\n  fff flash --board esp32 --alias controller --segment 0x1000=bootloader.bin --segment 0x10000=app.bin\n  fff flash blink.uf2 --board pico\n  fff flash blink.uf2 --board pico --protocol uf2 --allow-unverified\n\nSee fff guide offsets, fff guide architectures, and fff guide permissions."
     )]
     Flash(FlashArgs),
     /// Remove the installed application and verify the resulting flash.
@@ -122,13 +122,13 @@ enum Command {
 
 #[derive(Args, Default)]
 struct Selector {
-    /// Device ID shown by afk detect.
+    /// Device ID shown by fff detect.
     #[arg(long, conflicts_with_all = ["port", "alias"])]
     device: Option<String>,
     /// Serial endpoint such as COM4, /dev/cu.usbmodem..., or /dev/serial/by-id/...
     #[arg(long, conflicts_with = "alias")]
     port: Option<PathBuf>,
-    /// Persistent afk device alias.
+    /// Persistent fff device alias.
     #[arg(long)]
     alias: Option<String>,
 }
@@ -137,7 +137,7 @@ struct Selector {
 struct McuInfoArgs {
     #[command(flatten)]
     selector: Selector,
-    /// Exact debug probe selector shown by afk doctor.
+    /// Exact debug probe selector shown by fff doctor.
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Board profile used to configure the connection, when needed.
@@ -199,7 +199,7 @@ struct FlashArgs {
     segment: Vec<(u32, PathBuf)>,
     #[command(flatten)]
     selector: Selector,
-    /// Board profile ID shown by afk boards.
+    /// Board profile ID shown by fff boards.
     #[arg(long)]
     board: Option<String>,
     /// Require a specific upload protocol.
@@ -208,7 +208,7 @@ struct FlashArgs {
     /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
     #[arg(long)]
     programmer: Option<String>,
-    /// Exact debug probe selector shown by afk doctor.
+    /// Exact debug probe selector shown by fff doctor.
     #[arg(long, conflicts_with_all=["device","port","alias","programmer"])]
     probe: Option<String>,
     /// Validate the addressed image and show erase ranges without opening or resetting hardware.
@@ -285,7 +285,7 @@ enum AliasCommand {
     Rename { old: String, new: String },
     /// Remove a saved device name.
     Remove { name: String },
-    /// Print a Linux udev rule for /dev/serial/by-afk/NAME.
+    /// Print a Linux udev rule for /dev/serial/by-fff/NAME.
     ExportUdev { name: String },
 }
 
@@ -396,7 +396,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
                 cli.json,
                 Error::new(
                     2,
-                    "Use a terminal for the TUI, or run `afk --help` for CLI commands.",
+                    "Use a terminal for the TUI, or run `fff --help` for CLI commands.",
                 ),
             )
         };
@@ -456,7 +456,7 @@ fn send_error(json: bool, error: Error) -> u8 {
             "error": { "exit_code": error.code, "message": error.message, "details":error.details }
         }));
     } else {
-        eprintln!("afk: {}", error.message);
+        eprintln!("fff: {}", error.message);
     }
     error.code
 }
@@ -802,7 +802,7 @@ fn identify(cancel: &Cancel) -> Result<Device, Error> {
             Identification::TimedOut => {
                 return Err(Error::new(
                     3,
-                    "Identification timed out. Run afk detect to choose a device explicitly.",
+                    "Identification timed out. Run fff detect to choose a device explicitly.",
                 ));
             }
         }
@@ -929,7 +929,7 @@ fn choose_target(
             None => {
                 let [id] = device.board_candidates.as_slice() else {
                     bail!(
-                        "Select the exact board profile with --board. Run afk boards for profiles."
+                        "Select the exact board profile with --board. Run fff boards for profiles."
                     );
                 };
                 boards::get(id)?
@@ -990,7 +990,7 @@ fn choose_target(
             ))
         }
         _ => bail!(
-            "Select an unambiguous target and board with --device, --port, or --alias and --board. Run afk detect to list targets."
+            "Select an unambiguous target and board with --device, --port, or --alias and --board. Run fff detect to list targets."
         ),
     }
 }

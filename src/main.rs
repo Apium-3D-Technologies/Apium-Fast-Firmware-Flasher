@@ -1,9 +1,9 @@
 fn main() -> std::process::ExitCode {
     if std::env::args_os().len() == 2
         && std::env::args_os().nth(1).as_deref()
-            == Some(std::ffi::OsStr::new(afk::manpages::WORKER_ARGUMENT))
+            == Some(std::ffi::OsStr::new(fff::manpages::WORKER_ARGUMENT))
     {
-        return match afk::manpages::update_local() {
+        return match fff::manpages::update_local() {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(_) => std::process::ExitCode::FAILURE,
         };
@@ -13,12 +13,12 @@ fn main() -> std::process::ExitCode {
         Ok(true) => return std::process::ExitCode::SUCCESS,
         Ok(false) => {}
         Err(error) => {
-            eprintln!("afk: {error:#}");
+            eprintln!("fff: {error:#}");
             return std::process::ExitCode::FAILURE;
         }
     }
-    afk::manpages::start_background_update();
-    afk::cli::run(std::env::args_os()).into()
+    fff::manpages::start_background_update();
+    fff::cli::run(std::env::args_os()).into()
 }
 
 #[cfg(target_os = "macos")]
@@ -56,7 +56,7 @@ end run"#,
         .arg("--")
         .arg(executable)
         .status()
-        .context("Could not open Terminal for afk")?;
-    ensure!(status.success(), "Terminal could not start the afk TUI.");
+        .context("Could not open Terminal for fff")?;
+    ensure!(status.success(), "Terminal could not start the fff TUI.");
     Ok(true)
 }

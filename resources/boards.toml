@@ -100,7 +100,13 @@ protocol = "sam-ba"
 reset = "due-native"
 instructions = "Waiting for the Due bootloader. If needed, connect the Programming USB port, or hold ERASE briefly, release it, then press RESET."
 # pid.codes private-test PID, qualified by product to avoid matching unrelated test devices.
-usb = [{ vid = 0x2341, pid = 0x003e }, { vid = 0x2a03, pid = 0x003e }, { vid = 0x1d50, pid = 0x614e, product = "sam3x8e" }, { vid = 0x1209, pid = 0x0001, product = "AFK Arduino Due Blink" }]
+usb = [
+  { vid = 0x2341, pid = 0x003e },
+  { vid = 0x2a03, pid = 0x003e },
+  { vid = 0x1d50, pid = 0x614e, product = "sam3x8e" },
+  { vid = 0x1209, pid = 0x0001, product = "FFF Arduino Due Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Arduino Due Blink" },
+]
 boot_usb = [{ vid = 0x03eb, pid = 0x6124 }]
 offset = 0x00080000
 flash_start = 0x00080000
@@ -243,7 +249,10 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico Blink" }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF Pico Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Pico Blink" },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -260,7 +269,10 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears. Select a UF2 built for Pico W."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico W Blink" }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF Pico W Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Pico W Blink" },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -277,7 +289,14 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "touch1200"
 instructions = "A 1200-baud touch requests the bootloader. If needed, double-tap RESET or briefly connect REC to GND and press RESET."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Nano RP2040 Blink" }, { vid = 0x2341, pid = 0x005e }, { vid = 0x2341, pid = 0x805e }, { vid = 0x2341, pid = 0x015e }, { vid = 0x2341, pid = 0x025e }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF Nano RP2040 Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Nano RP2040 Blink" },
+  { vid = 0x2341, pid = 0x005e },
+  { vid = 0x2341, pid = 0x805e },
+  { vid = 0x2341, pid = 0x015e },
+  { vid = 0x2341, pid = 0x025e },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x11000000
@@ -294,7 +313,10 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "manual"
 instructions = "Disconnect heaters and motors. Set the BOOT jumper and press RESET. Remove the jumper and reset after the UF2 copy."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK SKR Pico Blink" }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF SKR Pico Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK SKR Pico Blink" },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x0003 }]
 flash_start = 0x10000000
 flash_end = 0x10200000
@@ -311,7 +333,10 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it when the UF2 drive appears."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 Blink" }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF Pico 2 Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 Blink" },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x000f }]
 flash_start = 0x10000000
 flash_end = 0x10400000
@@ -328,7 +353,10 @@ protocols = ["picoboot"]
 offset = 0x10000000
 reset = "manual"
 instructions = "Hold BOOTSEL while reconnecting the board, then release it. Select firmware built for Pico 2 W."
-usb = [{ vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 W Blink" }]
+usb = [
+  { vid = 0x1209, pid = 0x0001, product = "FFF Pico 2 W Blink" },
+  { vid = 0x1209, pid = 0x0001, product = "AFK Pico 2 W Blink" },
+]
 boot_usb = [{ vid = 0x2e8a, pid = 0x000f }]
 flash_start = 0x10000000
 flash_end = 0x10400000
