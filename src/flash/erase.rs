@@ -317,20 +317,13 @@ pub fn execute_erase(
         job.check()?;
         job.emit(Stage::Connecting, "Checking erase target", None);
         let (target, _lock) = find_target(&plan, &mut job)?;
-        let verification = match plan.protocol {
-            Protocol::SamBa => sam::run(&plan, &target, &mut job),
-            Protocol::Stm32Dfu => dfu::run(&plan, &target, &mut job),
-            Protocol::Stm32Uart => uart::run(&plan, &target, &mut job),
-            Protocol::Swd | Protocol::Jtag => probe::run(&plan, &target, &mut job),
-            Protocol::Esp => esp::run(&plan, &target, &mut job),
-            Protocol::AvrProgrammer
-            | Protocol::Jtag2Updi
-            | Protocol::Stk500v1
-            | Protocol::Stk500v2
-            | Protocol::Avr109 => avr::run(&plan, &target, &mut job),
-            Protocol::Picoboot => pico::run(&plan, &target, &mut job),
-            _ => bail!("Unsupported erase transport"),
-        }?;
+        let verification = recovery::retry(
+            plan.board,
+            plan.protocol,
+            &target,
+            &mut job,
+            |target, job| dispatch(&plan, target, job),
+        )?;
         // Full ESP capacity is discovered by the backend and verified byte for byte.
         if matches!(plan.protocol, Protocol::Esp | Protocol::Picoboot)
             && check.mode == EraseMode::Full

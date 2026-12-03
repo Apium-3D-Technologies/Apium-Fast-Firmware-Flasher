@@ -477,20 +477,13 @@ pub fn execute(
         job.emit(Stage::Connecting, "Checking target", None);
         let (target, _lock) = find_target(&plan, &mut job).map_err(target_failure)?;
         plan.protocol = plan.protocol_for(&target);
-        let result = match plan.protocol {
-            Protocol::Avr109
-            | Protocol::AvrProgrammer
-            | Protocol::Stk500v1
-            | Protocol::Stk500v2
-            | Protocol::Jtag2Updi => avr::run(&plan, &target, &mut job),
-            Protocol::Swd | Protocol::Jtag => probe::run(&plan, &target, &mut job),
-            Protocol::Stm32Dfu => dfu::run(&plan, &target, &mut job),
-            Protocol::Stm32Uart => uart::run(&plan, &target, &mut job),
-            Protocol::SamBa => sam::run(&plan, &target, &mut job),
-            Protocol::Esp => esp::run(&plan, &target, &mut job),
-            Protocol::Uf2 => uf2::run(&plan, &target, &mut job),
-            Protocol::Picoboot => pico::run(&plan, &target, &mut job),
-        };
+        let result = recovery::retry(
+            plan.board,
+            plan.protocol,
+            &target,
+            &mut job,
+            |target, job| dispatch(&plan, target, job),
+        );
         let verification = result.map_err(|error| {
             let kind = if error.is::<Cancelled>() { FailureKind::Cancelled } else { FailureKind::Flash };
             let mut message = format!("{error:#}");
@@ -545,6 +538,23 @@ pub fn execute(
         })
     };
     run()
+}
+
+fn dispatch(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
+    match plan.protocol {
+        Protocol::Avr109
+        | Protocol::AvrProgrammer
+        | Protocol::Stk500v1
+        | Protocol::Stk500v2
+        | Protocol::Jtag2Updi => avr::run(plan, target, job),
+        Protocol::Swd | Protocol::Jtag => probe::run(plan, target, job),
+        Protocol::Stm32Dfu => dfu::run(plan, target, job),
+        Protocol::Stm32Uart => uart::run(plan, target, job),
+        Protocol::SamBa => sam::run(plan, target, job),
+        Protocol::Esp => esp::run(plan, target, job),
+        Protocol::Uf2 => uf2::run(plan, target, job),
+        Protocol::Picoboot => pico::run(plan, target, job),
+    }
 }
 
 pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
