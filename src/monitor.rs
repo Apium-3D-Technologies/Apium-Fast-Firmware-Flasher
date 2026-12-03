@@ -327,6 +327,8 @@ struct Connection {
     port: Box<dyn SerialPort>,
     path: PathBuf,
     probe: Option<BaudProbe>,
+    dtr: bool,
+    rts: bool,
     _lock: Option<File>,
 }
 
@@ -376,14 +378,17 @@ impl Connection {
             port,
             path: path.to_owned(),
             probe: options.detect_baud.then(|| BaudProbe::new(options.baud)),
+            dtr: options.dtr,
+            rts: options.rts,
             _lock: lock,
         })
     }
 
     fn read(&mut self, bytes: &mut [u8], events: &SyncSender<Event>) -> io::Result<usize> {
         let testing_rate = if let Some(probe) = self.probe.as_mut()
-            && probe.advance(Instant::now(), |baud| self.port.set_baud_rate(baud).is_ok())
-        {
+            && probe.advance(Instant::now(), |baud| {
+                set_baud(self.port.as_mut(), baud, self.dtr, self.rts).is_ok()
+            }) {
             Some(probe.rate())
         } else {
             None
@@ -414,6 +419,17 @@ impl Connection {
             format!("Testing baud on {} [{baud} baud]", self.path.display()),
         ));
     }
+}
+
+fn set_baud(port: &mut dyn SerialPort, baud: u32, dtr: bool, rts: bool) -> serialport::Result<()> {
+    port.set_baud_rate(baud)?;
+    // Windows SetCommState can replace control-line states previously set with
+    // EscapeCommFunction. Restore them after changing the serial configuration.
+    if cfg!(windows) {
+        port.write_data_terminal_ready(dtr)?;
+        port.write_request_to_send(rts)?;
+    }
+    Ok(())
 }
 
 fn disconnected(
@@ -511,7 +527,12 @@ fn apply_command(
         Command::Hex(hex) => options.hex = hex,
         Command::Baud(baud) => {
             if let Some(connection) = connection {
-                connection.port.set_baud_rate(baud)?;
+                set_baud(
+                    connection.port.as_mut(),
+                    baud,
+                    connection.dtr,
+                    connection.rts,
+                )?;
                 if connection.probe.take().is_some() {
                     connection.announce(events, baud);
                 }
@@ -521,7 +542,12 @@ fn apply_command(
         }
         Command::AutoBaud => {
             if let Some(connection) = connection {
-                connection.port.set_baud_rate(options.baud)?;
+                set_baud(
+                    connection.port.as_mut(),
+                    options.baud,
+                    connection.dtr,
+                    connection.rts,
+                )?;
                 connection.port.clear(ClearBuffer::Input)?;
                 connection.probe = Some(BaudProbe::new(options.baud));
                 connection.announce_test(events, options.baud);
