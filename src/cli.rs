@@ -23,6 +23,7 @@ use crate::{
 mod detect;
 mod info_target;
 pub(crate) mod progress;
+pub(crate) mod prompt;
 pub(crate) mod reports;
 mod terminal;
 

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
 
@@ -115,16 +115,7 @@ impl Report {
 }
 
 pub(crate) fn ask(description: &str, action: &str) -> Result<bool> {
-    let mut stderr = io::stderr().lock();
-    writeln!(stderr, "{description}\n{action}? [y/N] ")?;
-    stderr.flush()?;
-    drop(stderr);
-    let mut reply = String::new();
-    io::stdin().read_line(&mut reply)?;
-    Ok(matches!(
-        reply.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes" | "j" | "ja"
-    ))
+    crate::cli::prompt::ask(description, action)
 }
 
 pub(crate) fn run(options: Options, interactive: bool, progress: &Bar) -> Result<Report> {
