@@ -12,6 +12,9 @@ use crate::{cli::progress::Bar, devices::Device};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -148,11 +151,7 @@ pub(crate) fn run(options: Options, interactive: bool, progress: &Bar) -> Result
         steps
     };
     #[cfg(target_os = "macos")]
-    let steps = vec![Step::new(
-        "macos-usb",
-        "system_managed",
-        "macOS manages built-in USB access. Approve a new USB accessory if macOS asks. For a USB-UART bridge with no serial port, verify the adapter driver with its manufacturer.",
-    )];
+    let steps = macos::configure(&options, interactive, &before, progress)?;
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     let steps = vec![Step::new(
         "device-access",
