@@ -1,4 +1,6 @@
 pub(crate) mod avr;
+mod baud;
+pub use baud::BaudMode;
 mod erase;
 pub(crate) mod extract;
 mod identity;

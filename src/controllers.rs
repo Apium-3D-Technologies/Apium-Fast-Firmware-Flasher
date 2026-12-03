@@ -1,5 +1,5 @@
 use crate::firmware::{Range, Segment};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -56,6 +56,27 @@ pub fn get(id: &str) -> Result<&'static Controller> {
 }
 
 impl Controller {
+    /// External flash chips can be smaller than the controller's supported maximum.
+    /// Callers must separately validate the board's protected bounds.
+    pub(crate) fn physical_sectors(&self, capacity: u32) -> Result<Vec<(u16, Range)>> {
+        ensure!(
+            self.architecture == "esp",
+            "Measured external geometry requires an ESP controller"
+        );
+        let size = self
+            .erase_size
+            .context("Unknown external flash erase size")?;
+        ensure!(
+            capacity > 0 && capacity <= self.flash_size && capacity.is_multiple_of(size),
+            "Invalid measured flash capacity"
+        );
+        self.sectors()
+            .into_iter()
+            .take((capacity / size) as usize)
+            .enumerate()
+            .map(|(index, range)| Ok((index.try_into()?, range)))
+            .collect()
+    }
     /// Check Cortex-M stack and Thumb reset vectors without touching a device.
     pub(crate) fn validate_boot_vectors(&self, data: &[u8], start: u32, end: u32) -> Result<()> {
         ensure!(
@@ -176,9 +197,109 @@ pub fn preserve_sector(start: u32, mut original: Vec<u8>, segments: &[Segment]) 
     })
 }
 
+/// Whether every byte in an erase unit is supplied by the input image.
+pub(crate) fn covers(segments: &[Segment], range: &Range) -> Result<bool> {
+    let mut spans = segments
+        .iter()
+        .map(|s| Ok((s.address, s.end()?)))
+        .collect::<Result<Vec<_>>>()?;
+    spans.sort_unstable();
+    let mut next = range.start;
+    for (start, end) in spans {
+        if start > next {
+            break;
+        }
+        next = next.max(end);
+        if next >= range.end {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn coalesce(segments: Vec<Segment>, limit: usize) -> Result<Vec<Segment>> {
+    let mut result: Vec<Segment> = Vec::new();
+    for segment in segments {
+        if let Some(last) = result.last_mut()
+            && last.end()? == segment.address
+            && last.data.len() + segment.data.len() <= limit
+        {
+            last.data.extend_from_slice(&segment.data);
+        } else {
+            result.push(segment);
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_esp_geometry_and_covered_units_do_not_use_profile_maximum() -> Result<()> {
+        let controller = get("esp8266")?;
+        let sectors = controller.physical_sectors(4 * 1024 * 1024)?;
+        assert_eq!(sectors.len(), 1024);
+        assert_eq!(sectors.last().unwrap().1.end, 4 * 1024 * 1024);
+        assert!(controller.physical_sectors(0).is_err());
+        assert!(controller.physical_sectors(4097).is_err());
+        let image = [
+            Segment {
+                address: 0,
+                data: vec![0; 2048],
+            },
+            Segment {
+                address: 2048,
+                data: vec![1; 2048],
+            },
+        ];
+        assert!(covers(
+            &image,
+            &Range {
+                start: 0,
+                end: 4096
+            }
+        )?);
+        assert!(!covers(
+            &image,
+            &Range {
+                start: 0,
+                end: 8192
+            }
+        )?);
+        assert!(!covers(
+            &[
+                image[0].clone(),
+                Segment {
+                    address: 2049,
+                    data: vec![0; 2047]
+                }
+            ],
+            &Range {
+                start: 0,
+                end: 4096
+            }
+        )?);
+        let merged = coalesce(
+            (0..17)
+                .map(|index| Segment {
+                    address: index * 4096,
+                    data: vec![index as u8; 4096],
+                })
+                .collect(),
+            65536,
+        )?;
+        assert_eq!(
+            merged
+                .iter()
+                .map(|segment| segment.data.len())
+                .collect::<Vec<_>>(),
+            [65536, 4096]
+        );
+        assert_eq!(merged[0].data[4096], 1);
+        Ok(())
+    }
+
     #[test]
     fn cortex_vectors_require_a_valid_stack_and_thumb_entry() -> Result<()> {
         for id in [

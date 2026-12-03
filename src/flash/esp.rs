@@ -17,7 +17,7 @@ use super::mcu_info::Report;
 use super::{Erase, Job, Prepared, Stage, Verification};
 use crate::{boards::Board, devices::Device};
 
-fn connect_flasher(
+fn connect_base(
     board: &Board,
     target: &Device,
     chip: Chip,
@@ -48,16 +48,127 @@ fn connect_flasher(
     }
 }
 
-pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
+pub(super) fn full_flash_bounds(board: &Board, capacity: u32) -> Result<()> {
+    ensure!(
+        capacity > 0 && capacity <= board.controller().flash_size,
+        "Invalid detected ESP flash capacity"
+    );
+    ensure!(
+        board.flash_start == 0 && board.flash_end >= capacity,
+        "Full erase would affect protected board regions"
+    );
+    Ok(())
+}
+
+fn connect_flasher(
+    board: &Board,
+    target: &Device,
+    chip: Chip,
+    requested: Option<u32>,
+    wait: Option<Duration>,
+    job: &mut Job<'_>,
+) -> Result<Flasher> {
+    let mut flasher = Some(connect_base(board, target, chip, None, wait, job)?);
+    if !flasher.as_ref().unwrap().secure_download_mode() {
+        let current = flasher.as_mut().unwrap();
+        let mut identity = chip.mac_address(current.connection())?.into_bytes();
+        let capacity = flash_size(current.connection(), chip)?.size();
+        identity.extend(capacity.to_le_bytes());
+        job.confirm_identity("esp-identity", &identity)?;
+        job.evidence.physical_flash_capacity = Some(capacity);
+    }
+    if super::baud::native_usb(target) {
+        job.evidence.transfer = Some(super::TransferInfo {
+            mode: "usb",
+            requested_baud: requested,
+            selected_baud: None,
+        });
+        return Ok(flasher.take().unwrap());
+    }
+    if flasher.as_ref().unwrap().secure_download_mode() {
+        return Ok(flasher.take().unwrap());
+    }
+    let identity = chip.mac_address(flasher.as_mut().unwrap().connection())?;
+    let candidates = super::baud::candidates(
+        requested,
+        job.evidence.recovery_attempts,
+        job.evidence
+            .transfer
+            .as_ref()
+            .and_then(|transfer| transfer.selected_baud),
+    );
+    let directory = tempfile::tempdir()?;
+    let mut last_error = None;
+    for (index, rate) in candidates.into_iter().enumerate() {
+        job.check()?;
+        if index > 0 {
+            drop(flasher.take());
+            target.revalidate(&crate::devices::scan()?)?;
+            let mut next =
+                connect_base(board, target, chip, None, Some(Duration::from_secs(5)), job)?;
+            ensure!(
+                chip.mac_address(next.connection())? == identity,
+                crate::diagnostics::Remedy::new(
+                    "chip_mismatch",
+                    "The MCU changed during speed negotiation"
+                )
+            );
+            flasher = Some(next);
+        }
+        job.emit(
+            Stage::Connecting,
+            format!("Testing ESP transfer at {rate} baud"),
+            None,
+        );
+        let current = flasher.as_mut().unwrap();
+        let attempt = (|| -> Result<()> {
+            if rate != 115200 {
+                current.change_baud(rate)?;
+            }
+            if requested.is_none() {
+                current.read_flash(
+                    0,
+                    super::baud::PROBE_BYTES,
+                    4096,
+                    1,
+                    directory.path().join("probe.bin"),
+                )?;
+            }
+            Ok(())
+        })();
+        match attempt {
+            Ok(()) => {
+                job.evidence.transfer = Some(super::TransferInfo {
+                    mode: if requested.is_some() { "fixed" } else { "auto" },
+                    requested_baud: requested,
+                    selected_baud: Some(rate),
+                });
+                return Ok(flasher.take().unwrap());
+            }
+            Err(error) => {
+                job.check()?;
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("No usable ESP transfer speed")))
+}
+
+pub(super) fn extract(
+    board: &Board,
+    target: &Device,
+    baud: Option<u32>,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
     if board.mcu == "esp8266" {
-        return super::esp8266::extract(board, target, job);
+        return super::esp8266::extract(board, target, baud, job);
     }
     let chip = board.mcu.parse::<Chip>()?;
     let mut flasher = connect_flasher(
         board,
         target,
         chip,
-        None,
+        baud,
         Some(Duration::from_secs(30)),
         job,
     )?;
@@ -76,7 +187,7 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
     flasher.set_flash_size(size);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("chunk.bin");
-    super::extract::read_range(
+    let data = super::extract::read_range(
         board.flash_start..size.size(),
         65536,
         job,
@@ -85,7 +196,11 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
             std::fs::File::open(&path)?.read_exact(data)?;
             Ok(())
         },
-    )
+    )?;
+    job.evidence.chip_identity = Some(format!("{chip}, {} bytes detected flash", size.size()));
+    job.evidence.bytes_verified = data.len() as u64;
+    job.evidence.verification_method = Some("espflash-readback-md5".into());
+    Ok(data)
 }
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
@@ -163,53 +278,111 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         job.evidence.verification_method = Some("blank-readback".into());
         return Ok(Verification::Verified);
     }
-    let mut aligned = Vec::new();
-    if plan.settings.erase == Erase::Page {
-        job.emit(
-            Stage::Connecting,
-            "Reading ESP erase sectors to preserve existing data",
-            None,
-        );
-        let directory = tempfile::tempdir()?;
-        for (_, range) in plan.board.controller().touched_sectors(
-            &plan.firmware.segments,
-            plan.board.flash_start,
-            plan.board.flash_end,
-        )? {
-            job.check()?;
-            ensure!(
-                range.end <= capacity,
-                "Erase exceeds detected flash capacity"
-            );
-            let path = directory.path().join("sector.bin");
-            flasher.read_flash(range.start, range.end - range.start, 4096, 1, path.clone())?;
-            let bytes = std::fs::read(path)?;
-            ensure!(
-                bytes.len() == (range.end - range.start) as usize,
-                "Incomplete preservation read"
-            );
-            let merged =
-                crate::controllers::preserve_sector(range.start, bytes, &plan.firmware.segments)?;
-            aligned.push((merged.address, merged.data));
-        }
+    let prepared = if let Some(prepared) = job.prepared("esp") {
+        prepared
     } else {
-        for segment in &plan.firmware.segments {
-            let mut bytes = segment.data.clone();
-            bytes.resize(bytes.len().next_multiple_of(4), 0xff);
-            ensure!(
-                segment.address as usize + bytes.len() <= capacity as usize,
-                "Firmware exceeds detected flash capacity"
+        let mut aligned = Vec::new();
+        if plan.settings.erase == Erase::Page {
+            job.emit(
+                Stage::Connecting,
+                "Reading ESP erase sectors to preserve existing data",
+                None,
             );
-            aligned.push((segment.address, bytes));
+            let directory = tempfile::tempdir()?;
+            for (_, range) in plan.board.controller().touched_sectors(
+                &plan.firmware.segments,
+                plan.board.flash_start,
+                plan.board.flash_end,
+            )? {
+                job.check()?;
+                ensure!(
+                    range.end <= capacity,
+                    "Erase exceeds detected flash capacity"
+                );
+                let path = directory.path().join("sector.bin");
+                let bytes = if crate::controllers::covers(&plan.firmware.segments, &range)? {
+                    vec![0xff; (range.end - range.start) as usize]
+                } else {
+                    flasher.read_flash(
+                        range.start,
+                        range.end - range.start,
+                        4096,
+                        1,
+                        path.clone(),
+                    )?;
+                    std::fs::read(path)?
+                };
+                ensure!(
+                    bytes.len() == (range.end - range.start) as usize,
+                    "Incomplete preservation read"
+                );
+                let merged = crate::controllers::preserve_sector(
+                    range.start,
+                    bytes,
+                    &plan.firmware.segments,
+                )?;
+                aligned.push((merged.address, merged.data));
+            }
+        } else {
+            for segment in &plan.firmware.segments {
+                let mut bytes = segment.data.clone();
+                bytes.resize(bytes.len().next_multiple_of(4), 0xff);
+                ensure!(
+                    segment.address as usize + bytes.len() <= capacity as usize,
+                    "Firmware exceeds detected flash capacity"
+                );
+                aligned.push((segment.address, bytes));
+            }
         }
-    }
+        let prepared = crate::controllers::coalesce(
+            aligned
+                .into_iter()
+                .map(|(address, data)| crate::firmware::Segment { address, data })
+                .collect(),
+            65536,
+        )?;
+        job.remember("esp", &prepared);
+        prepared
+    };
+    let aligned: Vec<_> = prepared.into_iter().map(|s| (s.address, s.data)).collect();
+
     let segments: Vec<_> = aligned
         .iter()
         .map(|(address, bytes)| Segment::new(*address, bytes))
         .collect();
 
+    let mut already_written = false;
+    if job.evidence.recovery_attempts > 0
+        && (plan.settings.erase != Erase::Chip
+            || crate::controllers::covers(
+                &aligned
+                    .iter()
+                    .map(|(address, data)| crate::firmware::Segment {
+                        address: *address,
+                        data: data.clone(),
+                    })
+                    .collect::<Vec<_>>(),
+                &crate::firmware::Range {
+                    start: 0,
+                    end: capacity,
+                },
+            )?)
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("recovery.bin");
+        already_written = true;
+        for (address, bytes) in &aligned {
+            job.check()?;
+            flasher.read_flash(*address, bytes.len().try_into()?, 4096, 1, path.clone())?;
+            if std::fs::read(&path)? != *bytes {
+                already_written = false;
+                break;
+            }
+        }
+    }
     job.mutate()?;
-    if plan.settings.erase == Erase::Chip {
+    if plan.settings.erase == Erase::Chip && !already_written {
+        full_flash_bounds(plan.board, capacity)?;
         job.emit(Stage::Erasing, "Erasing ESP flash", None);
         flasher.erase_flash()?;
     }
@@ -220,6 +393,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         blocks: 1,
     };
     for segment in &segments {
+        if already_written {
+            break;
+        }
         progress.job.check()?;
         flasher.write_bins_to_flash(std::slice::from_ref(segment), &mut progress)?;
     }

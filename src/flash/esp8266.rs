@@ -340,7 +340,7 @@ fn read_flash(
         .try_into()?;
     ensure!(
         digest == Md5::digest(&data)[..],
-        "ESP8266 readback checksum mismatch"
+        super::recovery::ChecksumMismatch
     );
     Ok(data)
 }
@@ -379,6 +379,13 @@ fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>
         )?;
     }
     send(connection, Command::FlashEnd { reboot: false }, 0)
+}
+
+fn factory_identity(connection: &mut Connection) -> Result<[u32; 2]> {
+    Ok([
+        connection.read_reg(0x3ff0_0050)?,
+        connection.read_reg(0x3ff0_0054)?,
+    ])
 }
 
 fn connect_stub(
@@ -421,6 +428,12 @@ fn connect_stub(
         0,
     )?;
     let capacity = flash_capacity(&mut connection)?;
+    let mut identity = factory_identity(&mut connection)?
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    identity.extend(capacity.to_le_bytes());
+    job.confirm_identity("esp8266-identity", &identity)?;
     job.evidence.physical_flash_capacity = Some(capacity);
     send(
         &mut connection,
@@ -432,14 +445,19 @@ fn connect_stub(
     Ok((connection, capacity))
 }
 
-pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
-    let (mut connection, capacity) =
-        connect_stub(board, target, Some(Duration::from_secs(30)), job)?;
+pub(super) fn extract(
+    board: &Board,
+    target: &Device,
+    baud: Option<u32>,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
+    let (connection, capacity) = connect_stub(board, target, Some(Duration::from_secs(30)), job)?;
+    let mut connection = select_baud(board, target, connection, capacity, baud, job)?;
     ensure!(
         capacity <= board.flash_end,
         "Detected ESP8266 flash exceeds the profile's supported range"
     );
-    super::extract::read_range(
+    let data = super::extract::read_range(
         board.flash_start..capacity,
         65536,
         job,
@@ -452,25 +470,103 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
             )?);
             Ok(())
         },
-    )
+    )?;
+    job.evidence.bytes_verified = data.len() as u64;
+    job.evidence.verification_method = Some("esp8266-readback-md5".into());
+    Ok(data)
+}
+
+fn select_baud(
+    board: &Board,
+    target: &Device,
+    connection: Connection,
+    capacity: u32,
+    requested: Option<u32>,
+    job: &mut Job<'_>,
+) -> Result<Connection> {
+    let mut connection = Some(connection);
+    let identity = factory_identity(connection.as_mut().unwrap())?;
+    let candidates = super::baud::candidates(
+        requested,
+        job.evidence.recovery_attempts,
+        job.evidence
+            .transfer
+            .as_ref()
+            .and_then(|transfer| transfer.selected_baud),
+    );
+    let mut last_error = None;
+    for (index, rate) in candidates.into_iter().enumerate() {
+        job.check()?;
+        if index > 0 {
+            drop(connection.take());
+            target.revalidate(&crate::devices::scan()?)?;
+            let (mut next, detected_capacity) =
+                connect_stub(board, target, Some(Duration::from_secs(5)), job)?;
+            ensure!(
+                detected_capacity == capacity && factory_identity(&mut next)? == identity,
+                crate::diagnostics::Remedy::new(
+                    "chip_mismatch",
+                    "The MCU changed during speed negotiation"
+                )
+            );
+            connection = Some(next);
+        }
+        job.emit(
+            Stage::Connecting,
+            format!("Testing ESP8266 transfer at {rate} baud"),
+            None,
+        );
+        let current = connection.as_mut().unwrap();
+        let attempt = (|| -> Result<()> {
+            if rate != 115200 {
+                send(
+                    current,
+                    Command::ChangeBaudrate {
+                        new_baud: rate,
+                        prior_baud: 115200,
+                    },
+                    0,
+                )?;
+                current.set_baud(rate)?;
+                std::thread::sleep(Duration::from_millis(50));
+                current.flush()?;
+            }
+            // Fixed rates remain fixed; auto must qualify an actual checked transfer.
+            if requested.is_none() {
+                read_flash(current, 0, capacity.min(super::baud::PROBE_BYTES), job)?;
+            }
+            Ok(())
+        })();
+        match attempt {
+            Ok(()) => {
+                job.evidence.transfer = Some(super::TransferInfo {
+                    mode: if requested.is_some() { "fixed" } else { "auto" },
+                    requested_baud: requested,
+                    selected_baud: Some(rate),
+                });
+                return Ok(connection.take().unwrap());
+            }
+            Err(error) => {
+                job.check()?;
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("No usable ESP8266 baud rate")))
 }
 
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
-    let (mut connection, capacity) = connect_stub(plan.board, target, plan.settings.wait, job)?;
-    if let Some(baud) = plan.settings.baud.filter(|&baud| baud != 115200) {
-        send(
-            &mut connection,
-            Command::ChangeBaudrate {
-                new_baud: baud,
-                prior_baud: 115200,
-            },
-            0,
-        )?;
-        connection.set_baud(baud)?;
-        std::thread::sleep(Duration::from_millis(50));
-        connection.flush()?;
-    }
+    let (connection, capacity) = connect_stub(plan.board, target, plan.settings.wait, job)?;
+    let mut connection = select_baud(
+        plan.board,
+        target,
+        connection,
+        capacity,
+        plan.settings.baud,
+        job,
+    )?;
     if plan.erase_only.is_some() {
+        super::esp::full_flash_bounds(plan.board, capacity)?;
         job.mutate()?;
         job.emit(Stage::Erasing, "Erasing the full ESP8266 flash", None);
         send(&mut connection, Command::EraseFlash, capacity)?;
@@ -488,31 +584,62 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         return Ok(Verification::Verified);
     }
 
-    let sectors = plan.board.controller().erase_sectors(
-        &plan.firmware.segments,
-        0,
-        capacity,
-        plan.settings.erase == Erase::Chip,
-    )?;
-    let touched = plan
-        .board
-        .controller()
-        .touched_sectors(&plan.firmware.segments, 0, capacity)?;
-    let mut desired = Vec::with_capacity(touched.len());
-    for (_, range) in touched {
-        let length = range.end - range.start;
-        let original = if plan.settings.erase == Erase::Chip {
-            vec![0xff; length as usize]
-        } else {
-            read_flash(&mut connection, range.start, length, job)?
-        };
-        desired.push(crate::controllers::preserve_sector(
-            range.start,
-            original,
-            &plan.firmware.segments,
-        )?);
-    }
-    if plan.settings.erase == Erase::Chip {
+    let sectors = if plan.settings.erase == Erase::Chip {
+        super::esp::full_flash_bounds(plan.board, capacity)?;
+        plan.board.controller().physical_sectors(capacity)?
+    } else {
+        plan.board
+            .controller()
+            .touched_sectors(&plan.firmware.segments, 0, capacity)?
+    };
+    let desired = if let Some(desired) = job.prepared("esp8266") {
+        desired
+    } else {
+        let touched =
+            plan.board
+                .controller()
+                .touched_sectors(&plan.firmware.segments, 0, capacity)?;
+        let mut desired = Vec::with_capacity(touched.len());
+        for (_, range) in touched {
+            let length = range.end - range.start;
+            let original = if plan.settings.erase == Erase::Chip
+                || crate::controllers::covers(&plan.firmware.segments, &range)?
+            {
+                vec![0xff; length as usize]
+            } else {
+                read_flash(&mut connection, range.start, length, job)?
+            };
+            desired.push(crate::controllers::preserve_sector(
+                range.start,
+                original,
+                &plan.firmware.segments,
+            )?);
+        }
+        let desired = crate::controllers::coalesce(desired, 65536)?;
+        job.remember("esp8266", &desired);
+        desired
+    };
+    let already_written = job.evidence.recovery_attempts > 0
+        && (plan.settings.erase != Erase::Chip
+            || crate::controllers::covers(
+                &desired,
+                &crate::firmware::Range {
+                    start: 0,
+                    end: capacity,
+                },
+            )?)
+        && desired
+            .iter()
+            .try_fold(true, |matches, segment| -> Result<bool> {
+                Ok(matches
+                    && read_flash(
+                        &mut connection,
+                        segment.address,
+                        segment.data.len() as u32,
+                        job,
+                    )? == segment.data)
+            })?;
+    if plan.settings.erase == Erase::Chip && !already_written {
         ensure!(
             sectors
                 .last()
@@ -524,6 +651,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         send(&mut connection, Command::EraseFlash, capacity)?;
     }
     for segment in &desired {
+        if already_written {
+            break;
+        }
         write_flash(&mut connection, segment, job)?;
     }
     for segment in desired {

@@ -164,6 +164,7 @@ offset = 0
 flash_start = 0
 flash_end = 0x01000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/esp8266/"
 
 [[board]]
@@ -177,6 +178,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
@@ -190,6 +192,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
@@ -203,6 +206,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
@@ -216,6 +220,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
@@ -229,6 +234,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
@@ -242,6 +248,7 @@ baud = [115200]
 flash_start = 0
 flash_end = 0x02000000
 chip_erase = true
+erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]

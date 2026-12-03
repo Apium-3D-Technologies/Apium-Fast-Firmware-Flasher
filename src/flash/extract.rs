@@ -141,7 +141,7 @@ pub(crate) fn execute(
             Protocol::Swd | Protocol::Jtag => probe::extract(board, target, protocol, job),
             Protocol::Picoboot => pico::extract(board, target, job),
             Protocol::SamBa => sam::extract(board, target, job),
-            Protocol::Esp => esp::extract(board, target, job),
+            Protocol::Esp => esp::extract(board, target, None, job),
             Protocol::Avr109
             | Protocol::AvrProgrammer
             | Protocol::Stk500v1
