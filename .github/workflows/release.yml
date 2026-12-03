@@ -8,7 +8,37 @@ permissions:
   contents: read
 
 jobs:
+  winusb:
+    if: github.event.created
+    name: Build native offline WinUSB helper
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cmake -S resources/windows/winusb-helper -B target/winusb-helper -A x64
+      - run: cmake --build target/winusb-helper --config Release
+      - run: target/winusb-helper/Release/fff-winusb.exe --version
+      - name: Package corresponding libwdi source and licenses
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'libwdi-1.5.1-source.zip'
+          git -C target/winusb-helper/_deps/libwdi-src archive --format=zip --output=$source HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $source target/winusb-helper/Release/libwdi-source.zip
+          Copy-Item target/winusb-helper/_deps/libwdi-src/COPYING-LGPL target/winusb-helper/Release/libwdi-LICENSE.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winusb-inputs
+          path: |
+            target/winusb-helper/Release/fff-winusb.exe
+            target/winusb-helper/Release/libwdi-source.zip
+            target/winusb-helper/Release/libwdi-LICENSE.txt
+          if-no-files-found: error
+
   bundle:
+    needs: winusb
     if: github.event.created
     name: Build ${{ matrix.platform }} ${{ matrix.arch }}
     strategy:
@@ -83,6 +113,11 @@ jobs:
           printf '%s  %s\n' 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002' "$RUNNER_TEMP/$signer.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$signer.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$signer" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        if: matrix.platform == 'windows'
+        with:
+          name: winusb-inputs
+          path: ${{ runner.temp }}/fff-windows-drivers
       - name: Prepare approved Windows driver inputs
         if: matrix.platform == 'windows'
         env:
@@ -106,7 +141,9 @@ jobs:
               'https://catalog.s.download.windowsupdate.com/c/msdownload/update/driver/drvs/2024/12/d148221c-a849-4521-adab-75fe4eeaae9f_a88ef9d328c06688d2addaac6e1a501465c88326.cab'
             printf '%s  %s\n' 'e0ad5d1fbca18e20b3a7a6befacabdc7238c95a6adbffa53e1b24614f2674929' "$driver_dir/ch340.cab" | sha256sum --check
           fi
+          test -s "$driver_dir/fff-winusb.exe"
           echo "FFF_WINDOWS_DRIVER_DIR=$driver_dir" >> "$GITHUB_ENV"
+          echo "FFF_REQUIRE_WINUSB_HELPER=1" >> "$GITHUB_ENV"
       - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:

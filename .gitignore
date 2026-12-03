@@ -69,3 +69,6 @@
 !resources/windows/setup-bind.ps1
 !doc/resource/
 !doc/resource/apium_logo.png
+
+!resources/windows/winusb-helper/
+!resources/windows/winusb-helper/*

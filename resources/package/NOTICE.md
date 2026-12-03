@@ -37,3 +37,13 @@ The source checkout pins them in `Cargo.lock`.
 - MIT firmware crates include `usb-device` and `usbd-serial`. Dual MIT/Apache-2.0 crates include Embassy, `cortex-m`, `cortex-m-rt`, `embedded-hal`, `esp-hal`, `esp-bootloader-esp-idf`, and `smart-leds`. Exact versions are in `test-firmware/Cargo.lock`.
 - Kevin O'Connor and Klipper contributors provided GPL-3.0 SAM3X references. [USB FIFO](https://github.com/Klipper3d/klipper/blob/master/src/atsam/sam3_usb.c) · [Chip ID](https://github.com/Klipper3d/klipper/blob/master/src/atsam/chipid.c)
 - Board and protocol references include the [Arduino cores](https://github.com/arduino), [Raspberry Pi SDK](https://github.com/raspberrypi/pico-sdk), [UF2 specification](https://github.com/microsoft/uf2), [BOSSA](https://github.com/shumatech/BOSSA), [STMicroelectronics](https://www.st.com/), and [Microchip](https://www.microchip.com/).
+
+## Embedded Windows WinUSB installer
+
+Official Windows builds include libwdi 1.5.1, commit
+`9b23b82a2dd1cbffc16d46c212f92c6bf8c0c602`, under LGPL-3.0-or-later.
+The Windows bundle includes its license and corresponding source in
+`licenses/libwdi.txt` and `sources/winusb-helper/`. The FFF helper and its
+inbox-only build patch are available there for rebuilding or relinking against
+a modified libwdi. No proprietary kernel driver is distributed by this helper;
+it configures Microsoft's inbox WinUSB driver.

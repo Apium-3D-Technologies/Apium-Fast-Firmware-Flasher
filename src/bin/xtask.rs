@@ -941,6 +941,38 @@ impl Workspace {
             files.join("NOTICE.md"),
         )?;
         self.rust_notices(target, &licenses)?;
+        if target.contains("windows")
+            && let Some(directory) = std::env::var_os("FFF_WINDOWS_DRIVER_DIR")
+        {
+            let directory = PathBuf::from(directory);
+            let sources = files.join("sources/winusb-helper");
+            fs::create_dir_all(&sources)?;
+            for name in [
+                "CMakeLists.txt",
+                "config.h.in",
+                "main.c",
+                "patch-inbox.py",
+                "README.md",
+            ] {
+                fs::copy(
+                    self.root.join("resources/windows/winusb-helper").join(name),
+                    sources.join(name),
+                )?;
+            }
+            for (name, destination) in [
+                ("libwdi-source.zip", sources.join("libwdi-source.zip")),
+                ("libwdi-LICENSE.txt", licenses.join("libwdi.txt")),
+            ] {
+                if directory.join(name).is_file() {
+                    fs::copy(directory.join(name), destination)?;
+                } else {
+                    ensure!(
+                        std::env::var_os("FFF_REQUIRE_WINUSB_HELPER").is_none(),
+                        "Official Windows bundle lacks {name}"
+                    );
+                }
+            }
+        }
         let native_sources = files.join("sources/native-dependencies");
         fs::create_dir_all(&native_sources)?;
         for (name, artifact) in &self.manifest.dependencies {

@@ -32,6 +32,8 @@ use crate::{
     flash::{Progress, Stage},
 };
 
+const WINUSB_HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fff-winusb.exe"));
+
 const WINUSB_INF: &[u8] = include_bytes!("../../resources/windows/fff-winusb.inf");
 const WINUSB_CAT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fff-winusb.cat"));
 
@@ -99,7 +101,7 @@ impl Driver {
                         | ("ch340", Some(0x1a86), Some(0x7523 | 0x5523), _) => {
                             issue.transport == AccessTransport::Serial
                         }
-                        ("winusb", Some(0x2e8a), Some(0x0003), Some(1)) => {
+                        ("winusb", Some(0x2e8a), Some(0x0003 | 0x000f), Some(1)) => {
                             issue.transport == AccessTransport::Picoboot
                         }
                         ("winusb", Some(0x0483), Some(0xdf11), _) => {
@@ -420,6 +422,7 @@ pub(super) fn configure(
     progress: &Bar,
 ) -> Result<Vec<Step>> {
     let system = system_directory()?;
+    let helper_steps = configure_winusb(options, interactive, devices)?;
     let mut packages = BTreeMap::new();
     for (id, path) in &options.packages {
         ensure!(
@@ -442,9 +445,10 @@ pub(super) fn configure(
             )
         })
         .filter(|(driver, _, instances, local)| {
-            !instances.is_empty()
-                || local.is_some()
-                || (options.prepare_all && (driver.cab.is_some() || driver.embedded()))
+            (driver.id != "winusb" || WINUSB_HELPER.is_empty())
+                && (!instances.is_empty()
+                    || local.is_some()
+                    || (options.prepare_all && (driver.cab.is_some() || driver.embedded())))
         })
         .collect();
     let setup_needed = drivers.iter().any(|(driver, in_store, instances, local)| {
@@ -474,7 +478,7 @@ pub(super) fn configure(
     if approved && options.unattended {
         ensure!(
             unsafe { IsUserAnAdmin() } != 0,
-            "Windows driver setup requires an administrator terminal when running with --nqa."
+            "Driver setup requires an administrator terminal in this output mode. Run PowerShell as Administrator: fff setup --yes --allow-download. Offline: fff setup --yes --offline. https://zadig.akeo.ie/"
         );
     }
     let needs_download = approved
@@ -496,7 +500,7 @@ pub(super) fn configure(
     };
     let mut infs = Vec::new();
     let mut affected = BTreeSet::new();
-    let mut steps = Vec::new();
+    let mut steps = helper_steps;
     for (driver, in_store, instances, local) in drivers {
         let step = if in_store {
             if approved {
@@ -612,4 +616,104 @@ pub(super) fn configure(
         steps.push(Step::new("device-access", status, message));
     }
     Ok(steps)
+}
+
+fn argument(value: &str) -> String {
+    // CommandLineToArgvW quoting, including trailing backslashes in paths.
+    let mut result = String::from("\"");
+    let mut slashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if ch == '"' {
+            result.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+        } else {
+            result.extend(std::iter::repeat_n('\\', slashes));
+        }
+        result.push(ch);
+        slashes = 0;
+    }
+    result.extend(std::iter::repeat_n('\\', slashes * 2));
+    result.push('"');
+    result
+}
+
+fn configure_winusb(options: &Options, interactive: bool, devices: &[Device]) -> Result<Vec<Step>> {
+    let instances = DRIVERS
+        .iter()
+        .find(|driver| driver.id == "winusb")
+        .unwrap()
+        .affected(devices);
+    if WINUSB_HELPER.is_empty() || instances.is_empty() {
+        return Ok(Vec::new());
+    }
+    if options.check {
+        return Ok(vec![Step::new(
+            "winusb",
+            "setup_available",
+            "Embedded inbox WinUSB installer available for the exact missing interface; run fff setup",
+        )]);
+    }
+    if !options.yes
+        && !(interactive
+            && ask(
+                "The selected ROM interface needs Microsoft's WinUSB driver.",
+                "Install WinUSB with administrator privileges",
+            )?)
+    {
+        return Ok(vec![Step::new(
+            "winusb",
+            "declined",
+            "Run fff setup to install WinUSB",
+        )]);
+    }
+    let admin = unsafe { IsUserAnAdmin() } != 0;
+    ensure!(
+        admin || (interactive && !options.unattended),
+        "WinUSB is missing. In an Administrator PowerShell run: fff setup --yes --offline. Then repeat this command. Manual fallback: https://zadig.akeo.ie/"
+    );
+    let directory = tempfile::tempdir()?;
+    let executable = directory.path().join("fff-winusb.exe");
+    fs::write(&executable, WINUSB_HELPER)?;
+    for (index, instance) in instances.iter().enumerate() {
+        let output = directory.path().join(format!("package-{index}"));
+        let code = if admin {
+            use std::os::windows::process::CommandExt;
+            let installed = Command::new(&executable)
+                .arg(instance)
+                .arg(&output)
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .output()?;
+            ensure!(
+                installed.status.success(),
+                "WinUSB installer failed: {}",
+                String::from_utf8_lossy(&installed.stderr).trim()
+            );
+            installed
+                .status
+                .code()
+                .context("WinUSB installer did not return an exit code")? as u32
+        } else {
+            run_elevated(
+                &executable,
+                &format!(
+                    "{} {}",
+                    argument(instance),
+                    argument(&output.to_string_lossy())
+                ),
+            )?
+        };
+        ensure!(
+            code == 0,
+            "Windows could not configure WinUSB (exit {code}). Run fff setup --check; manual installer: https://zadig.akeo.ie/"
+        );
+    }
+    Ok(vec![Step::new(
+        "winusb",
+        "configured",
+        "WinUSB package installed for the selected missing interfaces; device access will be rechecked",
+    )])
 }

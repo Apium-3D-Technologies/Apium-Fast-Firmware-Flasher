@@ -63,23 +63,23 @@ fn classify(
         (0x2e8a, 0x000f, Some(1)) => (
             "Pico 2 BOOTSEL",
             AccessTransport::Picoboot,
-            "Check the WinUSB binding of the Pico 2 vendor interface (2E8A:000F MI_01) and run fff setup --check. A mounted BOOTSEL drive can receive a matching UF2.",
+            "Official FFF builds can prepare WinUSB automatically. For unattended use, run fff setup --yes --offline in an Administrator PowerShell. Manual fallback: https://zadig.akeo.ie/; select 2E8A:000F MI_01 and keep the storage interface intact.",
         ),
         (0x2e8a, 0x0003, Some(1)) => (
             "Pico BOOTSEL",
             AccessTransport::Picoboot,
-            "Picoboot needs WinUSB. Open Zadig (https://zadig.akeo.ie/), enable Options > List All Devices, select RP2 Boot (Interface 1), verify 2E8A:0003 MI_01 and install WinUSB on that interface. Keep the USB storage interface intact. Run fff setup --check to verify.",
+            "Picoboot needs WinUSB. Official FFF builds prepare it automatically during an active operation. For unattended use, run fff setup --yes --offline in an Administrator PowerShell. Manual fallback: Zadig (https://zadig.akeo.ie/), Options > List All Devices, RP2 Boot (Interface 1), 2E8A:0003 MI_01. Keep the USB storage interface intact.",
         ),
         (0x0483, 0xdf11, _) => (
             "STM32 ROM DFU",
             AccessTransport::DirectUsb,
-            "The STM32 DFU interface requires a compatible USB driver. Install the STM32CubeProgrammer DFU driver for 0483:DF11, then run fff setup --check.",
+            "The STM32 ROM DFU interface needs WinUSB. Official FFF builds can prepare it automatically. For unattended use, run fff setup --yes --offline in an Administrator PowerShell. Manual fallback: https://zadig.akeo.ie/ for 0483:DF11; keep unrelated interfaces intact.",
         ),
         _ if bridge.is_some() => (
             bridge.expect("matched a USB bridge").2,
             AccessTransport::Serial,
             if code == 28 {
-                "The USB-UART adapter has no COM port. Run fff setup to install its driver."
+                "The USB-UART adapter has no COM port. FFF can prepare its known driver during an active operation. For unattended use, run fff setup --yes --allow-download in an Administrator PowerShell. Manufacturer links: https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers or https://www.wch-ic.com/downloads/CH341SER_EXE.html."
             } else {
                 "The USB adapter has a Windows device problem. Run fff setup to check the driver."
             },

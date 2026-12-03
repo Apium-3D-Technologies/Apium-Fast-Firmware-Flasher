@@ -5,8 +5,14 @@ fn main() {
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if windows {
         println!("cargo:rerun-if-env-changed=FFF_WINDOWS_DRIVER_DIR");
+        println!("cargo:rerun-if-env-changed=FFF_REQUIRE_WINUSB_HELPER");
         let directory = env::var_os("FFF_WINDOWS_DRIVER_DIR").map(PathBuf::from);
-        for name in ["cp210x.cab", "ch340.cab", "fff-winusb.cat"] {
+        for name in [
+            "cp210x.cab",
+            "ch340.cab",
+            "fff-winusb.cat",
+            "fff-winusb.exe",
+        ] {
             let data = directory
                 .as_ref()
                 .map(|directory| {
@@ -21,6 +27,12 @@ fn main() {
                     }
                 })
                 .unwrap_or_default();
+            if name == "fff-winusb.exe" && env::var_os("FFF_REQUIRE_WINUSB_HELPER").is_some() {
+                assert!(
+                    !data.is_empty(),
+                    "Official Windows builds require the native WinUSB helper"
+                );
+            }
             fs::write(output.join(name), data).expect("Write embedded driver input");
         }
     }
