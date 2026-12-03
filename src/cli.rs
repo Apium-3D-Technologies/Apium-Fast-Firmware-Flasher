@@ -436,9 +436,9 @@ struct EraseArgs {
     /// Save the final JSON report to a new file.
     #[arg(long)]
     report: Option<PathBuf>,
-    /// Override the serial baud rate.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    baud: Option<u32>,
+    /// Transfer speed: auto (default) or a fixed positive baud rate.
+    #[arg(long, value_name = "AUTO|RATE")]
+    baud: Option<flash::BaudMode>,
     /// Wait for bootloader mode, in seconds, after automatic or manual entry.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     wait_for_bootloader: Option<u64>,
@@ -479,9 +479,9 @@ struct FlashArgs {
     /// Save the final JSON report to a new file.
     #[arg(long)]
     report: Option<PathBuf>,
-    /// Override the serial baud rate.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    baud: Option<u32>,
+    /// Transfer speed: auto (default) or a fixed positive baud rate.
+    #[arg(long, value_name = "AUTO|RATE")]
+    baud: Option<flash::BaudMode>,
     /// Absolute flash address for a raw binary.
     #[arg(long, value_name = "ADDRESS", value_parser = parse_address)]
     offset: Option<u32>,
@@ -567,6 +567,9 @@ struct ExtractArgs {
     /// Require a specific readback transport.
     #[arg(long, value_enum)]
     protocol: Option<Protocol>,
+    /// Transfer speed: auto (default) or a fixed positive baud rate.
+    #[arg(long, value_name = "AUTO|RATE")]
+    baud: Option<flash::BaudMode>,
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
     #[arg(long, requires = "port")]
     programmer: Option<String>,
@@ -1750,7 +1753,7 @@ fn erase_command(
             .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd)),
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
-        baud: args.baud,
+        baud: args.baud.and_then(flash::BaudMode::fixed),
         confirmed_erase: args.yes || !args.dry_run,
         allow_inactive_firmware: args.allow_inactive_firmware,
         allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
@@ -1972,7 +1975,7 @@ fn flash_command(
             .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd)),
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
-        baud: args.baud,
+        baud: args.baud.and_then(flash::BaudMode::fixed),
         erase: args.erase.unwrap_or_default(),
         confirmed_erase: args.yes
             || interactive_erase
@@ -2244,6 +2247,7 @@ fn extract_command(
             target,
             protocol,
             programmer: args.programmer,
+            baud: args.baud.and_then(flash::BaudMode::fixed),
             output: args.output,
         },
         &cancel,

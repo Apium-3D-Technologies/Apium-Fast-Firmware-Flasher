@@ -295,8 +295,13 @@ fn open_rom(target: &Device, baud: u32) -> Result<Box<dyn SerialPort>> {
     Ok(port)
 }
 
-pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
-    let mut port = open_rom(target, board.baud[0])?;
+pub(super) fn extract(
+    board: &Board,
+    target: &Device,
+    baud: Option<u32>,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
+    let mut port = open_rom(target, baud.unwrap_or(board.baud[0]))?;
     let (_, commands) = get_commands(port.as_mut())?;
     ensure!(
         [Command::GetId, Command::ReadMemory]

@@ -1418,3 +1418,26 @@ fn active_detection_and_inactive_firmware_require_explicit_intent() {
     );
     assert_eq!(check["result"]["ranges"][0]["end"], 0x7e00);
 }
+
+#[test]
+fn transfer_baud_accepts_auto_and_positive_rates_and_rejects_zero() {
+    for command in ["flash", "erase", "extract"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("--baud <AUTO|RATE>"));
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args([command, "--baud", "0", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args(["setup", "--check", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+}

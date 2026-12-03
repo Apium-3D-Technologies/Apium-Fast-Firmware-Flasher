@@ -215,10 +215,11 @@ pub(super) fn inspect(
             break;
         }
     }
-    bail!(
-        "Could not read the AVR signature. {} {diagnostic}",
+    Err(super::recovery::AvrFailure(format!(
+        "Could not read the AVR signature. {}\n{diagnostic}",
         board.instructions
-    )
+    ))
+    .into())
 }
 
 pub(super) fn controller_for_signature(signature: [u8; 3]) -> Option<&'static str> {
@@ -237,6 +238,7 @@ pub(super) fn extract(
     target: &Device,
     protocol: Protocol,
     programmer: Option<&str>,
+    requested_baud: Option<u32>,
     job: &mut Job<'_>,
 ) -> Result<Vec<u8>> {
     let helper = Helper::open()?;
@@ -255,7 +257,8 @@ pub(super) fn extract(
     };
     let mut diagnostic = String::new();
     let path = helper.directory.path().join("firmware.bin");
-    for baud in &board.baud {
+    let bauds = requested_baud.map_or_else(|| board.baud.clone(), |rate| vec![rate]);
+    for baud in &bauds {
         job.check()?;
         if path.exists() {
             fs::remove_file(&path)?;
@@ -296,6 +299,15 @@ pub(super) fn extract(
             if start != 0 {
                 bytes.drain(..start);
             }
+            job.evidence.transfer = Some(super::TransferInfo {
+                mode: if requested_baud.is_some() {
+                    "fixed"
+                } else {
+                    "profile"
+                },
+                requested_baud,
+                selected_baud: Some(*baud),
+            });
             return Ok(bytes);
         }
         diagnostic = session.output()?;
@@ -306,10 +318,11 @@ pub(super) fn extract(
             break;
         }
     }
-    bail!(
-        "Could not read AVR firmware. {} {diagnostic}",
+    Err(super::recovery::AvrFailure(format!(
+        "Could not read AVR firmware. {}\n{diagnostic}",
         board.instructions
-    )
+    ))
+    .into())
 }
 
 fn simulator_smoke_test() -> Result<()> {
@@ -399,7 +412,7 @@ fn simulator_smoke_test() -> Result<()> {
                 &seed,
             )?;
             command.args(["-A", "-T", "restore flash seed.hex:i"]);
-            session_arguments(&mut command, plan.protocol, erase, erase_only);
+            session_arguments(&mut command, plan.protocol, erase, erase_only, false);
             let cancel = Cancel::default();
             let mut progress = |_| {};
             let mut job = Job {
@@ -439,6 +452,7 @@ fn simulator_smoke_test() -> Result<()> {
                 File::create(helper.directory.path().join("firmware.hex"))?,
                 &segments,
             )?;
+            session.begin_transfer()?;
             fs::write(helper.directory.path().join(WRITE_APPROVAL), b"")?;
             session.close_input();
             ensure!(
@@ -582,6 +596,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 plan.protocol,
                 plan.settings.erase,
                 plan.erase_only.is_some(),
+                job.evidence.recovery_attempts > 0,
             );
             job.emit(
                 Stage::Connecting,
@@ -608,8 +623,18 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 }
                 continue;
             }
+            job.evidence.transfer = Some(super::TransferInfo {
+                mode: if plan.settings.baud.is_some() {
+                    "fixed"
+                } else {
+                    "profile"
+                },
+                requested_baud: plan.settings.baud,
+                selected_baud: Some(*baud),
+            });
             let signature = fs::read(helper.directory.path().join("identity.bin"))?;
             ensure!(signature.len() == 3, "Incomplete AVR signature");
+            job.confirm_identity("avr-identity", &signature)?;
             job.evidence.chip_identity = Some(format!(
                 "{} (AVR signature {:02x}{:02x}{:02x} verified)",
                 plan.board.mcu, signature[0], signature[1], signature[2]
@@ -622,38 +647,104 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                     Duration::from_secs(120),
                     job
                 )?,
-                "AVR preservation read failed. {}",
-                session.output()?
+                super::recovery::AvrFailure(format!(
+                    "AVR preservation read failed.\n{}",
+                    session.output()?
+                ))
             );
             let serial_erase = plan.erase_only.is_some() && super::erase::avr_serial(plan.protocol);
             let original = if serial_erase {
-                let bytes = fs::read(helper.directory.path().join("preserve.bin"))?;
-                ensure!(
-                    bytes.len() == plan.board.controller().flash_size as usize,
-                    "Incomplete AVR flash read before erase"
-                );
-                Some(bytes)
+                if let Some(cached) = job.prepared("avr-original") {
+                    Some(cached[0].data.clone())
+                } else {
+                    let bytes = fs::read(helper.directory.path().join("preserve.bin"))?;
+                    ensure!(
+                        bytes.len() == plan.board.controller().flash_size as usize,
+                        "Incomplete AVR flash read before erase"
+                    );
+                    job.remember(
+                        "avr-original",
+                        &[firmware::Segment {
+                            address: 0,
+                            data: bytes.clone(),
+                        }],
+                    );
+                    Some(bytes)
+                }
             } else {
                 None
             };
-            let segments = if serial_erase {
-                vec![application_erase_image(plan)?]
-            } else if plan.erase_only.is_some() {
-                Vec::new()
-            } else if plan.settings.erase == Erase::Page {
-                let original = fs::read(helper.directory.path().join("preserve.bin"))?;
-                preserved_pages(plan, &original)?
+            let segments = if let Some(cached) = job.prepared("avr") {
+                cached
             } else {
-                plan.firmware.segments.clone()
+                let segments = if serial_erase {
+                    vec![application_erase_image(plan)?]
+                } else if plan.erase_only.is_some() {
+                    Vec::new()
+                } else if plan.settings.erase == Erase::Page {
+                    let original = fs::read(helper.directory.path().join("preserve.bin"))?;
+                    preserved_pages(plan, &original)?
+                } else {
+                    plan.firmware.segments.clone()
+                };
+                job.remember("avr", &segments);
+                segments
             };
             let verified_bytes = segments
                 .iter()
                 .map(|segment| segment.data.len() as u64)
                 .sum();
+            if job.evidence.recovery_attempts > 0 {
+                let actual = fs::read(helper.directory.path().join("preserve.bin"))?;
+                if matches_desired(plan, &segments, &actual, original.as_deref())? {
+                    // Do not release the write barrier. Close the interrupted
+                    // programmer, then use a signature-only session for normal exit.
+                    session.terminate()?;
+                    drop(session);
+                    let mut recovery_board = (*plan.board).clone();
+                    recovery_board.baud = vec![*baud];
+                    ensure!(
+                        inspect(
+                            &recovery_board,
+                            target,
+                            plan.protocol,
+                            plan.settings.programmer.as_deref(),
+                            job
+                        )?
+                        .as_slice()
+                            == signature.as_slice(),
+                        crate::diagnostics::Remedy::new(
+                            "chip_mismatch",
+                            "AVR changed while recovering the programming session"
+                        )
+                    );
+                    job.evidence.bytes_verified = if plan.erase_only.is_some() {
+                        let range = plan.erase_range(None)?;
+                        u64::from(range.end - range.start)
+                    } else {
+                        verified_bytes
+                    };
+                    job.evidence.verification_method = Some(
+                        if plan.erase_only.is_some() {
+                            if plan.settings.allow_inactive_firmware {
+                                "inactive-image-readback"
+                            } else {
+                                "blank-readback"
+                            }
+                        } else {
+                            "avrdude-recovery-readback"
+                        }
+                        .into(),
+                    );
+                    job.evidence.restart_requested = plan.protocol != Protocol::AvrProgrammer;
+                    return Ok(Verification::Verified);
+                }
+            }
             let mut file = File::create(helper.directory.path().join("firmware.hex"))?;
             firmware::write_hex(&mut file, &segments)?;
             file.sync_all()?;
             drop(file);
+            session.begin_transfer()?;
             job.mutate()?;
             job.emit(
                 if plan.erase_only.is_some() {
@@ -674,8 +765,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             session.close_input();
             ensure!(
                 session.finish(Duration::from_secs(240), job)?,
-                "AVRDUDE failed. {}",
-                session.output()?
+                super::recovery::AvrFailure(format!("AVRDUDE failed. {}", session.output()?))
             );
             if plan.erase_only.is_some() {
                 let blank = fs::read(helper.directory.path().join("blank.bin"))?;
@@ -726,7 +816,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             return Err(anyhow::Error::new(crate::diagnostics::Remedy::boot(
                 &plan.board.instructions,
             ))
-            .context(format!("Could not synchronize with AVRDUDE. {last_error}")));
+            .context(super::recovery::AvrFailure(format!(
+                "Could not synchronize with AVRDUDE.\n{last_error}"
+            ))));
         }
         job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
         job.wait()?;
@@ -735,7 +827,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
 
 const WRITE_APPROVAL: &str = "write-approved.txt";
 
-fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, erase_only: bool) {
+fn session_arguments(
+    command: &mut Command,
+    protocol: Protocol,
+    erase: Erase,
+    erase_only: bool,
+    recovery_read: bool,
+) {
     let serial_erase = erase_only && super::erase::avr_serial(protocol);
     command.arg("-A");
     if protocol != Protocol::Jtag2Updi || erase == Erase::Chip || erase_only {
@@ -743,7 +841,7 @@ fn session_arguments(command: &mut Command, protocol: Protocol, erase: Erase, er
     }
 
     command.args(["-U", "signature:r:identity.bin:r"]);
-    if (erase == Erase::Page && !erase_only) || serial_erase {
+    if (erase == Erase::Page && !erase_only) || serial_erase || recovery_read {
         command.args(["-U", "flash:r:preserve.bin:r"]);
     }
     command.args(["-U", "signature:r:ready.bin:r", "-t"]);
@@ -779,6 +877,36 @@ fn application_erase_image(plan: &Prepared) -> Result<firmware::Segment> {
     })
 }
 
+fn matches_desired(
+    plan: &Prepared,
+    segments: &[firmware::Segment],
+    actual: &[u8],
+    original: Option<&[u8]>,
+) -> Result<bool> {
+    let controller = plan.board.controller();
+    ensure!(
+        actual.len() == controller.flash_size as usize,
+        "Incomplete recovery readback"
+    );
+    let mut expected = if plan.settings.erase == Erase::Chip {
+        vec![0xff; actual.len()]
+    } else {
+        original.unwrap_or(actual).to_vec()
+    };
+    for segment in segments {
+        let start = segment
+            .address
+            .checked_sub(controller.flash_start)
+            .context("Invalid cached AVR address")? as usize;
+        let end = start
+            .checked_add(segment.data.len())
+            .context("Cached AVR range overflow")?;
+        ensure!(end <= expected.len(), "Cached AVR range exceeds controller");
+        expected[start..end].copy_from_slice(&segment.data);
+    }
+    Ok(expected == actual)
+}
+
 fn preserved_pages(plan: &Prepared, original: &[u8]) -> Result<Vec<crate::firmware::Segment>> {
     let controller = plan.board.controller();
     plan.upload_erase_sectors()?
@@ -804,6 +932,7 @@ struct Session {
     stdin: Option<std::process::ChildStdin>,
     stdout: tempfile::NamedTempFile,
     stderr: tempfile::NamedTempFile,
+    progress_start: u64,
 }
 
 impl Session {
@@ -823,11 +952,19 @@ impl Session {
             child,
             stdout,
             stderr,
+            progress_start: 0,
         })
     }
 
     fn close_input(&mut self) {
         self.stdin.take();
+    }
+
+    fn begin_transfer(&mut self) -> Result<()> {
+        // The child is still at the terminal barrier. Preparation can contain
+        // completed Reading bars; they must never become upload progress.
+        self.progress_start = self.stderr.as_file().metadata()?.len();
+        Ok(())
     }
 
     fn terminate(&mut self) -> std::io::Result<()> {
@@ -892,19 +1029,10 @@ impl Session {
             if read_only {
                 job.check()?;
             }
-            if let Some(status) = self.child.try_wait()? {
-                if !status.success() {
-                    job.check()?;
-                }
-                return Ok(status.success());
-            }
-            if Instant::now() >= deadline {
-                self.terminate()?;
-                job.check()?;
-                bail!("AVRDUDE timed out");
-            }
+            let status = self.child.try_wait()?;
             if !read_only
-                && let Some(progress) = avr_progress(&read_tail(&self.stderr)?)
+                && let Some(progress) =
+                    avr_progress(&read_tail_from(&self.stderr, self.progress_start)?)
                 && last_progress != Some(progress)
             {
                 job.emit(
@@ -917,6 +1045,17 @@ impl Session {
                     Some(progress.1),
                 );
                 last_progress = Some(progress);
+            }
+            if let Some(status) = status {
+                if !status.success() {
+                    job.check()?;
+                }
+                return Ok(status.success());
+            }
+            if Instant::now() >= deadline {
+                self.terminate()?;
+                job.check()?;
+                bail!("AVRDUDE timed out");
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -940,34 +1079,174 @@ impl Drop for Session {
 }
 
 fn read_tail(file: &tempfile::NamedTempFile) -> Result<String> {
+    read_tail_from(file, 0)
+}
+
+fn read_tail_from(file: &tempfile::NamedTempFile, start: u64) -> Result<String> {
     let mut file = file.reopen()?;
     let length = file.metadata()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(8192)))?;
+    file.seek(SeekFrom::Start(start.max(length.saturating_sub(8192))))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn avr_progress(log: &str) -> Option<(Stage, f64)> {
-    log.rsplit(['\r', '\n']).find_map(|line| {
-        let line = line.trim();
-        let stage = if line.starts_with("Writing") {
-            Stage::Writing
-        } else if line.starts_with("Reading") || line.starts_with("Verifying") {
-            Stage::Verifying
-        } else {
-            return None;
+    let (stage, bar) = log.rsplit(['\r', '\n']).find_map(|line| {
+        let (heading, bar) = line.trim().split_once('|')?;
+        let stage = match heading.trim() {
+            "Writing" => Stage::Writing,
+            "Reading" | "Verifying" => Stage::Verifying,
+            _ => return None,
         };
-        let before = line.split_once('%')?.0;
-        let percent = before.split_whitespace().next_back()?.parse::<f64>().ok()?;
-        (percent.is_finite() && (0.0..=100.0).contains(&percent))
-            .then_some((stage, percent / 100.0))
-    })
+        Some((stage, bar))
+    })?;
+    let fraction = if let Some((_, detail)) = bar.split_once('|') {
+        let before = detail.split_once('%')?.0;
+        let percent = before.trim().parse::<f64>().ok()?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return None;
+        }
+        percent / 100.0
+    } else {
+        // With redirected stderr AVRDUDE appends one '#' per 2% and prints the
+        // numeric percentage only when the operation finishes. Use those real
+        // updates instead of waiting for the final 100% line.
+        let hashes = bar.bytes().filter(|&byte| byte == b'#').count();
+        if hashes > 50 || !bar.bytes().all(|byte| byte == b'#' || byte == b' ') {
+            return None;
+        }
+        hashes as f64 / 50.0
+    };
+    Some((stage, fraction))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_chip_recovery_checks_erased_gaps_and_serial_erase_keeps_protected_bytes() -> Result<()>
+    {
+        let board = crate::boards::get("arduino-nano-atmega328p")?;
+        let mut plan = Prepared {
+            board,
+            protocol: Protocol::Stk500v1,
+            device: None,
+            settings: super::super::Settings {
+                erase: Erase::Chip,
+                ..Default::default()
+            },
+            erase_only: None,
+            firmware: firmware::Firmware {
+                name: "recovery".into(),
+                segments: Vec::new(),
+                uf2: None,
+                source_sha256: None,
+            },
+        };
+        let segments = [firmware::Segment {
+            address: 0,
+            data: vec![0x42; 256],
+        }];
+        let mut actual = vec![0xff; board.controller().flash_size as usize];
+        actual[..256].fill(0x42);
+        assert!(matches_desired(&plan, &segments, &actual, None)?);
+        *actual.last_mut().unwrap() = 0;
+        assert!(!matches_desired(&plan, &segments, &actual, None)?);
+        plan.settings.erase = Erase::Page;
+        let original = actual.clone();
+        assert!(matches_desired(&plan, &segments, &actual, Some(&original))?);
+        *actual.last_mut().unwrap() = 0x99;
+        assert!(!matches_desired(
+            &plan,
+            &segments,
+            &actual,
+            Some(&original)
+        )?);
+        Ok(())
+    }
+
+    // A child process reproduces AVRDUDE's redirected output and stdin barrier
+    // without touching a board. Running the ignored test directly is harmless.
+    #[test]
+    #[ignore]
+    fn redirected_progress_worker() -> Result<()> {
+        use std::io::Write;
+
+        let Some(ready) = std::env::var_os("FFF_TEST_AVR_PROGRESS_READY") else {
+            return Ok(());
+        };
+        let mut stderr = std::io::stderr().lock();
+        writeln!(stderr, "Reading | {} | 100% 1.00s", "#".repeat(50))?;
+        stderr.flush()?;
+        fs::write(ready, b"ready")?;
+        std::io::stdin().read_to_end(&mut Vec::new())?;
+        thread::sleep(Duration::from_millis(150));
+        for heading in ["Writing", "Reading"] {
+            write!(stderr, "{heading} | ")?;
+            for _ in 0..50 {
+                stderr.flush()?;
+                thread::sleep(Duration::from_millis(10));
+                write!(stderr, "#")?;
+            }
+            writeln!(stderr, " | 100% 0.50s")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_reports_live_progress_without_reusing_completed_preparation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let ready = directory.path().join("ready.bin");
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--exact",
+                "flash::avr::tests::redirected_progress_worker",
+            ])
+            .env("FFF_TEST_AVR_PROGRESS_READY", &ready);
+        let mut session = Session::start(&mut command)?;
+        let mut progress = Vec::new();
+        let cancel = super::super::Cancel::default();
+        {
+            let mut job = Job {
+                cancel: &cancel,
+                progress: &mut |event| progress.push(event),
+                changed: false,
+                stage: None,
+                prepared: Default::default(),
+                evidence: Default::default(),
+            };
+            ensure!(session.wait_for_file(&ready, 5, Duration::from_secs(10), &job)?);
+            // No new log output yet: the completed preparation is excluded.
+            session.begin_transfer()?;
+            assert!(read_tail_from(&session.stderr, session.progress_start)?.is_empty());
+            session.close_input();
+            ensure!(session.finish(Duration::from_secs(10), &mut job)?);
+        }
+        assert_eq!(progress.first().unwrap().stage, Stage::Writing);
+        assert!(progress.first().unwrap().fraction.unwrap() < 1.0);
+        for stage in [Stage::Writing, Stage::Verifying] {
+            let fractions: Vec<_> = progress
+                .iter()
+                .filter(|event| event.stage == stage)
+                .filter_map(|event| event.fraction)
+                .collect();
+            assert!(
+                fractions
+                    .iter()
+                    .any(|fraction| (0.0..1.0).contains(fraction)),
+                "Missing live {stage:?} progress: {progress:?}"
+            );
+            assert!(fractions.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+        assert_eq!(progress.last().unwrap().stage, Stage::Verifying);
+        assert_eq!(progress.last().unwrap().fraction, Some(1.0));
+        Ok(())
+    }
 
     #[test]
     fn erase_and_write_are_queued_after_the_identity_barrier() {
@@ -978,6 +1257,7 @@ mod tests {
                 Protocol::AvrProgrammer,
                 Erase::Chip,
                 erase_only,
+                false,
             );
             let args = command
                 .get_args()
@@ -994,7 +1274,7 @@ mod tests {
             assert_eq!(args.contains(&"flash:r:blank.bin:r"), erase_only);
         }
         let mut command = Command::new("avrdude");
-        session_arguments(&mut command, Protocol::Jtag2Updi, Erase::Page, false);
+        session_arguments(&mut command, Protocol::Jtag2Updi, Erase::Page, false, false);
         let args = command
             .get_args()
             .map(|a| a.to_str().unwrap())
@@ -1005,7 +1285,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_avrdude_progress_without_inventing_percentages() {
+    fn parses_avrdude_progress_from_terminal_and_redirected_output() {
         assert_eq!(
             avr_progress("Writing | ####   | 25% 0.5s\rWriting | ###### | 50%"),
             Some((Stage::Writing, 0.5))
@@ -1014,8 +1294,17 @@ mod tests {
             avr_progress("Reading | ######## | 100% 1.2s"),
             Some((Stage::Verifying, 1.0))
         );
-        assert_eq!(avr_progress("Writing | ###"), None);
+        assert_eq!(avr_progress("Writing | ###"), Some((Stage::Writing, 0.06)));
+        assert_eq!(avr_progress("Writing | "), Some((Stage::Writing, 0.0)));
+        assert_eq!(avr_progress("Writing | ###?"), None);
+        assert_eq!(avr_progress(&format!("Writing | {}", "#".repeat(51))), None);
         assert_eq!(avr_progress("Writing | ### | NaN%"), None);
+        assert_eq!(
+            avr_progress(
+                "Writing | ################################################## | 100% 1.2s\nReading | #####"
+            ),
+            Some((Stage::Verifying, 0.1))
+        );
     }
 }
 

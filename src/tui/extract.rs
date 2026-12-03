@@ -61,6 +61,7 @@ impl App {
             target,
             protocol,
             programmer: self.settings.programmer.clone(),
+            baud: self.settings.baud,
             output,
         };
         let operation = self.begin_operation();

@@ -43,6 +43,7 @@ pub(crate) struct Plan {
     pub target: Device,
     pub protocol: Protocol,
     pub programmer: Option<String>,
+    pub baud: Option<u32>,
     pub output: PathBuf,
 }
 
@@ -99,8 +100,23 @@ pub(crate) fn execute(
         target,
         protocol,
         programmer,
+        baud,
         output,
     } = plan;
+    ensure!(
+        baud.is_none()
+            || matches!(
+                protocol,
+                Protocol::Esp
+                    | Protocol::Avr109
+                    | Protocol::AvrProgrammer
+                    | Protocol::Stk500v1
+                    | Protocol::Stk500v2
+                    | Protocol::Jtag2Updi
+                    | Protocol::Stm32Uart
+            ),
+        "This extraction transport has no baud rate"
+    );
     let mut file = tempfile::NamedTempFile::new_in(destination_parent(&output)?)
         .context("Could not create a temporary firmware file in the selected folder")?;
     let _lock = lock_target(&target, protocol)?;
@@ -136,18 +152,18 @@ pub(crate) fn execute(
         &target,
         &mut job,
         |target, job| match protocol {
-            Protocol::Stm32Uart => uart::extract(board, target, job),
+            Protocol::Stm32Uart => uart::extract(board, target, baud, job),
             Protocol::Stm32Dfu => dfu::extract(board, target, job),
             Protocol::Swd | Protocol::Jtag => probe::extract(board, target, protocol, job),
             Protocol::Picoboot => pico::extract(board, target, job),
             Protocol::SamBa => sam::extract(board, target, job),
-            Protocol::Esp => esp::extract(board, target, None, job),
+            Protocol::Esp => esp::extract(board, target, baud, job),
             Protocol::Avr109
             | Protocol::AvrProgrammer
             | Protocol::Stk500v1
             | Protocol::Stk500v2
             | Protocol::Jtag2Updi => {
-                avr::extract(board, target, protocol, programmer.as_deref(), job)
+                avr::extract(board, target, protocol, programmer.as_deref(), baud, job)
             }
             Protocol::Uf2 => bail!("The UF2 drive does not provide firmware readback"),
         },
