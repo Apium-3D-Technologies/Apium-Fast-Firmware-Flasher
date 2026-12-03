@@ -19,7 +19,10 @@ Every image repeats three short pulses (150 ms) followed by three long pulses
 (600 ms). The LED is off for 200 ms between pulses, 600 ms between the short and
 long groups, and 1000 ms before the pattern repeats. The console sends
 `LED ON` and `LED OFF` when the LED changes state. Set the serial monitor to
-38400 baud, 8N1.
+38400 baud, 8N1. A boot emits `FFF START`, and each LED transition includes
+`FFF STATUS seq=XXXXXXXX` (an eight-digit hexadecimal counter). A reset restarts
+the counter at zero; a continuously increasing counter distinguishes a running
+application from an old buffered message.
 
 ```sh
 fff monitor --port COM4 --baud 38400
@@ -33,7 +36,8 @@ fff monitor --port COM4 --baud 38400
 | RP2040 and RP2350 fixtures | Native USB CDC alongside the Pico reset interface |
 | Nucleo F446RE | ST-LINK virtual COM port, USART2 TX on PA2 |
 | Blue Pill, Black Pill and Octopus F446 | USART1 TX on PA9 through a 3.3 V USB-to-TTL adapter |
-| ESP32, ESP32-S2/S3, ESP32-C3/C6/H2, ESP8266 | UART0 through the onboard bridge where fitted, or a 3.3 V USB-to-TTL adapter |
+| ESP32, ESP32-S2, ESP8266 | UART0 through the onboard bridge where fitted, or a 3.3 V USB-to-TTL adapter |
+| ESP32-C3/C6/H2/S3 | UART0 and native USB Serial/JTAG; USB output never blocks without a host |
 
 For adapter connections, connect the board's TX to the adapter's RX and connect
 GND to GND. Match the adapter's logic level to the board. The ESP UART0 TX pin

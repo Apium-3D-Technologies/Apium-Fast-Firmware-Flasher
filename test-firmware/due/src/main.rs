@@ -41,7 +41,9 @@ fn main() -> ! {
     let mut pulse = 0;
     let mut led_on = false;
     let mut pending = None;
-    let mut uart_pending = &[][..];
+    let mut frame = pattern::frame(false, 0);
+    let mut sequence = 0u32;
+    let mut uart_offset = 0usize;
     let mut packet = [0u8; 64];
     loop {
         device.poll(&mut [&mut cdc]);
@@ -61,15 +63,16 @@ fn main() -> ! {
                 pulse = (pulse + 1) % pattern::PULSES.len();
                 off_ms
             };
-            let message = pattern::message(led_on);
-            uart_pending = message;
-            pending = Some(message);
+            frame = pattern::frame(led_on, sequence);
+            sequence = sequence.wrapping_add(1);
+            uart_offset = 0;
+            pending = Some(());
         }
-        uart_pending = hardware::console_send(uart_pending);
+        let message = frame.as_bytes();
+        let remaining = hardware::console_send(&message[uart_offset..]);
+        uart_offset = message.len() - remaining.len();
         if device.state() == UsbDeviceState::Configured {
-            if let Some(message) = pending
-                && cdc.write_packet(message).is_ok()
-            {
+            if pending.is_some() && cdc.write_packet(message).is_ok() {
                 pending = None;
             }
         } else {

@@ -370,11 +370,36 @@ impl Connection {
             MonitorParity::Odd => Parity::Odd,
         })
         .flow_control(FlowControl::None)
-        .dtr_on_open(options.dtr)
+        .dtr_on_open(false)
         .open()
         .with_context(|| format!("Waiting for port {}", path.display()))?;
         port.write_request_to_send(options.rts)
             .with_context(|| format!("Could not set RTS on {}", path.display()))?;
+        // Discard programming replies before asserting reset. Never purge after
+        // DTR: the first application messages are part of the monitor output.
+        if options.dtr {
+            // USB bridges can deliver packets sampled at the programming baud
+            // after SetLineCoding/clear has returned. Drain only before the
+            // requested reset edge; all subsequent boot output is retained.
+            port.set_timeout(Duration::from_millis(20))?;
+            let deadline = Instant::now() + Duration::from_millis(120);
+            let mut stale = [0; 1024];
+            while Instant::now() < deadline {
+                match port.read(&mut stale) {
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                        ) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            port.set_timeout(Duration::from_millis(100))?;
+            port.clear(ClearBuffer::Input)?;
+            port.write_data_terminal_ready(true)
+                .with_context(|| format!("Could not set DTR on {}", path.display()))?;
+        }
         Ok(Self {
             port,
             path: path.to_owned(),

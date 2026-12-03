@@ -43,13 +43,20 @@ fn main() -> ! {
     #[cfg(not(feature = "nucleo"))]
     let mut serial = UartTx::new_blocking(p.USART1, p.PA9, config).unwrap();
     let mut delay = Delay;
+    let mut sequence = 0u32;
     loop {
         for (on_ms, off_ms) in pattern::PULSES {
             led.set_level(on);
-            serial.blocking_write(pattern::message(true)).unwrap();
+            serial
+                .blocking_write(pattern::frame(true, sequence).as_bytes())
+                .unwrap();
+            sequence = sequence.wrapping_add(1);
             delay.delay_ms(on_ms);
             led.set_level(off);
-            serial.blocking_write(pattern::message(false)).unwrap();
+            serial
+                .blocking_write(pattern::frame(false, sequence).as_bytes())
+                .unwrap();
+            sequence = sequence.wrapping_add(1);
             delay.delay_ms(off_ms);
         }
     }

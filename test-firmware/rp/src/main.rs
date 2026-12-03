@@ -27,13 +27,16 @@ fn main() -> ! {
     let mut led = Output::new(pin, Level::Low);
     let console = usb::Console::default();
     usb::run(p.USB, &console, async {
+        let mut sequence = 0u32;
         loop {
             for (on_ms, off_ms) in pattern::PULSES {
                 led.set_high();
-                console.set(Some(pattern::message(true)));
+                console.set(Some(pattern::frame(true, sequence)));
+                sequence = sequence.wrapping_add(1);
                 Timer::after_millis(on_ms.into()).await;
                 led.set_low();
-                console.set(Some(pattern::message(false)));
+                console.set(Some(pattern::frame(false, sequence)));
+                sequence = sequence.wrapping_add(1);
                 Timer::after_millis(off_ms.into()).await;
             }
         }
@@ -67,13 +70,16 @@ fn main() -> ! {
     );
     let console = usb::Console::default();
     usb::run(p.USB, &console, async {
+        let mut sequence = 0u32;
         loop {
             for (on_ms, off_ms) in pattern::PULSES {
                 led.write(&[RGB8::new(12, 0, 0)]).await;
-                console.set(Some(pattern::message(true)));
+                console.set(Some(pattern::frame(true, sequence)));
+                sequence = sequence.wrapping_add(1);
                 Timer::after_millis(on_ms.into()).await;
                 led.write(&[RGB8::new(0, 0, 0)]).await;
-                console.set(Some(pattern::message(false)));
+                console.set(Some(pattern::frame(false, sequence)));
+                sequence = sequence.wrapping_add(1);
                 Timer::after_millis(off_ms.into()).await;
             }
         }

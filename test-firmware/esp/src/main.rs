@@ -34,11 +34,36 @@ fn main() -> ! {
         .unwrap()
         .with_tx(tx);
     let delay = Delay::new();
+    #[cfg(any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32h2",
+        feature = "esp32s3"
+    ))]
+    let mut usb = esp_hal::usb::usb_serial_jtag::UsbSerialJtag::new(p.USB_DEVICE);
+    let mut sequence = 0u32;
     loop {
         for (on_ms, off_ms) in pattern::PULSES {
             for (on, duration) in [(true, on_ms), (false, off_ms)] {
                 led.set_level(if on { Level::High } else { Level::Low });
-                let mut pending = pattern::message(on);
+                let packet = pattern::frame(on, sequence);
+                sequence = sequence.wrapping_add(1);
+                let mut pending = packet.as_bytes();
+                #[cfg(any(
+                    feature = "esp32c3",
+                    feature = "esp32c6",
+                    feature = "esp32h2",
+                    feature = "esp32s3"
+                ))]
+                {
+                    // A missing/disconnected USB host must never stop the LED or UART.
+                    for &byte in pending {
+                        if usb.write_byte_nb(byte).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = usb.flush_tx_nb();
+                }
                 while !pending.is_empty() {
                     let sent = serial.write(pending).unwrap();
                     pending = &pending[sent..];

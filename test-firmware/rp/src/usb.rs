@@ -40,7 +40,7 @@ impl Handler for Reset<'_> {
     }
 }
 
-pub type Console = Cell<Option<&'static [u8]>>;
+pub type Console = Cell<Option<crate::pattern::Frame>>;
 
 pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! {
     #[cfg(feature = "pico")]
@@ -125,7 +125,7 @@ pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! 
             loop {
                 Timer::after_millis(2).await;
                 if let Some(message) = console.take()
-                    && tx.write_packet(message).await.is_err()
+                    && tx.write_packet(message.as_bytes()).await.is_err()
                 {
                     break;
                 }
