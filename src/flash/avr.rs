@@ -176,7 +176,7 @@ pub(super) fn inspect(
         super::recovery::caterina(board, None, target, job)?
     } else {
         if protocol == Protocol::Jtag2Updi {
-            super::touch_1200(target.serial_path()?)?;
+            super::touch_nano_every(target.serial_path()?, job)?;
         }
         target.clone()
     };
@@ -273,7 +273,7 @@ pub(super) fn extract(
             .arg(target.serial_path()?)
             .args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
         if protocol == Protocol::Jtag2Updi {
-            super::touch_1200(target.serial_path()?)?;
+            super::touch_nano_every(target.serial_path()?, job)?;
         }
         job.emit(
             Stage::Reading,
@@ -572,7 +572,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 ])
                 .arg(port);
             if plan.protocol == Protocol::Jtag2Updi {
-                super::touch_1200(port)?;
+                super::touch_nano_every(port, job)?;
             }
             session_arguments(
                 &mut command,
@@ -829,6 +829,22 @@ impl Session {
 
     fn terminate(&mut self) -> std::io::Result<()> {
         self.child.kill()?;
+        #[cfg(windows)]
+        {
+            // TerminateProcess is asynchronous. A stuck USB driver can keep a
+            // killed process alive; never wait indefinitely for its I/O cleanup.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while self.child.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "AVRDUDE termination is waiting for the Windows USB driver",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+        #[cfg(not(windows))]
         self.child.wait()?;
         Ok(())
     }

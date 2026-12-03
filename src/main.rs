@@ -1,4 +1,23 @@
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            fff::flash::SERIAL_TOUCH_WORKER_ARGUMENT,
+        ))
+    {
+        return match std::env::args_os().nth(2) {
+            Some(path) if std::env::args_os().len() == 3 => {
+                match fff::flash::serial_touch_worker(std::path::Path::new(&path)) {
+                    Ok(()) => std::process::ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("{error:#}");
+                        std::process::ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => std::process::ExitCode::FAILURE,
+        };
+    }
     if std::env::args_os().len() == 2
         && std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new(fff::manpages::WORKER_ARGUMENT))

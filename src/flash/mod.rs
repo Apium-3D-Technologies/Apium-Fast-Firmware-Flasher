@@ -24,8 +24,15 @@ pub(crate) use sam::klipper::{
     board_name as klipper_board_name, product_name as klipper_product_name,
     rename as rename_klipper,
 };
+#[cfg(windows)]
+mod serial_touch;
 mod uart;
 mod uf2;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use serial_touch::{
+    WORKER_ARGUMENT as SERIAL_TOUCH_WORKER_ARGUMENT, worker as serial_touch_worker,
+};
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -666,6 +673,17 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
 
 fn touch_1200(path: &Path) -> Result<()> {
     touch_baud(path, 1200)
+}
+
+// Nano Every switches its USB bridge to UPDI while dropping DTR. On Windows,
+// even opening/configuring/closing that port can block outside COMMTIMEOUTS.
+fn touch_nano_every(path: &Path, job: &Job<'_>) -> Result<()> {
+    job.check()?;
+    #[cfg(windows)]
+    serial_touch::execute(path, job)?;
+    #[cfg(not(windows))]
+    touch_1200(path)?;
+    job.check()
 }
 
 fn touch_baud(path: &Path, baud: u32) -> Result<()> {

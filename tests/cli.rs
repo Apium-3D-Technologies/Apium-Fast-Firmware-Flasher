@@ -3,6 +3,25 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+#[cfg(windows)]
+fn serial_touch_worker_returns_errors_without_starting_background_maintenance() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .args([
+            "--__fff-touch-nano-every",
+            "fff-nonexistent-serial-touch-test-port",
+        ])
+        .env("LOCALAPPDATA", directory.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+    assert!(!directory.path().join("fff/man").exists());
+}
+
+
+#[test]
 fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     use std::{
         fs,
