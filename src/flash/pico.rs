@@ -672,6 +672,7 @@ mod tests {
             progress: &mut progress,
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Evidence::default(),
         };
         let mut io = memory();
@@ -705,6 +706,7 @@ mod tests {
             progress: &mut progress,
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Evidence::default(),
         };
         let image = [Segment {
@@ -743,6 +745,7 @@ mod tests {
             progress: &mut progress,
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let range = crate::firmware::Range {

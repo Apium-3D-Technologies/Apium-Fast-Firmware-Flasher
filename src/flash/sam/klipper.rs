@@ -35,6 +35,7 @@ pub(crate) fn rename(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     with_rom(&target, &mut job, |monitor, _, job| {

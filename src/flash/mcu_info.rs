@@ -332,6 +332,7 @@ pub(crate) fn inspect(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     job.check()?;
@@ -442,7 +443,7 @@ pub(super) fn enter_bootsel(target: &Device, board: &Board, job: &mut Job<'_>) -
         "Waiting for the selected Pico in BOOTSEL",
         None,
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         job.wait()?;
         if let Some(endpoint) =

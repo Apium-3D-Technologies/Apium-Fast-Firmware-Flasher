@@ -583,6 +583,7 @@ mod tests {
                 progress: &mut |_| {},
                 changed: false,
                 stage: None,
+                prepared: Default::default(),
                 evidence: Default::default(),
             };
             let mut report = Report::new(&Device::default(), board.protocol, Some(board));
@@ -612,6 +613,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let mut command = helper.command();
@@ -642,6 +644,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let mut report = Report::new(&Device::default(), Protocol::Avr109, None);
@@ -695,6 +698,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let mut report = Report::new(&Device::default(), Protocol::Stk500v2, None);

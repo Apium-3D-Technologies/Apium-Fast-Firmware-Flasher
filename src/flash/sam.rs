@@ -83,12 +83,33 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
         crate::diagnostics::Remedy::new("read_transport_required", "No active SAM-BA connection. To read installed Due firmware, connect an external SWD probe and select it in Extract Firmware. The normal USB bootloader entry erases flash."),
     )?;
     monitor.check_chip()?;
-    super::extract::read_range(
+    let uid = monitor.read_uid(job)?;
+    job.confirm_identity("sam-identity", uid.as_bytes())?;
+    job.evidence.chip_identity = Some(format!("SAM3X8E UID {uid}"));
+    let data = super::extract::read_range(
         board.flash_start..board.flash_end,
         PAGE_SIZE,
         job,
         |address, data, _| monitor.read_bytes(address, data),
-    )
+    )?;
+    ensure!(
+        monitor.read_uid(job)? == uid,
+        crate::diagnostics::Remedy::new(
+            "read_inconsistent",
+            "Due identity changed during extraction; no file saved"
+        )
+    );
+    monitor.check_chip()?;
+    job.evidence.verification_method = Some(
+        if monitor.word_reads {
+            "sam-ba-checked-words"
+        } else {
+            "sam-ba-cross-checked-bulk"
+        }
+        .into(),
+    );
+    job.evidence.bytes_verified = data.len() as u64;
+    Ok(data)
 }
 
 pub(super) fn read_chip_registers(
@@ -743,6 +764,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let mut due = monitor(&[1, 0, 0x04030201, 0x08070605, 0x0c0b0a09, 0x100f0e0d, 1]);

@@ -304,6 +304,7 @@ pub fn execute_erase(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     let result = (|| -> Result<EraseReport> {
@@ -402,7 +403,7 @@ pub fn execute_erase(
         ),
         last_stage: job.stage,
         flash_may_have_changed: job.changed,
-        evidence: std::mem::take(&mut job.evidence),
+        evidence: Box::new(std::mem::take(&mut job.evidence)),
     })
 }
 

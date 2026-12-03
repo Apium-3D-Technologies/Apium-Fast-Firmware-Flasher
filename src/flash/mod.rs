@@ -328,6 +328,25 @@ pub struct Evidence {
     pub physical_flash_capacity: Option<u32>,
     pub restart_requested: bool,
     pub application_observed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferInfo>,
+    pub recovery_attempts: u8,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<RecoveryEvent>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryEvent {
+    pub attempt: u8,
+    pub stage: Option<Stage>,
+    pub cause: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransferInfo {
+    pub mode: &'static str,
+    pub requested_baud: Option<u32>,
+    pub selected_baud: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -360,7 +379,7 @@ pub struct Failure {
     pub message: String,
     pub last_stage: Option<Stage>,
     pub flash_may_have_changed: bool,
-    pub evidence: Evidence,
+    pub evidence: Box<Evidence>,
 }
 
 struct Job<'a> {
@@ -369,9 +388,39 @@ struct Job<'a> {
     changed: bool,
     stage: Option<Stage>,
     evidence: Evidence,
+    prepared: std::collections::BTreeMap<&'static str, Vec<firmware::Segment>>,
 }
 
 impl Job<'_> {
+    fn prepared(&self, key: &'static str) -> Option<Vec<firmware::Segment>> {
+        self.prepared.get(key).cloned()
+    }
+
+    fn remember(&mut self, key: &'static str, data: &[firmware::Segment]) {
+        self.prepared.entry(key).or_insert_with(|| data.to_vec());
+    }
+
+    fn confirm_identity(&mut self, key: &'static str, identity: &[u8]) -> Result<()> {
+        if let Some(previous) = self.prepared(key) {
+            ensure!(
+                previous[0].data == identity,
+                crate::diagnostics::Remedy::new(
+                    "chip_mismatch",
+                    "Target identity or physical capacity changed; automatic recovery stopped"
+                )
+            );
+        } else {
+            self.remember(
+                key,
+                &[firmware::Segment {
+                    address: 0,
+                    data: identity.to_vec(),
+                }],
+            );
+        }
+        Ok(())
+    }
+
     fn emit(&mut self, stage: Stage, message: impl Into<String>, fraction: Option<f64>) {
         self.stage = Some(stage);
         (self.progress)(Progress {
@@ -417,6 +466,7 @@ pub fn execute(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     let mut plan = plan;
@@ -447,7 +497,7 @@ pub fn execute(
             } else if job.changed {
                 message.push_str(" The target may contain an incomplete firmware image. Re-enter the bootloader before retrying.");
             }
-            Failure { kind, message, remedy:crate::diagnostics::Remedy::for_error(&error).map(Box::new), last_stage:job.stage, flash_may_have_changed:job.changed, evidence:std::mem::take(&mut job.evidence) }
+            Failure { kind, message, remedy:crate::diagnostics::Remedy::for_error(&error).map(Box::new), last_stage:job.stage, flash_may_have_changed:job.changed, evidence:Box::new(std::mem::take(&mut job.evidence)) }
         })?;
         if job.evidence.restart_requested
             && matches!(
@@ -540,7 +590,7 @@ fn target_failure(error: anyhow::Error) -> Failure {
         message: format!("{error:#}"),
         last_stage: Some(Stage::Connecting),
         flash_may_have_changed: false,
-        evidence: Evidence::default(),
+        evidence: Box::default(),
     }
 }
 
@@ -609,7 +659,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     let timeout = plan
         .settings
         .wait
-        .or(automatic.map(|_| Duration::from_secs(15)))
+        .or(automatic.map(|_| Duration::from_secs(30)))
         .ok_or_else(|| crate::diagnostics::Remedy::boot(&plan.board.instructions))?;
     if let Some(device) = automatic {
         job.check()?;

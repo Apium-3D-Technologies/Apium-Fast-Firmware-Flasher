@@ -116,6 +116,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Evidence::default(),
         };
         let mut command = blocked_worker();
@@ -139,6 +140,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Evidence::default(),
         };
         let start = Instant::now();
@@ -166,6 +168,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Evidence::default(),
         };
         let start = Instant::now();

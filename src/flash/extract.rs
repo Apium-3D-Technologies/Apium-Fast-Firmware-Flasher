@@ -54,6 +54,7 @@ pub(crate) struct Report {
     pub address: u32,
     pub bytes: u64,
     pub sha256: String,
+    pub evidence: Evidence,
 }
 
 pub(crate) fn destination_parent(output: &Path) -> Result<&Path> {
@@ -89,6 +90,7 @@ pub(crate) fn execute(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     job.check()?;
@@ -128,22 +130,28 @@ pub(crate) fn execute(
         target = mcu_info::enter_bootsel(&target, board, &mut job)?;
         target = crate::setup::prepare_active(&target)?;
     }
-    let data = match protocol {
-        Protocol::Stm32Uart => uart::extract(board, &target, &mut job),
-        Protocol::Stm32Dfu => dfu::extract(board, &target, &mut job),
-        Protocol::Swd | Protocol::Jtag => probe::extract(board, &target, protocol, &mut job),
-        Protocol::Picoboot => pico::extract(board, &target, &mut job),
-        Protocol::SamBa => sam::extract(board, &target, &mut job),
-        Protocol::Esp => esp::extract(board, &target, &mut job),
-        Protocol::Avr109
-        | Protocol::AvrProgrammer
-        | Protocol::Stk500v1
-        | Protocol::Stk500v2
-        | Protocol::Jtag2Updi => {
-            avr::extract(board, &target, protocol, programmer.as_deref(), &mut job)
-        }
-        Protocol::Uf2 => bail!("The UF2 drive does not provide firmware readback"),
-    }?;
+    let data = recovery::retry(
+        board,
+        protocol,
+        &target,
+        &mut job,
+        |target, job| match protocol {
+            Protocol::Stm32Uart => uart::extract(board, target, job),
+            Protocol::Stm32Dfu => dfu::extract(board, target, job),
+            Protocol::Swd | Protocol::Jtag => probe::extract(board, target, protocol, job),
+            Protocol::Picoboot => pico::extract(board, target, job),
+            Protocol::SamBa => sam::extract(board, target, job),
+            Protocol::Esp => esp::extract(board, target, job),
+            Protocol::Avr109
+            | Protocol::AvrProgrammer
+            | Protocol::Stk500v1
+            | Protocol::Stk500v2
+            | Protocol::Jtag2Updi => {
+                avr::extract(board, target, protocol, programmer.as_deref(), job)
+            }
+            Protocol::Uf2 => bail!("The UF2 drive does not provide firmware readback"),
+        },
+    )?;
     job.check()?;
     job.emit(Stage::Reading, "Saving firmware", Some(1.0));
     let sha256 = format!("{:x}", Sha256::digest(&data));
@@ -162,6 +170,7 @@ pub(crate) fn execute(
         address: board.flash_start,
         bytes: data.len() as u64,
         sha256,
+        evidence: job.evidence,
     })
 }
 

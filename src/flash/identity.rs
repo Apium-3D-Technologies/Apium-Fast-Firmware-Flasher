@@ -40,6 +40,7 @@ pub fn inspect(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     job.check()?;
@@ -70,7 +71,7 @@ pub fn inspect(
         } else {
             touch_1200(target.serial_path()?)?;
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         job.emit(
             Stage::WaitingForBootloader,
             "Waiting for the selected Pico in BOOTSEL",

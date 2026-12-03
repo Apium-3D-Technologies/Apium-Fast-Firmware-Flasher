@@ -66,6 +66,7 @@ pub(crate) fn enter_bootloader_for(
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     job.check()?;

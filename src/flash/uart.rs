@@ -536,6 +536,7 @@ mod tests {
             progress: &mut |_| {},
             changed: false,
             stage: None,
+            prepared: Default::default(),
             evidence: Default::default(),
         };
         let mut report = Report::new(&Device::default(), crate::boards::Protocol::Stm32Uart, None);

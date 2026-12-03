@@ -116,6 +116,7 @@ pub(super) fn reset_caterina(board: &crate::boards::Board, target: &Device) -> R
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: super::Evidence::default(),
     };
     let boot = super::recovery::caterina(board, None, target, &mut job)?;
@@ -406,6 +407,7 @@ fn simulator_smoke_test() -> Result<()> {
                 progress: &mut progress,
                 changed: false,
                 stage: None,
+                prepared: Default::default(),
                 evidence: Evidence::default(),
             };
             let mut session = Session::start(&mut command)?;
@@ -494,6 +496,7 @@ fn simulator_smoke_test() -> Result<()> {
         progress: &mut progress,
         changed: false,
         stage: None,
+        prepared: Default::default(),
         evidence: Evidence::default(),
     };
     let mut session = Session::start(&mut command)?;

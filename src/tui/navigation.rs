@@ -273,7 +273,7 @@ mod tests {
             message: "Operation stopped".into(),
             last_stage: None,
             flash_may_have_changed: true,
-            evidence: flash::Evidence::default(),
+            evidence: Box::default(),
         }
     }
 
