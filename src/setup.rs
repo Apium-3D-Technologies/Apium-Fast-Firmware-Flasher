@@ -27,7 +27,7 @@ pub(crate) struct Options {
     #[arg(long, conflicts_with = "yes")]
     pub check: bool,
     /// Use embedded and local packages only.
-    #[arg(long, conflicts_with = "allow_download")]
+    #[arg(skip)]
     pub offline: bool,
     /// Confirm the setup plan in scripts.
     #[arg(long)]
@@ -183,6 +183,17 @@ pub(crate) fn run(options: Options, interactive: bool, progress: &Bar) -> Result
     };
     if !options.check
         && !report.failed()
+        && report.devices.is_empty()
+        && !report.steps.iter().any(|step| {
+            matches!(
+                step.status,
+                "manual_action"
+                    | "setup_required"
+                    | "login_required"
+                    | "declined"
+                    | "restart_required"
+            )
+        })
         && (interactive || options.yes)
         && let Err(error) = onboarding_marker().and_then(|marker| record_offer(&marker))
     {
@@ -221,4 +232,143 @@ pub(crate) fn offer() -> Result<()> {
     progress.finish();
     eprintln!("{}", report?.text(false));
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AccessPolicy {
+    pub interactive: bool,
+    pub offline: bool,
+}
+static ACCESS_POLICY: std::sync::OnceLock<AccessPolicy> = std::sync::OnceLock::new();
+pub(crate) fn set_access_policy(policy: AccessPolicy) {
+    let _ = ACCESS_POLICY.set(policy);
+}
+
+/// Active operations alone may repair host access. Discovery and previews never call this.
+pub(crate) fn prepare_active(device: &Device) -> Result<Device> {
+    use crate::devices::AccessReason;
+    let repairable = device.access.iter().any(|issue| {
+        matches!(
+            issue.reason,
+            AccessReason::DriverMissing
+                | AccessReason::PermissionDenied
+                | AccessReason::SerialUnavailable
+        )
+    });
+    if !repairable {
+        return Ok(device.clone());
+    }
+    crate::cli::progress::suspend_active(|| repair_active(device))
+}
+
+fn repair_active(device: &Device) -> Result<Device> {
+    use crate::devices::AccessReason;
+    let policy = ACCESS_POLICY.get().copied().unwrap_or(AccessPolicy {
+        interactive: io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && io::stderr().is_terminal(),
+        offline: false,
+    });
+    let progress = Bar::default();
+    let options = Options {
+        yes: true,
+        allow_download: !policy.offline,
+        offline: policy.offline,
+        unattended: !policy.interactive,
+        ..Options::default()
+    };
+    #[cfg(target_os = "windows")]
+    let steps = windows::configure(
+        &options,
+        policy.interactive,
+        std::slice::from_ref(device),
+        &progress,
+    )?;
+    #[cfg(target_os = "linux")]
+    let steps = {
+        ensure!(
+            policy.interactive || unsafe { libc::geteuid() } == 0,
+            "USB access needs setup. Run: sudo fff setup --yes --user $(id -un). Then repeat this command."
+        );
+        let steps = linux::configure(&options, policy.interactive, &progress)?;
+        linux::resume_with_groups(device, policy.interactive)?;
+        steps
+    };
+    #[cfg(target_os = "macos")]
+    let steps = macos::configure(
+        &options,
+        policy.interactive,
+        std::slice::from_ref(device),
+        &progress,
+    )?;
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let steps: Vec<Step> = Vec::new();
+    ensure!(
+        !steps.iter().any(|step| step.status == "failed"),
+        "Host access setup failed: {}",
+        steps
+            .iter()
+            .map(|step| step.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    ensure!(
+        steps
+            .iter()
+            .any(|step| matches!(step.status, "configured" | "present" | "ready")),
+        "No automatic access repair is available. {} Run fff setup --check for the affected interface and installation command.",
+        steps
+            .iter()
+            .map(|step| step.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let snapshot = crate::devices::scan()?;
+        let matching: Vec<_> = snapshot
+            .iter()
+            .filter(|current| device.same_attachment(current))
+            .collect();
+        if let [current] = matching.as_slice()
+            && current.access.iter().all(|issue| {
+                !matches!(
+                    issue.reason,
+                    AccessReason::DriverMissing
+                        | AccessReason::PermissionDenied
+                        | AccessReason::SerialUnavailable
+                )
+            })
+        {
+            let mut current = (*current).clone();
+            if device.ports.len() == 1 && current.ports.contains(&device.ports[0]) {
+                current.ports.clone_from(&device.ports);
+            }
+            return Ok(current);
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(crate::devices::POLL_INTERVAL);
+    }
+    anyhow::bail!(
+        "Host access is still unavailable for {}. {} Run fff setup --check for details.",
+        device.name,
+        steps
+            .iter()
+            .map(|step| step.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    )
+}
+
+pub(crate) fn has_winusb_helper() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::has_winusb_helper()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }

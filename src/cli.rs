@@ -64,6 +64,9 @@ pub struct Cli {
     /// Accept confirmations and run without prompting for input.
     #[arg(long, visible_aliases = ["nqa", "force"], global = true)]
     no_questions_asked: bool,
+    /// Use embedded and local driver packages only; never download during access repair.
+    #[arg(long, global = true)]
+    offline: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -667,6 +670,7 @@ struct RunOptions {
     json: bool,
     concise: bool,
     unattended: bool,
+    offline: bool,
 }
 
 impl RunOptions {
@@ -679,7 +683,11 @@ impl RunOptions {
     }
 
     fn can_prompt(self) -> bool {
-        !self.json && !self.unattended && io::stdin().is_terminal() && io::stderr().is_terminal()
+        !self.plain()
+            && !self.unattended
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && io::stderr().is_terminal()
     }
 }
 
@@ -731,6 +739,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             json: json_requested,
             concise: concise_requested,
             no_questions_asked: false,
+            offline: false,
             command: Some(Command::Version),
         },
         Err(error) if error.kind() == ErrorKind::DisplayHelp || !json_requested => {
@@ -752,7 +761,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         json: cli.json,
         concise: cli.concise,
         unattended: cli.no_questions_asked,
+        offline: cli.offline,
     };
+    crate::setup::set_access_policy(crate::setup::AccessPolicy {
+        interactive: options.can_prompt(),
+        offline: options.offline,
+    });
     let Some(command) = cli.command else {
         return if !options.plain()
             && !options.unattended
@@ -1086,6 +1100,11 @@ fn dispatch(
             rename_command(&target, &name, yes, options, progress)
         }
         Command::Setup(mut setup_options) => {
+            setup_options.offline = options.offline;
+            if setup_options.offline && setup_options.allow_download {
+                return Err(Error::new(2, "--offline conflicts with --allow-download"));
+            }
+            setup_options.unattended = !options.can_prompt();
             if options.unattended {
                 setup_options.unattended = true;
                 setup_options.yes = !setup_options.check;
@@ -1428,6 +1447,27 @@ fn manual_selection(
     devices: &[Device],
     board: Option<&Board>,
 ) -> Result<Option<Device>> {
+    if let Some(id) = std::env::var_os("_FFF_RESUME_DEVICE") {
+        let current = devices::by_id(
+            devices,
+            id.to_str()
+                .ok_or_else(|| anyhow!("Invalid resumed device"))?,
+        )?;
+        ensure!(
+            std::env::var_os("_FFF_RESUME_ATTACHMENT").as_deref()
+                == Some(std::ffi::OsStr::new(&current.attachment)),
+            "Selected attachment changed before continuation"
+        );
+        let mut current = current.clone();
+        if let Some(port) = std::env::var_os("_FFF_RESUME_PORT").filter(|port| !port.is_empty()) {
+            ensure!(
+                current.ports.contains(&PathBuf::from(&port)),
+                "Selected serial interface changed"
+            );
+            current.ports = vec![port.into()];
+        }
+        return Ok(Some(current));
+    }
     if let Some(query) = &selector.target {
         return info_target::select_for_operation(query, devices, &aliases::load()?, board)
             .map(Some);

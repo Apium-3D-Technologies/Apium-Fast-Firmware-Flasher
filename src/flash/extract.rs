@@ -106,6 +106,7 @@ pub(crate) fn execute(
     } else {
         target.revalidate(&devices::scan()?)?
     };
+    target = crate::setup::prepare_active(&target)?;
     ensure!(
         supports_endpoint(board, &target, protocol),
         "This connection cannot read firmware for the selected board. Select a readable bootloader or debug connection."
@@ -123,6 +124,7 @@ pub(crate) fn execute(
     job.check()?;
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
         target = mcu_info::enter_bootsel(&target, board, &mut job)?;
+        target = crate::setup::prepare_active(&target)?;
     }
     let data = match protocol {
         Protocol::Stm32Uart => uart::extract(board, &target, &mut job),

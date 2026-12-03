@@ -99,6 +99,7 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn start(target: Device, options: Options) -> Result<Self> {
+        let target = crate::setup::prepare_active(&target)?;
         target.serial_path()?;
         let lock = flash::lock_target(&target, crate::boards::Protocol::Stk500v1)?;
         let target = if target.id.starts_with("explicit:") {

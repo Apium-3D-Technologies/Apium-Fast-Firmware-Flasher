@@ -717,3 +717,7 @@ fn configure_winusb(options: &Options, interactive: bool, devices: &[Device]) ->
         "WinUSB package installed for the selected missing interfaces; device access will be rechecked",
     )])
 }
+
+pub(super) fn has_winusb_helper() -> bool {
+    !WINUSB_HELPER.is_empty()
+}

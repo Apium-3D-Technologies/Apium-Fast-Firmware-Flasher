@@ -1,6 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, Weak, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -33,9 +33,52 @@ struct Line {
     message: String,
     percent: Option<usize>,
     frame: usize,
-    paused: bool,
+    paused: usize,
     stage: Option<Stage>,
     styled: bool,
+}
+
+fn active_lines() -> &'static Mutex<Vec<Weak<Mutex<Line>>>> {
+    static LINES: OnceLock<Mutex<Vec<Weak<Mutex<Line>>>>> = OnceLock::new();
+    LINES.get_or_init(Mutex::default)
+}
+
+struct Paused(Vec<Arc<Mutex<Line>>>);
+
+impl Paused {
+    fn new(lines: Vec<Arc<Mutex<Line>>>) -> Self {
+        for line in &lines {
+            let mut line = line.lock().unwrap();
+            if line.paused == 0 {
+                Line::clear();
+            }
+            line.paused += 1;
+        }
+        Self(lines)
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        for line in &self.0 {
+            let mut line = line.lock().unwrap();
+            line.paused -= 1;
+            line.draw();
+        }
+    }
+}
+
+/// Host setup can run below the CLI's progress owner. Keep its sudo/installer
+/// prompts readable, including nested suspensions and error returns.
+pub(crate) fn suspend_active<T>(action: impl FnOnce() -> T) -> T {
+    let lines = active_lines()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    let _paused = Paused::new(lines);
+    action()
 }
 
 impl Bar {
@@ -47,10 +90,15 @@ impl Bar {
             message: label.into(),
             percent: None,
             frame: 0,
-            paused: false,
+            paused: 0,
             stage: None,
             styled: terminal::styled_stderr(),
         }));
+        {
+            let mut active = active_lines().lock().unwrap();
+            active.retain(|line| line.strong_count() > 0);
+            active.push(Arc::downgrade(&line));
+        }
         line.lock().unwrap().draw();
         let tick_line = line.clone();
         let (stop, ticks) = mpsc::channel();
@@ -59,7 +107,7 @@ impl Bar {
             .spawn(move || {
                 while ticks.recv_timeout(TICK) == Err(mpsc::RecvTimeoutError::Timeout) {
                     let mut line = tick_line.lock().unwrap();
-                    if !line.paused && line.percent.is_none() {
+                    if line.paused == 0 && line.percent.is_none() {
                         line.frame = line.frame.wrapping_add(1);
                         line.draw();
                     }
@@ -93,18 +141,8 @@ impl Bar {
     }
 
     pub(crate) fn suspend<T>(&self, action: impl FnOnce() -> T) -> T {
-        if let Some(active) = &self.0 {
-            let mut line = active.line.lock().unwrap();
-            line.paused = true;
-            Line::clear();
-        }
-        let result = action();
-        if let Some(active) = &self.0 {
-            let mut line = active.line.lock().unwrap();
-            line.paused = false;
-            line.draw();
-        }
-        result
+        let _paused = Paused::new(self.0.iter().map(|active| active.line.clone()).collect());
+        action()
     }
 
     pub(crate) fn finish(&mut self) {
@@ -143,6 +181,9 @@ impl Line {
     }
 
     fn draw(&self) {
+        if self.paused > 0 {
+            return;
+        }
         let (heading, track) = if let Some(percent) = self.percent {
             (format!("◉ {percent:>3}%"), measured_track(percent))
         } else {

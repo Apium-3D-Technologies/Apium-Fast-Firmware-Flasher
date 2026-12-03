@@ -179,7 +179,8 @@ pub(crate) fn flash_protocol(
             d.boot_ready(Protocol::Uf2)
                 && d.protocol_access_issue(Protocol::Uf2).is_none()
                 && (!d.boot_ready(Protocol::Picoboot)
-                    || d.protocol_access_issue(Protocol::Picoboot).is_some())
+                    || (d.protocol_access_issue(Protocol::Picoboot).is_some()
+                        && !crate::setup::has_winusb_helper()))
         })
     {
         return Protocol::Uf2;
@@ -241,9 +242,6 @@ impl Prepared {
         selected.allow_unverified |= settings.protocol.is_none() && protocol == Protocol::Uf2;
         selected.validate(board)?;
         if let Some(device) = &device {
-            if let Some(issue) = device.protocol_access_issue(protocol) {
-                return Err(issue.clone().into());
-            }
             ensure!(
                 device.compatible_protocol(board, protocol),
                 "The selected device is incompatible with {}.",
@@ -582,6 +580,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         return Ok((boot, lock));
     }
     let lock_selected = |device: Device| {
+        let device = crate::setup::prepare_active(&device)?;
         let protocol = plan.protocol_for(&device);
         if let Some(issue) = device.protocol_access_issue(protocol) {
             return Err(issue.clone().into());

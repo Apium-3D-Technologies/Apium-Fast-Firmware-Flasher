@@ -98,6 +98,7 @@ pub fn inspect(
             );
         }
     }
+    target = crate::setup::prepare_active(&target)?;
     let mut report = IdentityReport {
         device: target.id.clone(),
         protocol,

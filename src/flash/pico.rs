@@ -26,6 +26,7 @@ fn selected_info(target: &Device) -> Result<nusb::DeviceInfo> {
 }
 
 fn open(target: &Device) -> Result<Picoboot> {
+    let target = &crate::setup::prepare_active(target)?;
     if let Some(issue) = target.protocol_access_issue(crate::boards::Protocol::Picoboot) {
         return Err(issue.clone().into());
     }

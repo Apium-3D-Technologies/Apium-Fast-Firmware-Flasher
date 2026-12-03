@@ -72,6 +72,7 @@ pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
 
 /// Caller holds the selected target's operation lock.
 pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
+    let target = &crate::setup::prepare_active(target)?;
     let method = method(board, target)?;
     let snapshot = devices::scan()?;
     ensure!(

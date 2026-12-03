@@ -31,3 +31,11 @@ if [ -n "$serial_group" ]; then
 fi
 usermod -a -G "$groups" -- "$user"
 udevadm control --reload-rules
+
+# Apply only FFF's supported USB IDs; avoid re-enumerating unrelated host devices.
+# Group membership is refreshed by FFF's unprivileged continuation when needed.
+sed -n 's/.*ATTR{idVendor}=="\([0-9a-f]*\)".*ATTR{idProduct}=="\([0-9a-f]*\)".*/\1 \2/p' "$dst" | sort -u |
+while read -r vid pid; do
+    udevadm trigger --action=add --subsystem-match=usb --attr-match="idVendor=$vid" --attr-match="idProduct=$pid"
+done
+udevadm settle --timeout=10

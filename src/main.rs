@@ -1,4 +1,11 @@
 fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--fff-refresh-groups")) {
+        if let Err(error) = fff::access::resume_group_worker() {
+            eprintln!("fff: {error:#}");
+        }
+        return std::process::ExitCode::FAILURE;
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(

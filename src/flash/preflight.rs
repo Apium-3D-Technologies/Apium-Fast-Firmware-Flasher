@@ -155,7 +155,11 @@ mod tests {
         });
         assert_eq!(
             flash_protocol(board, Some(&drive), &automatic, true),
-            Protocol::Uf2
+            if crate::setup::has_winusb_helper() {
+                Protocol::Picoboot
+            } else {
+                Protocol::Uf2
+            }
         );
         assert_eq!(
             flash_protocol(board, Some(&drive), &automatic, false),

@@ -29,9 +29,10 @@ pub(crate) fn is_klipper_owned(device: &Device) -> bool {
 
 /// Called only for an explicitly requested operation, never during discovery.
 pub fn prepare(device: &Device, allow_klipper_takeover: bool) -> Result<Device> {
+    let device = crate::setup::prepare_active(device)?;
     #[cfg(target_os = "linux")]
     {
-        linux::prepare(device, allow_klipper_takeover)
+        linux::prepare(&device, allow_klipper_takeover)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -303,4 +304,67 @@ mod linux {
             assert!(!owners[1].klipper);
         }
     }
+}
+
+/// Internal Linux continuation; invoked by sudo after scoped permission setup.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn resume_group_worker() -> Result<()> {
+    use anyhow::{Context, ensure};
+    use std::{
+        ffi::{CStr, CString},
+        os::unix::process::CommandExt,
+    };
+    let args: Vec<_> = std::env::args_os().collect();
+    ensure!(
+        args.len() >= 8 && args[6] == "--",
+        "Invalid group continuation"
+    );
+    let uid: libc::uid_t = args[2].to_str().context("Invalid UID")?.parse()?;
+    ensure!(
+        uid != 0
+            && unsafe { libc::geteuid() } == 0
+            && std::env::var("SUDO_UID")
+                .ok()
+                .and_then(|value| value.parse::<libc::uid_t>().ok())
+                == Some(uid),
+        "Group continuation requires sudo for the invoking account"
+    );
+    let snapshot = crate::devices::scan()?;
+    let device = crate::devices::by_id(&snapshot, args[3].to_str().context("Invalid device ID")?)?;
+    ensure!(
+        args[4].to_str() == Some(device.attachment.as_str()),
+        "Selected attachment changed during permission setup"
+    );
+    let entry = unsafe { libc::getpwuid(uid) };
+    ensure!(!entry.is_null(), "Original Linux account is unavailable");
+    let (name, gid, home) = unsafe {
+        (
+            CString::new(CStr::from_ptr((*entry).pw_name).to_bytes())?,
+            (*entry).pw_gid,
+            CStr::from_ptr((*entry).pw_dir)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    ensure!(
+        unsafe { libc::initgroups(name.as_ptr(), gid) } == 0,
+        "Could not refresh supplementary groups"
+    );
+    ensure!(
+        unsafe { libc::setgid(gid) } == 0
+            && unsafe { libc::setuid(uid) } == 0
+            && unsafe { libc::geteuid() } == uid,
+        "Could not return to the original unprivileged account"
+    );
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .env("HOME", home)
+        .env("USER", name.to_string_lossy().as_ref())
+        .env("LOGNAME", name.to_string_lossy().as_ref())
+        .args(&args[7..])
+        .env("_FFF_RESUME_DEVICE", &args[3])
+        .env("_FFF_RESUME_ATTACHMENT", &args[4])
+        .env("_FFF_RESUME_PORT", &args[5]);
+    Err(command.exec()).context("Could not resume the original FFF command")
 }

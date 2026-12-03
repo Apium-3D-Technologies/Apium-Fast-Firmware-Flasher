@@ -352,6 +352,7 @@ pub(crate) fn inspect(
             "The selected connection is incompatible with this profile and transport"
         );
     }
+    target = crate::setup::prepare_active(&target)?;
     let mut report = Report::new(&target, protocol, board);
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
         let board = board

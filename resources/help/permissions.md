@@ -5,13 +5,13 @@ To identify a particular board, run `fff detect` and plug it in or reconnect it.
 `fff list --json` exposes the same access evidence for scripts.
 Run `fff setup --check --offline` to inspect the host. Run `fff setup` to grant
 the requested permissions or stage approved driver packages. The first launch
-in a terminal also offers setup. Device commands continue to run offline.
+in a terminal also offers setup. Active commands prepare known missing access automatically and then resume the selected operation. Add global `--offline` to use embedded or cached driver packages only. Passive list/detect, setup --check and dry-run never change host configuration.
 
 | OS | What to check |
 | --- | --- |
-| Windows | Setup finds installed driver packages and can stage verified CP210x and CH340 archives from the Microsoft Update Catalog. Approve the download and UAC prompt when offered. For direct RP2040 Picoboot and STM32 ROM DFU, setup accepts the trusted catalog for FFF's WinUSB INF. Picoboot uses interface 1. The BOOTSEL drive uses its own storage driver. |
-| Linux | Setup installs scoped udev rules and configures access for your account. Reconnect USB devices and start a fresh login or SSH session after group changes. Picoboot uses direct USB. UF2 drive uploads require a writable mounted BOOTSEL volume. |
-| macOS | Use the `/dev/cu.*` serial endpoint. Approve USB accessories if prompted. Mounted BOOTSEL drives appear under `/Volumes`. Some USB-UART adapters may require an approved manufacturer driver when macOS exposes no serial endpoint. |
+| Windows | Setup finds installed driver packages and can stage verified CP210x and CH340 archives from the Microsoft Update Catalog. Approve the download and UAC prompt when offered. Official Windows builds embed an offline WinUSB installer for RP2040/RP2350 Picoboot and STM32 ROM DFU. It binds only the selected driverless interface. Custom builds can also supply a trusted signed catalog. Picoboot uses interface 1. The BOOTSEL drive uses its own storage driver. |
+| Linux | Setup installs scoped udev rules and configures access for your account. Setup applies scoped udev rules to supported attached devices. Active CLI operations can resume under the original user with refreshed groups; a TUI session needs a fresh login after group changes. Picoboot uses direct USB. UF2 drive uploads require a writable mounted BOOTSEL volume. |
+| macOS | Use the `/dev/cu.*` serial endpoint. Approve USB accessories if prompted. Mounted BOOTSEL drives appear under `/Volumes`. For a missing serial endpoint, FFF prepares the reviewed, signed WCH or Silicon Labs package. Extension and accessory approval still happens in macOS System Settings. |
 
 Close other tools using the port. Pico Blink firmware includes descriptors for automatic WinUSB binding on supported Windows systems.
 
@@ -25,13 +25,20 @@ fff setup --offline --package cp210x=cp210x.cab --yes
 fff setup --offline --package winusb=fff-winusb.inf --yes
 ```
 
-For a Pico without a Picoboot binding, `fff flash pico image.uf2` can
-use the mounted BOOTSEL volume. Extract, erase and verified flash require
+For a Pico without a Picoboot binding, an official Windows build installs WinUSB
+and resumes verified Picoboot automatically. A custom build without that helper
+can fall back to a mounted UF2 volume. Extract, erase and verified flash require
 direct access. On an RP2040 with Code 28, select **RP2 Boot (Interface 1)**
 in Zadig, check **2E8A:0003 MI_01**, bind WinUSB and run `fff setup --check`.
 The storage interface continues to serve the UF2 drive. [Zadig](https://zadig.akeo.ie/)
 
-For the WinUSB package, place the matching signed `fff-winusb.cat` alongside
+In JSON, concise, non-TTY and `--nqa` modes, FFF never opens privilege dialogs.
+Use an Administrator PowerShell for `fff setup --yes --offline`, or
+`fff setup --yes --allow-download` for a missing bridge package. On Linux use
+`sudo fff setup --yes --user ACCOUNT`; on macOS use
+`sudo fff setup --yes --allow-download`, then approve any required extension.
+
+For a custom WinUSB package, place the matching signed `fff-winusb.cat` alongside
 `fff-winusb.inf`. The online setup in scripts uses `--yes --allow-download`.
 On a headless Linux machine managed as root, select the regular login with
 `fff setup --user ACCOUNT --yes`.

@@ -249,6 +249,52 @@ pub(super) fn configure(options: &Options, interactive: bool, progress: &Bar) ->
     )])
 }
 
+/// A fresh supplementary-group set is needed in headless sessions. Replace the
+/// CLI process only after setup, then drop privileges before running its command.
+pub(super) fn resume_with_groups(device: &crate::devices::Device, interactive: bool) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(());
+    }
+    let configured = groups(Some(&account(&Options::default())?))?;
+    let effective = groups(None)?;
+    if configured
+        .split_whitespace()
+        .all(|group| effective.split_whitespace().any(|current| current == group))
+    {
+        return Ok(());
+    }
+    ensure!(
+        interactive,
+        "Group membership changed. Start a new login session and repeat this command."
+    );
+    ensure!(
+        std::env::args_os().len() > 1,
+        "Device permissions were configured. Restart FFF from a fresh login session to load group membership."
+    );
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new("/usr/bin/sudo");
+    command
+        .arg("--")
+        .arg(executable)
+        .arg("--fff-refresh-groups")
+        .arg(unsafe { libc::getuid() }.to_string())
+        .arg(&device.id)
+        .arg(&device.attachment)
+        .arg(
+            device
+                .ports
+                .first()
+                .filter(|_| device.ports.len() == 1)
+                .map(|path| path.as_os_str())
+                .unwrap_or_default(),
+        )
+        .arg("--")
+        .args(std::env::args_os().skip(1));
+    Err(command.exec())
+        .context("Could not resume FFF with refreshed groups; start a new login session")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
