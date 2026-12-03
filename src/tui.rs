@@ -372,7 +372,8 @@ impl App {
                 self.progress = None;
                 self.status = match result {
                     Ok(report) => format!(
-                        "Bootloader ready: {}{}",
+                        "{}: {}{}",
+                        report.summary(),
                         report.board,
                         if report.firmware_may_have_been_erased {
                             " · firmware may have been erased"

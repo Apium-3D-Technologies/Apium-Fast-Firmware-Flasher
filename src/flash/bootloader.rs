@@ -6,7 +6,18 @@ pub struct BootReport {
     pub board: String,
     pub device: String,
     pub protocol: Protocol,
+    pub entry: BootEntry,
     pub firmware_may_have_been_erased: bool,
+}
+
+impl BootReport {
+    pub fn summary(&self) -> &'static str {
+        if self.entry == BootEntry::UpdiTouch {
+            "UPDI programming mode requested"
+        } else {
+            "Bootloader ready"
+        }
+    }
 }
 
 /// Enter a detected bootloader without selecting a firmware file.
@@ -72,6 +83,17 @@ pub(crate) fn enter_bootloader_for(
             BootEntry::Ready => {}
             BootEntry::DueErase => sam::boot_only(board, &target, &mut job)?,
             BootEntry::EspReset => esp::boot_only(board, &target, &job)?,
+            BootEntry::UpdiTouch => {
+                job.emit(
+                    Stage::Connecting,
+                    "Switching the onboard bridge to UPDI programming mode",
+                    None,
+                );
+                // Nano Every keeps the same USB identity and serial endpoint.
+                // Do not wait for USB re-enumeration or open a programmer session
+                // that would disconnect and return the bridge to normal mode.
+                touch_nano_every(target.serial_path()?, &job)?;
+            }
             BootEntry::Touch1200 | BootEntry::PicoReset | BootEntry::Manual => {
                 if entry == BootEntry::PicoReset {
                     pico::request_bootsel(&target)?;
@@ -118,6 +140,7 @@ pub(crate) fn enter_bootloader_for(
     Ok(BootReport {
         board: board.id.clone(),
         device: target.id.clone(),
+        entry,
         protocol: crate::detection::transport(
             board,
             Some(&target),
@@ -131,6 +154,24 @@ pub(crate) fn enter_bootloader_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updi_report_distinguishes_a_mode_request_from_a_verified_bootloader() {
+        let mut report = BootReport {
+            board: "arduino-nano-every".into(),
+            device: "test-device".into(),
+            protocol: Protocol::Jtag2Updi,
+            entry: BootEntry::UpdiTouch,
+            firmware_may_have_been_erased: false,
+        };
+        assert_eq!(report.summary(), "UPDI programming mode requested");
+        let data = serde_json::to_value(&report).unwrap();
+        assert_eq!(data["entry"], "updi_touch");
+        assert_eq!(data["firmware_may_have_been_erased"], false);
+        report.entry = BootEntry::Ready;
+        assert_eq!(report.summary(), "Bootloader ready");
+    }
+
     #[test]
     fn due_erase_consent_is_checked_before_discovery_or_usb_takeover() {
         let target = Device {

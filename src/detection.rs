@@ -10,6 +10,7 @@ use serde::Serialize;
 pub enum BootEntry {
     Ready,
     Touch1200,
+    UpdiTouch,
     PicoReset,
     EspReset,
     DueErase,
@@ -106,6 +107,13 @@ pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
     {
         return BootEntry::EspReset;
     }
+    if board.protocol == Protocol::Jtag2Updi
+        && board.reset == Reset::Touch1200
+        && device.ports.len() == 1
+        && device.compatible_protocol(board, Protocol::Jtag2Updi)
+    {
+        return BootEntry::UpdiTouch;
+    }
     if device.ports.len() != 1 || device.location.is_none() {
         return BootEntry::Manual;
     }
@@ -177,6 +185,28 @@ mod tests {
         device.name = "printer_sam3x8e".into();
         device.pid = Some(0x0001);
         assert!(processor(&device).is_none());
+    }
+
+    #[test]
+    fn nano_every_updi_entry_keeps_the_serial_endpoint_and_needs_no_usb_reenumeration() {
+        let board = boards::get("arduino-nano-every").unwrap();
+        let mut target = Device {
+            board_candidates: vec![board.id.clone()],
+            ports: vec!["COM25".into()],
+            ..Device::default()
+        };
+        assert_eq!(boot_entry(&target, board), BootEntry::UpdiTouch);
+        assert_eq!(capabilities(&target).bootloader, BootEntry::UpdiTouch);
+        assert!(availability(&target, Operation::Bootloader).is_ok());
+        target.location = Some("usb:1:2".into());
+        assert_eq!(boot_entry(&target, board), BootEntry::UpdiTouch);
+        target.ports.push("COM26".into());
+        assert_ne!(boot_entry(&target, board), BootEntry::UpdiTouch);
+
+        let uno = boards::get("arduino-uno-r3").unwrap();
+        target.board_candidates = vec![uno.id.clone()];
+        target.ports.pop();
+        assert_eq!(boot_entry(&target, uno), BootEntry::Manual);
     }
 
     #[test]
@@ -294,6 +324,7 @@ pub(crate) fn profiles_for(
                     && match boot_entry(device, board) {
                         BootEntry::Ready
                         | BootEntry::Touch1200
+                        | BootEntry::UpdiTouch
                         | BootEntry::PicoReset
                         | BootEntry::EspReset
                         | BootEntry::DueErase => true,

@@ -724,7 +724,18 @@ impl App {
         }
         if self.purpose == Purpose::Bootloader {
             let mut rows = self.target_details();
-            rows.push(("Action", "USB bootloader entry".into()));
+            rows.push((
+                "Action",
+                if self
+                    .board
+                    .is_some_and(|board| board.protocol == Protocol::Jtag2Updi)
+                {
+                    "Request onboard UPDI programming mode"
+                } else {
+                    "USB bootloader entry"
+                }
+                .into(),
+            ));
             if self.board.is_some_and(|b| b.protocol == Protocol::SamBa) {
                 rows.push(("Erase", "Due bootloader entry may erase firmware".into()));
             }

@@ -232,12 +232,13 @@ enum Command {
         #[arg(long)]
         board: Option<String>,
     },
-    /// Enter the detected USB bootloader without a firmware file.
+    /// Enter the detected bootloader or onboard programmer without a firmware file.
     ///
+    /// On Nano Every, request UPDI mode on the SAMD11 bridge. The COM port stays the same.
     /// On Arduino Due, entering the bootloader can erase the installed firmware.
     /// Confirm with --yes.
     #[command(
-        after_long_help = "Examples\n  fff bootloader pico\n  fff bootloader arduino-due-programming --yes"
+        after_long_help = "Examples\n  fff bootloader pico\n  fff bootloader COM25\n  fff bootloader arduino-due-programming --yes"
     )]
     Bootloader {
         /// Board profile, FFF device ID, or saved alias.
@@ -1199,13 +1200,14 @@ fn dispatch(
             .map_err(|e| Error::from_anyhow(3, e))?;
             let text = if concise {
                 format!(
-                    "Bootloader ready: {} ({})",
+                    "{}: {} ({})",
+                    report.summary(),
                     report.board,
                     report.protocol.name()
                 )
             } else {
                 reports::fields(
-                    "Bootloader ready",
+                    report.summary(),
                     &[
                         ("Board profile", report.board.as_str()),
                         ("Device ID", &report.device),

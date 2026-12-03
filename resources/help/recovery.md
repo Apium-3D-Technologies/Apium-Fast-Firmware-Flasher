@@ -23,6 +23,7 @@ fff doctor --active --device ID
 | --- | --- |
 | Arduino Due | If Native USB is absent, use Programming USB. To enter SAM-BA manually, hold ERASE, release it, then press RESET. This removes the current application. Native 1200-baud entry is an erase request. |
 | Leonardo / Micro / Pro Micro | FFF requests Caterina at 1200 baud. If USB is absent, double-tap RESET. Use ISP if Caterina is missing. |
+| Nano Every | `fff bootloader COM25` requests UPDI programming mode on the onboard SAMD11 bridge with a 1200-baud touch. USB identity and COM port stay the same. No target flash or fuse writes are performed. Use `fff reset COM25` to request application restart. Flash and erase enter programmer mode automatically. |
 | STM32 | Use BOOT0 and RESET for the board's ROM transport, or use SWD/JTAG. Clear BOOT0 before normal startup. |
 | Pico | Use BOOTSEL if running firmware lacks a compatible USB reset interface. Use Picoboot for verified erase. |
 | AVR programmer | Use the full-controller profile and an exact programmer. See `fff guide programmers`. |
