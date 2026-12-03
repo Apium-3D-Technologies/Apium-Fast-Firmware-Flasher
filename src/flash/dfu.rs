@@ -328,39 +328,77 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         job.evidence.verification_method = Some("blank-readback".into());
         return Ok(Verification::Verified);
     }
-    let mut segments = Vec::new();
-    if plan.settings.erase == Erase::Page {
-        job.emit(
-            Stage::Connecting,
-            "Reading erase sectors to preserve existing data",
-            None,
-        );
-        for (_, range) in &sectors {
-            let mut original = vec![0; (range.end - range.start) as usize];
-            for (index, chunk) in original.chunks_mut(transfer).enumerate() {
-                job.check()?;
-                read_chunk(&dfu, range.start + (index * transfer) as u32, chunk)?;
-            }
-            segments.push(crate::controllers::preserve_sector(
-                range.start,
-                original,
-                &plan.firmware.segments,
-            )?);
-        }
+    let segments = if let Some(cached) = job.prepared("dfu") {
+        cached
     } else {
-        segments.clone_from(&plan.firmware.segments);
-        for segment in &mut segments {
-            segment
-                .data
-                .resize(segment.data.len().next_multiple_of(4), 0xff);
+        let mut segments = Vec::new();
+        if plan.settings.erase == Erase::Page {
+            job.emit(
+                Stage::Connecting,
+                "Reading erase sectors to preserve existing data",
+                None,
+            );
+            for (_, range) in &sectors {
+                let mut original = vec![0; (range.end - range.start) as usize];
+                for (index, chunk) in original.chunks_mut(transfer).enumerate() {
+                    job.check()?;
+                    read_chunk(&dfu, range.start + (index * transfer) as u32, chunk)?;
+                }
+                segments.push(crate::controllers::preserve_sector(
+                    range.start,
+                    original,
+                    &plan.firmware.segments,
+                )?);
+            }
+        } else {
+            segments.clone_from(&plan.firmware.segments);
+            for segment in &mut segments {
+                segment
+                    .data
+                    .resize(segment.data.len().next_multiple_of(4), 0xff);
+            }
         }
-    }
+        job.remember("dfu", &segments);
+        segments
+    };
     job.evidence.chip_identity = Some(format!(
         "{} (DFU geometry match; exact silicon not independently identified)",
         controller.id
     ));
+    let mut already_written = job.evidence.recovery_attempts > 0
+        && (plan.settings.erase == Erase::Page
+            || crate::controllers::covers(
+                &segments,
+                &crate::firmware::Range {
+                    start: controller.flash_start,
+                    end: controller.end(),
+                },
+            )?);
+    if already_written {
+        for segment in &segments {
+            for (index, expected) in segment.data.chunks(transfer).enumerate() {
+                job.check()?;
+                let mut actual = vec![0; expected.len()];
+                read_chunk(
+                    &dfu,
+                    segment.address + (index * transfer) as u32,
+                    &mut actual,
+                )?;
+                if actual != expected {
+                    already_written = false;
+                    break;
+                }
+            }
+            if !already_written {
+                break;
+            }
+        }
+    }
     job.mutate()?;
     for (index, (_, range)) in sectors.iter().enumerate() {
+        if already_written {
+            break;
+        }
         let address = range.start;
         job.check()?;
         job.emit(
@@ -373,6 +411,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     let total: usize = segments.iter().map(|segment| segment.data.len()).sum();
     let mut written = 0;
     for segment in &segments {
+        if already_written {
+            break;
+        }
         job.check()?;
         for (index, data) in segment.data.chunks(transfer).enumerate() {
             job.check()?;

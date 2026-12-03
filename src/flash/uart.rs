@@ -76,6 +76,15 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         u32::from(u16::from_le_bytes(capacity)) * 1024 == plan.board.controller().flash_size,
         "Detected flash capacity does not match the selected profile"
     );
+    let uid_address = if plan.board.mcu.starts_with("stm32f103") {
+        0x1fff_f7e8
+    } else {
+        0x1fff_7a10
+    };
+    let mut identity_bytes = vec![0; 12];
+    read_memory(port.as_mut(), uid_address, &mut identity_bytes, job)?;
+    identity_bytes.extend(capacity);
+    job.confirm_identity("uart-identity", &identity_bytes)?;
     if plan.erase_only.is_some() {
         let extended = commands.contains(&(Command::ExtendedErase as u8));
         ensure!(
@@ -109,25 +118,31 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         plan.board.flash_start,
         plan.board.flash_end,
     )?;
-    let mut segments = Vec::new();
-    if plan.settings.erase == super::Erase::Page {
-        job.emit(
-            Stage::Connecting,
-            "Reading erase sectors to preserve existing data",
-            None,
-        );
-        for (_, range) in &sectors {
-            let mut original = vec![0; (range.end - range.start) as usize];
-            read_memory(port.as_mut(), range.start, &mut original, job)?;
-            segments.push(crate::controllers::preserve_sector(
-                range.start,
-                original,
-                &plan.firmware.segments,
-            )?);
-        }
+    let segments = if let Some(cached) = job.prepared("uart") {
+        cached
     } else {
-        segments = plan.firmware.segments.clone();
-    }
+        let mut segments = Vec::new();
+        if plan.settings.erase == super::Erase::Page {
+            job.emit(
+                Stage::Connecting,
+                "Reading erase sectors to preserve existing data",
+                None,
+            );
+            for (_, range) in &sectors {
+                let mut original = vec![0; (range.end - range.start) as usize];
+                read_memory(port.as_mut(), range.start, &mut original, job)?;
+                segments.push(crate::controllers::preserve_sector(
+                    range.start,
+                    original,
+                    &plan.firmware.segments,
+                )?);
+            }
+        } else {
+            segments = plan.firmware.segments.clone();
+        }
+        job.remember("uart", &segments);
+        segments
+    };
     let sector_ids = sectors.iter().map(|(id, _)| *id).collect();
     let extended = commands.contains(&(Command::ExtendedErase as u8));
     ensure!(
@@ -135,13 +150,37 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         "STM32 ROM does not advertise an erase command."
     );
 
-    job.mutate()?;
-    job.emit(Stage::Erasing, "Erasing STM32 flash", None);
-    erase(port.as_mut(), extended, plan.settings.erase, &sector_ids)?;
+    let mut already_written = job.evidence.recovery_attempts > 0
+        && (plan.settings.erase == Erase::Page
+            || crate::controllers::covers(
+                &segments,
+                &crate::firmware::Range {
+                    start: plan.board.controller().flash_start,
+                    end: plan.board.controller().end(),
+                },
+            )?);
+    if already_written {
+        for segment in &segments {
+            let mut actual = vec![0; segment.data.len()];
+            read_memory(port.as_mut(), segment.address, &mut actual, job)?;
+            if actual != segment.data {
+                already_written = false;
+                break;
+            }
+        }
+    }
+    if !already_written {
+        job.mutate()?;
+        job.emit(Stage::Erasing, "Erasing STM32 flash", None);
+        erase(port.as_mut(), extended, plan.settings.erase, &sector_ids)?;
+    }
 
     let total: usize = segments.iter().map(|segment| segment.data.len()).sum();
     let mut written = 0;
     for segment in &segments {
+        if already_written {
+            break;
+        }
         for (index, data) in segment.data.chunks(MAX_CHUNK).enumerate() {
             job.check()?;
             let at = segment.address + (index * MAX_CHUNK) as u32;

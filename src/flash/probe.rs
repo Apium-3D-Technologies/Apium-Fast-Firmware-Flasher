@@ -337,6 +337,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    let mut recovery_identity = uid.to_vec();
+    recovery_identity.extend(capacity.to_le_bytes());
+    job.confirm_identity("probe-identity", &recovery_identity)?;
     job.evidence.chip_identity = Some(format!(
         "STM32 0x{identity:03x}, {capacity} bytes, UID {uid_text}"
     ));
@@ -382,18 +385,24 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         plan.board.flash_start,
         plan.board.flash_end,
     )?;
-    let mut merged = Vec::new();
-    for (_, range) in sectors {
-        job.check()?;
-        let mut data = vec![0; (range.end - range.start) as usize];
-        core.read_8(u64::from(range.start), &mut data)
-            .context("Cannot preserve protected or unreadable flash; no erase performed")?;
-        merged.push(crate::controllers::preserve_sector(
-            range.start,
-            data,
-            &plan.firmware.segments,
-        )?);
-    }
+    let merged = if let Some(cached) = job.prepared("probe") {
+        cached
+    } else {
+        let mut merged = Vec::new();
+        for (_, range) in sectors {
+            job.check()?;
+            let mut data = vec![0; (range.end - range.start) as usize];
+            core.read_8(u64::from(range.start), &mut data)
+                .context("Cannot preserve protected or unreadable flash; no erase performed")?;
+            merged.push(crate::controllers::preserve_sector(
+                range.start,
+                data,
+                &plan.firmware.segments,
+            )?);
+        }
+        job.remember("probe", &merged);
+        merged
+    };
     drop(core);
     // The library receives only normal flash data, never option bytes or an unlock permission.
     // Erase one sector per commit so cancellation is honored between erase units.
@@ -409,6 +418,16 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             current_uid == uid,
             "Connected controller changed; refusing to erase"
         );
+        if job.evidence.recovery_attempts > 0 {
+            let mut actual = vec![0; segment.data.len()];
+            session
+                .core(0)?
+                .read_8(u64::from(segment.address), &mut actual)?;
+            if actual == segment.data {
+                job.evidence.bytes_verified += actual.len() as u64;
+                continue;
+            }
+        }
         let mut loader = session.target().flash_loader();
         loader.add_data(u64::from(segment.address), &segment.data)?;
         let mut options = DownloadOptions::default();
