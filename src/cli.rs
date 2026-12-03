@@ -783,14 +783,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         } else {
             monitor_command(args, options, &mut progress)
         };
-        progress.finish(result.is_ok());
+        progress.finish();
         return match result {
             Ok(()) => 0,
             Err(error) => send_error(options, error),
         };
     }
     let outcome = dispatch(command, options, &progress);
-    progress.finish(outcome.is_ok());
+    progress.finish();
     match outcome {
         Ok(output) => {
             let result = if json {
@@ -2427,7 +2427,7 @@ fn monitor_stream(
             Ok(Event::Connected(text)) => {
                 connected = true;
                 reconnecting = false;
-                progress.finish(true);
+                progress.finish();
                 if !options.concise {
                     eprintln!("{}", terminal::notice("●", &text, terminal::SUCCESS));
                 }

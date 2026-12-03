@@ -12,7 +12,7 @@ use crossterm::{
 
 use crate::flash::{Progress, Stage};
 
-use super::terminal::{self, COMMAND, HEADING, SUCCESS};
+use super::terminal::{self, COMMAND};
 
 const BAR_WIDTH: usize = 16;
 const SWEEP_FRAMES: usize = 2 * (BAR_WIDTH + 1);
@@ -24,7 +24,6 @@ const TICK: Duration = Duration::from_millis(80);
 pub(crate) struct Bar(Option<Active>);
 
 struct Active {
-    label: &'static str,
     line: Arc<Mutex<Line>>,
     stop: mpsc::Sender<()>,
     worker: Option<JoinHandle<()>>,
@@ -67,12 +66,7 @@ impl Bar {
                 }
             })
             .ok();
-        Self(Some(Active {
-            label,
-            line,
-            stop,
-            worker,
-        }))
+        Self(Some(Active { line, stop, worker }))
     }
 
     pub(crate) fn update(&self, progress: Progress) {
@@ -113,26 +107,10 @@ impl Bar {
         result
     }
 
-    pub(crate) fn finish(&mut self, success: bool) {
+    pub(crate) fn finish(&mut self) {
         if let Some(mut active) = self.0.take() {
             active.stop();
-            let (marker, percent, status, style) = if success {
-                ("✓", 100, "Done", SUCCESS)
-            } else {
-                ("✕", 0, "Failed", HEADING)
-            };
-            let styled = active.line.lock().unwrap().styled;
-            let label = format!("{status} · {}", active.label);
-            let text = render(
-                marker,
-                &measured_track(percent),
-                &label,
-                styled,
-                style,
-                terminal_width(),
-            );
             Line::clear();
-            eprintln!("{text}");
         }
     }
 }

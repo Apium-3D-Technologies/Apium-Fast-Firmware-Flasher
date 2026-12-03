@@ -219,7 +219,7 @@ pub(crate) fn offer() -> Result<()> {
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let mut progress = Bar::start("Checking host setup", true);
     let report = run(Options::default(), interactive, &progress);
-    progress.finish(report.as_ref().is_ok_and(|report| !report.failed()));
+    progress.finish();
     eprintln!("{}", report?.text(false));
     Ok(())
 }
