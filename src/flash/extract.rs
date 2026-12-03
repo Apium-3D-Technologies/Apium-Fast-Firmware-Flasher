@@ -17,7 +17,9 @@ pub(crate) fn supports_endpoint(board: &Board, device: &Device, protocol: Protoc
             Protocol::Picoboot => device.boot_ready(protocol) || device.can_restart_into_uf2(board),
             Protocol::Stm32Dfu => device.boot_ready(protocol),
             Protocol::SamBa => {
-                device.boot_ready(protocol) || board.reset == crate::boards::Reset::DueProgramming
+                device.boot_ready(protocol)
+                    || board.reset == crate::boards::Reset::DueProgramming
+                    || crate::detection::due_read_transition(device)
             }
             _ => true,
         }

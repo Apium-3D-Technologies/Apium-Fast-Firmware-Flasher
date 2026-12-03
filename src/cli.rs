@@ -1943,16 +1943,16 @@ fn flash_command(
         probe: args.probe.clone(),
         baud: args.baud,
         erase: args.erase.unwrap_or_default(),
-        confirmed_erase: args.yes || interactive_erase,
+        confirmed_erase: args.yes
+            || interactive_erase
+            || board.is_some_and(|b| b.protocol == Protocol::SamBa),
         allow_unverified: args.allow_unverified || (options.unattended && !args.require_verify),
         require_verify: args.require_verify,
         allow_inactive_firmware: false,
         allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
     };
-    if short
-        && args.erase.is_none()
-        && (args.yes || interactive_erase)
+    if args.erase.is_none()
         && board.is_some_and(|board| {
             crate::detection::transport(board, None, settings.protocol) == Protocol::SamBa
         })
@@ -2033,12 +2033,9 @@ fn flash_command(
         let devices = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
         choose_target(&args, &devices, board, &settings).map_err(|e| Error::from_anyhow(3, e))?
     };
-    if short
-        && args.erase.is_none()
-        && (args.yes || interactive_erase)
-        && crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa
-    {
+    if crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa {
         settings.erase = Erase::Chip;
+        settings.confirmed_erase = true;
     }
     let full_erase = settings.erase == Erase::Chip;
     let target_name = device.as_ref().map(|device| device.id.clone());
@@ -2059,7 +2056,7 @@ fn flash_command(
         .map_err(|e| Error::from_anyhow(2, e))?;
     let cancel = interruptible()?;
     let preflight = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
-    if full_erase && !args.yes {
+    if full_erase && !args.yes && plan.protocol != Protocol::SamBa {
         let target = target_name.as_deref().unwrap_or(&board.id);
         confirm(
             options,

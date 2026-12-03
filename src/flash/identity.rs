@@ -151,6 +151,10 @@ pub fn inspect(
         Protocol::SamBa => {
             let chip = if target.boot_ready(Protocol::SamBa) {
                 super::sam::inspect(&target, true)?
+            } else if crate::detection::due_read_transition(&target) {
+                let profile = board.context("Select the FFF Due Native USB profile")?;
+                let boot = super::sam::read_endpoint(profile, &target, &mut job)?;
+                super::sam::inspect(&boot, true)?
             } else if crate::detection::klipper_due_native(&target) {
                 super::sam::klipper::inspect(&target, &mut job)?
             } else if board.is_some_and(|b| b.reset == crate::boards::Reset::DueProgramming) {

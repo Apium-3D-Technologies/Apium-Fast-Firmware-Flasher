@@ -16,6 +16,7 @@ pub fn usb_device<'a, B: UsbBus>(bus: &'a UsbBusAllocator<B>, serial: &'a str) -
             .product(USB_PRODUCT)
             .serial_number(serial)])
         .unwrap()
+        .device_release(0x0102) // FFF non-erasing SAM-BA handover contract.
         .device_class(usbd_serial::USB_CLASS_CDC)
         .device_sub_class(0x02) // Bind Windows' built-in Usbser.sys without an INF.
         .max_packet_size_0(64)

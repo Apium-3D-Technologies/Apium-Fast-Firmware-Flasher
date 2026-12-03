@@ -361,6 +361,11 @@ pub(crate) fn inspect(
         target = enter_bootsel(&target, board, &mut job)?;
         report.set_endpoint(&target);
     }
+    if protocol == Protocol::SamBa && crate::detection::due_read_transition(&target) {
+        let profile = board.context("Select the FFF Due Native USB profile")?;
+        target = sam::read_endpoint(profile, &target, &mut job)?;
+        report.set_endpoint(&target);
+    }
     job.emit(
         Stage::Connecting,
         format!("Reading MCU information over {}", protocol.name()),

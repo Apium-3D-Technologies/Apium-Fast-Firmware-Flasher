@@ -131,14 +131,17 @@ pub fn serial_number() -> [u8; 32] {
     serial
 }
 
+// The boot mapping can change as soon as GPNVM1 is cleared. Keep this entire
+// handover, including its literal pool, in SRAM (ArduinoCore-sam's banzai).
+#[unsafe(link_section = ".data.enter_bootloader")]
+#[inline(never)]
 pub fn enter_bootloader() -> ! {
     cortex_m::interrupt::disable();
     // Select the factory SAM-BA ROM without erasing the application here.
     // FFF checks the chip identity and performs the erase during the upload.
-    wait_set(EFC0 + 8, 1);
+    while read(EFC0 + 8) & 1 == 0 {}
     write(EFC0 + 4, 0x5a00_010c); // Clear GPNVM1 (boot from ROM).
-    wait_set(EFC0 + 8, 1);
-    assert_eq!(read(EFC0 + 8) & 0b110, 0, "Boot selection failed");
+    while read(EFC0 + 8) & 1 == 0 {}
     cortex_m::asm::dsb();
     write(0x400e_1a00, 0xa500_0005); // Reset the processor and peripherals.
     loop {

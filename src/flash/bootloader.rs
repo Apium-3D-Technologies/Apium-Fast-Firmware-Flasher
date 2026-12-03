@@ -82,6 +82,10 @@ pub(crate) fn enter_bootloader_for(
             }
             BootEntry::Ready => {}
             BootEntry::DueErase => sam::boot_only(board, &target, &mut job)?,
+            BootEntry::DueRomTouch => {
+                let boot = sam::read_endpoint(board, &target, &mut job)?;
+                sam::inspect(&boot, true)?;
+            }
             BootEntry::EspReset => esp::boot_only(board, &target, &job)?,
             BootEntry::UpdiTouch => {
                 job.emit(

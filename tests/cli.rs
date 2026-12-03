@@ -878,25 +878,51 @@ fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
 }
 
 #[test]
-fn arduino_due_erase_requires_explicit_confirmation_before_discovery() {
-    let output = Command::new(env!("CARGO_BIN_EXE_fff"))
-        .args([
-            "flash",
-            "image.bin",
-            "--board",
-            "arduino-due-programming",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("--erase chip --yes")
-    );
+fn due_flash_authorizes_required_erase_but_standalone_erase_still_needs_confirmation() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("due.bin");
+    std::fs::write(
+        &image,
+        [
+            0x2008_8000u32.to_le_bytes(),
+            0x0008_0009u32.to_le_bytes(),
+            [0x42; 4],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    for board in ["arduino-due-programming", "arduino-due-native"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args([
+                "flash",
+                image.to_str().unwrap(),
+                "--board",
+                board,
+                "--dry-run",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["status"], "ok");
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(["erase", "--board", board, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--yes")
+        );
+    }
 }
 
 #[test]

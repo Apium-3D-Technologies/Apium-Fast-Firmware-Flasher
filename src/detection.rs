@@ -14,6 +14,7 @@ pub enum BootEntry {
     PicoReset,
     EspReset,
     DueErase,
+    DueRomTouch,
     Manual,
     Unsupported,
 }
@@ -92,6 +93,20 @@ pub fn transport(board: &Board, device: Option<&Device>, requested: Option<Proto
     })
 }
 
+/// Only the versioned FFF fixture promises a non-erasing Native USB handover.
+pub(crate) fn due_read_transition(device: &Device) -> bool {
+    device.vid == Some(0x1209)
+        && device.pid == Some(0x0001)
+        && device.usb_revision == Some(0x0102)
+        && device.name == "FFF Arduino Due Blink"
+        && device
+            .board_candidates
+            .iter()
+            .any(|id| id == "arduino-due-native")
+        && device.ports.len() == 1
+        && device.location.is_some()
+}
+
 pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
     if device.boot_ready(board.protocol)
         || (board.supports(Protocol::Picoboot) && device.boot_ready(Protocol::Picoboot))
@@ -116,6 +131,9 @@ pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
     }
     if device.ports.len() != 1 || device.location.is_none() {
         return BootEntry::Manual;
+    }
+    if board.reset == Reset::DueNative && due_read_transition(device) {
+        return BootEntry::DueRomTouch;
     }
     match board.reset {
         Reset::DueNative | Reset::DueProgramming => BootEntry::DueErase,
@@ -163,6 +181,37 @@ pub fn capabilities(device: &Device) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_non_erasing_entry_requires_the_exact_versioned_fixture_contract() {
+        let mut target = Device {
+            vid: Some(0x1209),
+            pid: Some(1),
+            usb_revision: Some(0x0102),
+            name: "FFF Arduino Due Blink".into(),
+            board_candidates: vec!["arduino-due-native".into()],
+            ports: vec!["mock".into()],
+            location: Some("usb:1:2".into()),
+            ..Device::default()
+        };
+        let board = crate::boards::get("arduino-due-native").unwrap();
+        assert!(due_read_transition(&target));
+        assert_eq!(boot_entry(&target, board), BootEntry::DueRomTouch);
+        assert!(crate::flash::extract::supports_endpoint(
+            board,
+            &target,
+            Protocol::SamBa
+        ));
+        target.usb_revision = Some(0x0101);
+        assert!(!due_read_transition(&target));
+        assert_eq!(boot_entry(&target, board), BootEntry::DueErase);
+        target.usb_revision = Some(0x0102);
+        target.name = "Unrelated private-test device".into();
+        assert!(!due_read_transition(&target));
+        target.name = "FFF Arduino Due Blink".into();
+        target.location = None;
+        assert!(!due_read_transition(&target));
+    }
 
     #[test]
     fn recognizes_the_mcu_in_a_custom_klipper_usb_product() {
@@ -327,7 +376,8 @@ pub(crate) fn profiles_for(
                         | BootEntry::UpdiTouch
                         | BootEntry::PicoReset
                         | BootEntry::EspReset
-                        | BootEntry::DueErase => true,
+                        | BootEntry::DueErase
+                        | BootEntry::DueRomTouch => true,
                         BootEntry::Manual => {
                             device.location.is_some()
                                 && (board.supports(Protocol::Stm32Dfu)

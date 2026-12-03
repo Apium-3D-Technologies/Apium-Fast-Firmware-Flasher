@@ -33,10 +33,51 @@ const ERASE_ALL: u8 = 0x05;
 const SET_BOOT_BIT: u8 = 0x0b;
 const CLEAR_BOOT_BIT: u8 = 0x0c;
 const READ_BOOT_BITS: u8 = 0x0d;
-const BOOT_TIMEOUT: Duration = Duration::from_secs(15);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) fn read_endpoint(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Device> {
+    if target.boot_ready(Protocol::SamBa) {
+        return Ok(target.clone());
+    }
+    ensure!(
+        board.reset == Reset::DueNative && crate::detection::due_read_transition(target),
+        crate::diagnostics::Remedy::new(
+            "read_transport_required",
+            "This Due application does not promise a non-erasing boot transition. Use an already active SAM-BA endpoint or SWD; info/extract never invoke Programming-port erase entry"
+        )
+    );
+    job.check()?;
+    target.revalidate(&devices::scan()?)?;
+    job.emit(
+        Stage::WaitingForBootloader,
+        "Entering FFF Due ROM without erasing flash",
+        None,
+    );
+    touch_1200(target.serial_path()?)?;
+    let deadline = Instant::now() + BOOT_TIMEOUT;
+    loop {
+        job.wait()?;
+        if let Some(boot) =
+            super::recovery::boot_candidate(&devices::scan()?, target, board, Protocol::SamBa)?
+        {
+            return Ok(boot);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "FFF Due did not reappear in ROM within 30 seconds; no erase was requested"
+        );
+    }
+}
 
 pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
-    // The normal 1200-baud transition can erase both banks. Open only an active ROM monitor.
+    // Only the versioned fixture promises a non-erasing Native USB transition.
+    let selected;
+    let target = if crate::detection::due_read_transition(target) {
+        selected = read_endpoint(board, target, job)?;
+        &selected
+    } else {
+        target
+    };
     let native = target.boot_ready(Protocol::SamBa);
     let mut monitor = SerialMonitor::connect(target.serial_path()?, native).context(
         crate::diagnostics::Remedy::new("read_transport_required", "No active SAM-BA connection. To read installed Due firmware, connect an external SWD probe and select it in Extract Firmware. The normal USB bootloader entry erases flash."),
@@ -111,6 +152,11 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     let total = pages.len();
     for (index, (&address, data)) in pages.iter().enumerate() {
         job.check()?;
+        // Both banks were erased above. A backup can contain hundreds of KiB
+        // of blank pages; leave these erased and still verify them below.
+        if data.iter().all(|&byte| byte == 0xff) {
+            continue;
+        }
         monitor.write_page(address, data)?;
         job.emit(
             Stage::Writing,
@@ -254,6 +300,10 @@ fn enter_bootloader(
     job: &mut Job<'_>,
 ) -> Result<SerialMonitor> {
     let native = board.reset == Reset::DueNative;
+    if native && crate::detection::due_read_transition(target) {
+        let boot = read_endpoint(board, target, job)?;
+        return SerialMonitor::connect(boot.serial_path()?, true);
+    }
     let path = target.serial_path()?;
     if native && target.boot_protocol == Some(Protocol::SamBa) {
         return SerialMonitor::connect(path, true)
@@ -355,6 +405,7 @@ fn firmware_pages(segments: &[Segment]) -> Result<BTreeMap<u32, [u8; PAGE_SIZE]>
 struct Monitor<T> {
     port: T,
     native: bool,
+    word_reads: bool,
 }
 
 type SerialMonitor = Monitor<Box<dyn SerialPort>>;
@@ -388,7 +439,11 @@ impl SerialMonitor {
             matches!(&reply, b"\n\r" | b"\r\n"),
             "Unexpected SAM-BA binary mode response."
         );
-        Ok(Self { port, native })
+        Ok(Self {
+            port,
+            native,
+            word_reads: false,
+        })
     }
 }
 
@@ -487,21 +542,69 @@ impl<T: Read + Write> Monitor<T> {
         Ok(u32::from_le_bytes(bytes))
     }
 
+    fn read_words(&mut self, address: u32, data: &mut [u8]) -> Result<()> {
+        ensure!(
+            address.is_multiple_of(4) && data.len().is_multiple_of(4),
+            "SAM read alignment"
+        );
+        for (index, chunk) in data.chunks_mut(4).enumerate() {
+            chunk.copy_from_slice(&self.read_word(address + (index * 4) as u32)?.to_le_bytes());
+        }
+        Ok(())
+    }
+
     fn read_bytes(&mut self, address: u32, data: &mut [u8]) -> Result<()> {
-        if self.native {
-            // SAM ROM USB bulk reads have a power-of-two length erratum above 32
-            // bytes. Small non-power-of-two requests also bound cancellation latency.
-            for (index, chunk) in data.chunks_mut(63).enumerate() {
-                let address = address + (index * 63) as u32;
-                self.port
-                    .write_all(format!("R{address:08X},{:08X}#", chunk.len()).as_bytes())?;
-                self.port.read_exact(chunk)?;
-            }
-        } else {
-            ensure!(data.len().is_multiple_of(4), "SAM UART read alignment");
-            for (index, chunk) in data.chunks_mut(4).enumerate() {
-                chunk.copy_from_slice(&self.read_word(address + (index * 4) as u32)?.to_le_bytes());
-            }
+        ensure!(
+            address.is_multiple_of(4) && data.len().is_multiple_of(4),
+            "SAM read alignment"
+        );
+        if data.is_empty() {
+            return Ok(());
+        }
+        if !self.native || self.word_reads {
+            return self.read_words(address, data);
+        }
+        // Compare independent SAM-BA commands. Some ROM/USB sessions returned
+        // complete, zero-filled R replies even though w still read real flash.
+        let offsets = [0, (data.len() / 2) & !3, data.len() - 4];
+        let mut reference = [0u32; 3];
+        for (slot, &offset) in reference.iter_mut().zip(&offsets) {
+            *slot = self.read_word(address + offset as u32)?;
+        }
+        for (index, chunk) in data.chunks_mut(63).enumerate() {
+            let start = address + (index * 63) as u32;
+            self.port
+                .write_all(format!("R{start:08X},{:08X}#", chunk.len()).as_bytes())?;
+            self.port.read_exact(chunk)?;
+        }
+        let mismatch = offsets
+            .iter()
+            .zip(reference)
+            .any(|(&offset, word)| data[offset..offset + 4] != word.to_le_bytes());
+        if mismatch || data.iter().all(|&byte| byte == 0) {
+            // Zero is legal flash content. Accept it only after an independent
+            // word read; never publish an unconfirmed zero-filled dump.
+            self.read_words(address, data)?;
+            ensure!(
+                offsets
+                    .iter()
+                    .zip(reference)
+                    .all(|(&offset, word)| data[offset..offset + 4] == word.to_le_bytes()),
+                crate::diagnostics::Remedy::new(
+                    "read_inconsistent",
+                    "SAM-BA read methods disagree; no firmware file saved"
+                )
+            );
+            self.word_reads = true;
+        }
+        for (&offset, word) in offsets.iter().zip(reference) {
+            ensure!(
+                self.read_word(address + offset as u32)? == word,
+                crate::diagnostics::Remedy::new(
+                    "read_inconsistent",
+                    "SAM-BA returned unstable flash data; no firmware file saved"
+                )
+            );
         }
         Ok(())
     }
@@ -605,6 +708,7 @@ mod tests {
                 commands: Vec::new(),
             },
             native: false,
+            word_reads: false,
         }
     }
 
@@ -688,19 +792,63 @@ mod tests {
     {
         let mut due = Monitor {
             port: Wire {
-                replies: Cursor::new(vec![0xff; 128]),
+                replies: Cursor::new(vec![0xff; 128 + 24]),
                 commands: Vec::new(),
             },
             native: true,
+            word_reads: false,
         };
         let mut data = [0; 128];
         due.read_bytes(FLASH_BASE, &mut data)?;
         assert_eq!(
             due.port.commands,
-            b"R00080000,0000003F#R0008003F,0000003F#R0008007E,00000002#"
+            b"w00080000,4#w00080040,4#w0008007C,4#R00080000,0000003F#R0008003F,0000003F#R0008007E,00000002#w00080000,4#w00080040,4#w0008007C,4#"
         );
         super::super::erase::verify_blank(FLASH_BASE, &data)?;
         assert!(due.read_bytes(FLASH_BASE, &mut data).is_err());
+        Ok(())
+    }
+    #[test]
+    fn zero_bulk_replies_are_cross_checked_and_fall_back_to_words() -> Result<()> {
+        let expected = vec![0x42; 128];
+        let mut replies = vec![0x42; 12]; // word references
+        replies.extend([0; 128]); // broken, complete R reply
+        replies.extend(&expected); // independent word fallback
+        replies.extend([0x42; 12]); // stable reference check
+        let mut due = Monitor {
+            port: Wire {
+                replies: Cursor::new(replies),
+                commands: Vec::new(),
+            },
+            native: true,
+            word_reads: false,
+        };
+        let mut actual = vec![0; 128];
+        due.read_bytes(FLASH_BASE, &mut actual)?;
+        assert_eq!(actual, expected);
+        assert!(due.word_reads);
+        let mut replies = vec![1; 12];
+        replies.extend([0; 256]); // inconsistent fallback
+        let mut due = Monitor {
+            port: Wire {
+                replies: Cursor::new(replies),
+                commands: Vec::new(),
+            },
+            native: true,
+            word_reads: false,
+        };
+        assert!(due.read_bytes(FLASH_BASE, &mut actual).is_err());
+        // Genuine zeros are legal if both independent commands agree.
+        let mut due = Monitor {
+            port: Wire {
+                replies: Cursor::new(vec![0; 280]),
+                commands: Vec::new(),
+            },
+            native: true,
+            word_reads: false,
+        };
+        due.read_bytes(FLASH_BASE, &mut actual)?;
+        assert!(actual.iter().all(|&byte| byte == 0));
         Ok(())
     }
 }

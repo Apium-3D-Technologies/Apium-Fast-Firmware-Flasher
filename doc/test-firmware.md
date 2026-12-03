@@ -85,7 +85,7 @@ use a supported Linux host for the entire set.
 
 ## Flash and reconnect
 
-- **Due** · Requires `--erase chip --yes`. Blink exposes **FFF Arduino Due Blink** with a unique USB serial. Use Programming USB if Native USB is absent.
+- **Due** · Flashing authorizes the required erase of both banks; standalone erase still requires confirmation. Blink exposes **FFF Arduino Due Blink** with a unique USB serial. Use Programming USB if Native USB is absent.
 - **Pico** · Use Picoboot. Blink exposes a Pico SDK-compatible reset interface and WinUSB descriptors. [Pico guide](pico.md)
 - **Octopus F446** · Image starts at `0x08008000`. **ESP** · Use the merged BIN with `--offset 0x0`.
 - **ATmega32U4** · Blink has no application USB interface. Double-tap RESET for Caterina or use ISP.
