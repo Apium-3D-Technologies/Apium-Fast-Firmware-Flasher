@@ -235,7 +235,7 @@ impl Prepared {
         settings: Settings,
         source: &Source,
     ) -> Result<Self> {
-        let uf2_image = matches!(source, Source::File { path, .. } if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uf2")));
+        let uf2_image = firmware::is_uf2(source);
         let protocol = flash_protocol(board, device.as_ref(), &settings, uf2_image);
         let mut selected = settings.clone();
         selected.protocol = Some(protocol);

@@ -84,7 +84,16 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 use sha2::{Digest, Sha256};
                 format!("{:x}", Sha256::digest(&bytes))
             };
-            let extension = extension(path);
+            let extension = format(&bytes).unwrap_or_else(|| {
+                match extension(path).as_str() {
+                    "elf" => "elf",
+                    "hex" => "hex",
+                    "uf2" => "uf2",
+                    "json" => "json",
+                    _ => "bin",
+                }
+                .into()
+            });
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -99,7 +108,7 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                     (esp_manifest::segments(&bytes, path, board)?, None)
                 }
                 "bin" if protocol != Protocol::Uf2 => {
-                    let address = offset.or(board.offset).ok_or_else(|| {
+                    let address = offset.or_else(|| binary_offset(&bytes, board)).ok_or_else(|| {
                         anyhow!(
                             "Set --offset for this raw binary. Run `fff guide offsets` for details."
                         )
@@ -152,10 +161,14 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
             );
             let mut segments = Vec::with_capacity(paths.len());
             for (address, path) in paths {
-                ensure!(extension(path) == "bin", "ESP segments must be .bin files.");
+                let data = read(path)?;
+                ensure!(
+                    format(&data).is_none(),
+                    "Explicit ESP segments require raw binary data; provide the addressed HEX/ELF/UF2/manifest as a single input instead"
+                );
                 segments.push(Segment {
                     address: *address,
-                    data: read(path)?,
+                    data,
                 });
             }
             Firmware {
@@ -194,6 +207,97 @@ fn supports_elf_hex(protocol: Protocol) -> bool {
             | Protocol::SamBa
             | Protocol::Picoboot
     )
+}
+
+/// Content signatures take precedence over a user-controlled filename.
+pub(crate) fn format(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(b"\x7fELF") {
+        Some("elf".into())
+    } else if bytes.starts_with(&[0x55, 0x46, 0x32, 0x0a, 0x57, 0x51, 0x5d, 0x9e]) {
+        Some("uf2".into())
+    } else if bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(b':')
+    {
+        Some("hex".into())
+    } else if serde_json::from_slice::<serde_json::Value>(bytes)
+        .is_ok_and(|value| value.get("flash_files").is_some())
+    {
+        Some("json".into())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_uf2(source: &Source) -> bool {
+    match source {
+        Source::File { path, .. } => read(path)
+            .ok()
+            .is_some_and(|bytes| format(&bytes).as_deref() == Some("uf2")),
+        _ => false,
+    }
+}
+
+/// Hints narrow profiles; they never replace the target's active identity check.
+pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
+    let Source::File { path, .. } = source else {
+        return Ok(None);
+    };
+    let bytes = read(path)?;
+    if format(&bytes).as_deref() == Some("uf2") {
+        return Ok(bytes
+            .get(28..32)
+            .and_then(|value| value.try_into().ok())
+            .map(u32::from_le_bytes)
+            .and_then(|family| match family {
+                0xe48b_ff56 => Some("rp2040"),
+                0xe48b_ff59..=0xe48b_ff5b => Some("rp2350"),
+                _ => None,
+            })
+            .map(str::to_owned));
+    }
+    if format(&bytes).as_deref() == Some("json") {
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+        return Ok(manifest["extra_esptool_args"]["chip"]
+            .as_str()
+            .map(str::to_owned));
+    }
+    // ESP32-family boot image headers contain the exact chip ID at bytes 12..14.
+    for offset in [0, 0x1000] {
+        if let Some(header) = bytes
+            .get(offset..offset + 24)
+            .filter(|header| header[0] == 0xe9 && (1..=16).contains(&header[1]))
+        {
+            let id = u16::from_le_bytes([header[12], header[13]]);
+            let mcu = match id {
+                0 => "esp32",
+                2 => "esp32s2",
+                5 => "esp32c3",
+                9 => "esp32s3",
+                12 => "esp32c6",
+                16 => "esp32h2",
+                _ => continue,
+            };
+            // ESP8266 has a different eight-byte header. Its checked image parser
+            // takes precedence, avoiding an accidental ID in its segment data.
+            if crate::flash::esp8266::validate_boot_image(&bytes[offset..]).is_ok() {
+                return Ok(Some("esp8266".into()));
+            }
+            return Ok(Some(mcu.into()));
+        }
+    }
+    Ok(None)
+}
+
+fn binary_offset(bytes: &[u8], board: &Board) -> Option<u32> {
+    board.offset.or_else(|| {
+        // A merged flash image carries a partition table at its physical offset.
+        // An application alone has no reliable universal load address.
+        (board.protocol == Protocol::Esp && bytes.get(0x8000..0x8002) == Some(&[0xaa, 0x50]))
+            .then_some(0)
+    })
 }
 
 fn extension(path: &Path) -> String {
@@ -480,6 +584,22 @@ fn uf2_segments(bytes: &[u8], board: &Board) -> Result<Vec<Segment>> {
 mod tests {
     use super::*;
     use crate::boards;
+
+    #[test]
+    fn content_signatures_override_misleading_extensions() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("renamed.bin");
+        std::fs::write(&path, b":0400000001020304F2\n:00000001FF\n")?;
+        let image = load(
+            &Source::File { path, offset: None },
+            crate::boards::get("arduino-uno-r3")?,
+            Protocol::Stk500v1,
+        )?;
+        assert_eq!(image.segments[0].data, [1, 2, 3, 4]);
+        assert_eq!(format(b"\x7fELFstuff").as_deref(), Some("elf"));
+        assert_eq!(format(b"random raw binary"), None);
+        Ok(())
+    }
 
     #[test]
     fn intel_hex_round_trip_crosses_an_extended_address_window() -> Result<()> {

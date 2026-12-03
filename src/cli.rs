@@ -25,6 +25,7 @@ mod info_target;
 pub(crate) mod progress;
 pub(crate) mod prompt;
 pub(crate) mod reports;
+mod resolve;
 mod terminal;
 
 const UNATTENDED_TIMEOUT: Duration = Duration::from_secs(30);
@@ -925,11 +926,19 @@ fn send_error(options: RunOptions, error: Error) -> u8 {
 }
 
 fn interruptible() -> Result<Cancel, Error> {
-    let cancel = Cancel::default();
-    let handler = cancel.clone();
-    ctrlc::set_handler(move || handler.request())
-        .map_err(|error| Error::new(1, error.to_string()))?;
-    Ok(cancel)
+    // Identification and the subsequent transfer share one cancellation signal.
+    // ctrlc allows exactly one handler per process, including multi-stage commands.
+    static CANCEL: std::sync::OnceLock<Result<Cancel, String>> = std::sync::OnceLock::new();
+    CANCEL
+        .get_or_init(|| {
+            let cancel = Cancel::default();
+            let handler = cancel.clone();
+            ctrlc::set_handler(move || handler.request()).map_err(|error| error.to_string())?;
+            Ok(cancel)
+        })
+        .as_ref()
+        .cloned()
+        .map_err(|message| Error::new(1, message.clone()))
 }
 
 fn confirm(
@@ -1170,7 +1179,7 @@ fn dispatch(
                 .transpose()
                 .map_err(|e| Error::from_anyhow(2, e))?;
             let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            let target = operation_target(&selector, &snapshot, board, Operation::Reset)
+            let target = operation_target(&selector, &snapshot, board, Operation::Reset, options)
                 .map_err(|e| Error::from_anyhow(3, e))?;
             let board = board
                 .or_else(|| crate::detection::board(&target))
@@ -1206,8 +1215,9 @@ fn dispatch(
                 .transpose()
                 .map_err(|e| Error::from_anyhow(2, e))?;
             let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            let target = operation_target(&selector, &snapshot, board, Operation::Bootloader)
-                .map_err(|e| Error::from_anyhow(3, e))?;
+            let target =
+                operation_target(&selector, &snapshot, board, Operation::Bootloader, options)
+                    .map_err(|e| Error::from_anyhow(3, e))?;
             let board = board
                 .or_else(|| crate::detection::board(&target))
                 .ok_or_else(|| {
@@ -1349,7 +1359,13 @@ fn info_command(
             } else if args.auto && board.is_none() {
                 info_target::select_only(&snapshot, args.protocol, !args.no_reset)?
             } else {
-                operation_target(&args.selector, &snapshot, board, Operation::McuInfo)?
+                operation_target(
+                    &args.selector,
+                    &snapshot,
+                    board,
+                    Operation::McuInfo,
+                    options,
+                )?
             }
         };
         flash::mcu_info::inspect(
@@ -1520,34 +1536,117 @@ fn operation_target(
     devices: &[Device],
     board: Option<&Board>,
     operation: Operation,
+    options: RunOptions,
+) -> Result<Device> {
+    let start = std::time::Instant::now();
+    operation_target_with_refresh(selector, devices, board, operation, options, || {
+        if start.elapsed() >= Duration::from_secs(3) {
+            return Ok(None);
+        }
+        thread::sleep(devices::POLL_INTERVAL);
+        devices::scan().map(Some)
+    })
+}
+
+fn operation_target_with_refresh(
+    selector: &Selector,
+    devices: &[Device],
+    board: Option<&Board>,
+    operation: Operation,
+    options: RunOptions,
+    mut refresh: impl FnMut() -> Result<Option<Vec<Device>>>,
 ) -> Result<Device> {
     if let Some(device) = manual_selection(selector, devices, board)? {
         return Ok(device);
     }
-    let candidates: Vec<_> = devices
-        .iter()
-        .filter(|d| {
-            if let Some(board) = board {
-                d.compatible(board)
-                    && match operation {
-                        Operation::Reset => flash::reset::available(board, d),
-                        Operation::Monitor | Operation::Rename => {
-                            crate::detection::availability(d, operation).is_ok()
+    let mut snapshot = std::borrow::Cow::Borrowed(devices);
+    loop {
+        let candidates: Vec<_> = snapshot
+            .iter()
+            .filter(|d| {
+                if let Some(board) = board {
+                    d.compatible(board)
+                        && match operation {
+                            Operation::Reset => flash::reset::available(board, d),
+                            Operation::Monitor | Operation::Rename => {
+                                crate::detection::availability(d, operation).is_ok()
+                            }
+                            _ => true,
                         }
-                        _ => true,
-                    }
-            } else {
-                relevant(d) && crate::detection::availability(d, operation).is_ok()
-            }
-        })
-        .collect();
-    unique_target(&candidates, board, devices)
+                } else {
+                    relevant(d) && crate::detection::availability(d, operation).is_ok()
+                }
+            })
+            .collect();
+        // Native USB disappears briefly after a successful flash/reset. Allow the
+        // requested board to enumerate before failing the next active command.
+        if candidates.is_empty()
+            && board.is_some()
+            && matches!(
+                operation,
+                Operation::Reset | Operation::Monitor | Operation::Bootloader
+            )
+            && let Some(next) = refresh()?
+        {
+            snapshot = std::borrow::Cow::Owned(next);
+            continue;
+        }
+        return unique_target(&candidates, board, &snapshot, options.can_prompt());
+    }
+}
+
+#[cfg(test)]
+mod operation_arrival_tests {
+    use super::*;
+
+    #[test]
+    fn active_selection_waits_for_usb_arrival_and_does_not_pick_ambiguous_boards() -> Result<()> {
+        let board = boards::get("arduino-uno-r3")?;
+        let options = RunOptions {
+            json: true,
+            ..RunOptions::default()
+        };
+        let target = Device {
+            id: "usb:expected".into(),
+            board_candidates: vec![board.id.clone()],
+            ports: vec!["test-port".into()],
+            ..Device::default()
+        };
+        let mut snapshots = vec![vec![], vec![target.clone()]].into_iter();
+        let selected = operation_target_with_refresh(
+            &Selector::default(),
+            &[],
+            Some(board),
+            Operation::Reset,
+            options,
+            || Ok(snapshots.next()),
+        )?;
+        assert_eq!(selected.id, target.id);
+        let other = Device {
+            id: "usb:other".into(),
+            ..target.clone()
+        };
+        let error = operation_target_with_refresh(
+            &Selector::default(),
+            &[],
+            Some(board),
+            Operation::Reset,
+            options,
+            || Ok(Some(vec![target.clone(), other.clone()])),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Several targets match"));
+        assert!(error.to_string().contains("usb:expected"));
+        assert!(error.to_string().contains("usb:other"));
+        Ok(())
+    }
 }
 
 fn unique_target(
     candidates: &[&Device],
     board: Option<&Board>,
     devices: &[Device],
+    interactive: bool,
 ) -> Result<Device> {
     let profiles: Vec<_> = candidates
         .iter()
@@ -1599,6 +1698,13 @@ fn unique_target(
             bail!("No matching target is available.{instruction}{problems}")
         }
         _ => {
+            if interactive {
+                let labels = candidates
+                    .iter()
+                    .map(|device| format!("{} · {}", device.name, device.id))
+                    .collect::<Vec<_>>();
+                return Ok(candidates[prompt::select("Choose the controller", &labels)?].clone());
+            }
             let list = candidates
                 .iter()
                 .map(|device| format!("{} ({})", device.name, device.id))
@@ -1614,85 +1720,9 @@ fn choose_target(
     devices: &[Device],
     board: Option<&'static Board>,
     settings: &Settings,
+    options: RunOptions,
 ) -> Result<(&'static Board, Option<Device>)> {
-    let uf2 = args
-        .firmware
-        .as_deref()
-        .and_then(Path::extension)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("uf2"));
-    let selected = manual_selection(&args.selector, devices, board)?;
-    if let Some(device) = selected {
-        let board = match board {
-            Some(board) => board,
-            None => {
-                let [id] = device.board_candidates.as_slice() else {
-                    bail!(
-                        "Select the exact board profile with --board. Run fff boards for profiles."
-                    );
-                };
-                boards::get(id)?
-            }
-        };
-        return Ok((board, Some(device)));
-    }
-    if let Some(board) = board {
-        let protocol = crate::detection::transport(board, None, args.protocol);
-        let boot = matches!(
-            protocol,
-            Protocol::Stm32Dfu | Protocol::Uf2 | Protocol::Picoboot
-        );
-        let matches: Vec<_> = devices
-            .iter()
-            .filter(|device| {
-                let protocol = flash::flash_protocol(board, Some(device), settings, uf2);
-                device.compatible_protocol(board, protocol)
-                    && (!matches!(
-                        protocol,
-                        Protocol::Stm32Dfu | Protocol::Uf2 | Protocol::Picoboot
-                    ) || device.boot_ready(protocol)
-                        || device.can_restart_into_uf2(board))
-            })
-            .collect();
-        let blocked = devices.iter().any(|d| {
-            !d.access.is_empty()
-                && (d.board_candidates.contains(&board.id) || d.board_candidates.is_empty())
-        });
-        if matches.is_empty() && boot && !blocked {
-            if args.wait_for_bootloader.is_some() {
-                return Ok((board, None));
-            }
-            return Err(crate::diagnostics::Remedy::boot(&board.instructions).into());
-        }
-        return unique_target(&matches, Some(board), devices).map(|target| (board, Some(target)));
-    }
-
-    let matches: Vec<_> = devices
-        .iter()
-        .filter(|device| {
-            device.board_candidates.len() == 1
-                && boards::get(&device.board_candidates[0]).is_ok_and(|board| {
-                    let protocol = flash::flash_protocol(board, Some(device), settings, uf2);
-                    device.compatible_protocol(board, protocol)
-                })
-        })
-        .collect();
-    match matches.as_slice() {
-        [device]
-            if devices
-                .iter()
-                .filter(|candidate| relevant(candidate))
-                .count()
-                == 1 =>
-        {
-            Ok((
-                boards::get(&device.board_candidates[0])?,
-                Some((*device).clone()),
-            ))
-        }
-        _ => bail!(
-            "Select an unambiguous target and board with --device, --port, or --alias and --board. Run fff list to see connected targets."
-        ),
-    }
+    resolve::flash_target(args, devices, board, settings, options)
 }
 
 fn erase_command(
@@ -1805,6 +1835,7 @@ fn erase_command(
             &devices::scan().map_err(|e| Error::from_anyhow(3, e))?,
             board,
             &settings,
+            options,
         )
         .map_err(|e| Error::from_anyhow(3, e))?
     };
@@ -1977,7 +2008,7 @@ fn flash_command(
         let (board, device) =
             if args.selector.is_explicit() && settings.protocol != Some(Protocol::AvrProgrammer) {
                 let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-                choose_target(&args, &snapshot, board, &settings)
+                choose_target(&args, &snapshot, board, &settings, options)
                     .map_err(|e| Error::from_anyhow(3, e))?
             } else {
                 (
@@ -2031,7 +2062,8 @@ fn flash_command(
         (board, Some(Device::explicit_port(port)))
     } else {
         let devices = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-        choose_target(&args, &devices, board, &settings).map_err(|e| Error::from_anyhow(3, e))?
+        choose_target(&args, &devices, board, &settings, options)
+            .map_err(|e| Error::from_anyhow(3, e))?
     };
     if crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa {
         settings.erase = Erase::Chip;
@@ -2178,8 +2210,14 @@ fn extract_command(
         }
         Device::explicit_port(args.selector.port.as_deref().expect("clap requires --port"))
     } else {
-        operation_target(&args.selector, &snapshot, board, Operation::Extract)
-            .map_err(|e| Error::from_anyhow(3, e))?
+        operation_target(
+            &args.selector,
+            &snapshot,
+            board,
+            Operation::Extract,
+            options,
+        )
+        .map_err(|e| Error::from_anyhow(3, e))?
     };
     let board = board
         .or_else(|| crate::detection::board(&target))
@@ -2252,7 +2290,7 @@ fn rename_command(
         .map_err(|e| Error::from_anyhow(2, e))?;
     let product = flash::klipper_product_name(name).map_err(|e| Error::from_anyhow(2, e))?;
     let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-    let target = operation_target(&selector, &snapshot, board, Operation::Rename)
+    let target = operation_target(&selector, &snapshot, board, Operation::Rename, options)
         .map_err(|e| Error::from_anyhow(3, e))?;
     crate::detection::availability(&target, Operation::Rename).map_err(|e| Error::new(3, e))?;
     if !yes {
@@ -2405,7 +2443,7 @@ fn monitor_stream(
     let devices = devices::scan()?;
     let target = match args.selector.port.as_deref() {
         Some(port) if args.restore => select_serial_port(&devices, port, true)?,
-        _ => operation_target(&args.selector, &devices, board, Operation::Monitor)?,
+        _ => operation_target(&args.selector, &devices, board, Operation::Monitor, options)?,
     };
     let cancel = interruptible().map_err(|e| anyhow!(e.message))?;
     let defaults = Options::default();
@@ -2526,4 +2564,13 @@ fn monitor_stream(
         *progress = progress::Bar::default();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    #[test]
+    fn identification_and_transfer_can_share_the_signal_handler() {
+        assert!(super::interruptible().is_ok());
+        assert!(super::interruptible().is_ok());
+    }
 }

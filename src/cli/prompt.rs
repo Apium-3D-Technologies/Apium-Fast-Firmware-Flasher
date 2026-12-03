@@ -56,6 +56,45 @@ pub(crate) fn ask(description: &str, action: &str) -> Result<bool> {
     }
 }
 
+/// Terminal-only target/profile picker. No fallback to stdin in scripted output.
+pub(crate) fn select(description: &str, choices: &[String]) -> Result<usize> {
+    anyhow::ensure!(!choices.is_empty(), "No choices available");
+    let mut output = io::stderr().lock();
+    writeln!(output, "{description}")?;
+    for (index, choice) in choices.iter().enumerate() {
+        writeln!(output, "  {}. {choice}", index + 1)?;
+    }
+    let _input = PromptInput::start(&mut output)?;
+    let mut selected = 0;
+    loop {
+        execute!(output, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+        write!(
+            output,
+            "› {}  (↑/↓ select, Enter continue, Esc cancel)",
+            choices[selected]
+        )?;
+        output.flush()?;
+        if let Event::Key(key) = event::read()? {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key.code {
+                KeyCode::Up => selected = (selected + choices.len() - 1) % choices.len(),
+                KeyCode::Down | KeyCode::Tab => selected = (selected + 1) % choices.len(),
+                KeyCode::Enter => {
+                    writeln!(output, "\r")?;
+                    return Ok(selected);
+                }
+                KeyCode::Esc => anyhow::bail!("Selection cancelled"),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    anyhow::bail!("Selection cancelled")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn ask_line(description: &str, action: &str) -> Result<bool> {
     let mut output = io::stderr().lock();
     writeln!(output, "{description}\n{action}? [y/N] ")?;
