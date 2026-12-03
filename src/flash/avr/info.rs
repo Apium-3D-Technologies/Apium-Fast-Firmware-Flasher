@@ -377,42 +377,6 @@ fn programmer_info(
     report: &mut Report,
 ) -> Result<()> {
     const SOURCE: &str = "avr_programmer_read";
-    let baud = board.baud[0].to_string();
-    let base = || {
-        let mut command = helper.command();
-        command
-            .args(["-c", programmer, "-p", &board.mcu, "-b", &baud, "-P"])
-            .arg(port)
-            .args(["-n", "-D", "-v"]);
-        command
-    };
-    let mut command = base();
-    command.args(["-F", "-U", "signature:r:signature.bin:r"]);
-    let detail = run_read(&mut command, job)?;
-    let bytes: [u8; 3] = fs::read(helper.directory.path().join("signature.bin"))
-        .with_context(|| format!("Could not read the AVR signature. {detail}"))?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("Invalid AVR signature length"))?;
-    let detected = signature(report, bytes, SOURCE)?;
-    let version = detail.lines().find_map(|line| {
-        let (label, version) = line.split_once(':')?;
-        let label = label.trim().to_ascii_lowercase();
-        (label.ends_with("communications protocol version")
-            || label == "fw version"
-            || label == "fw version controller")
-            .then_some(version.trim())
-            .filter(|version| {
-                !version.is_empty()
-                    && version
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
-            })
-    });
-    report.read(
-        "programmer_protocol_version",
-        "programmer_response",
-        version.context("The programmer did not report a protocol or firmware version"),
-    );
     let fields: &[(&str, &str, usize)] = if board.mcu == "atmega4809" {
         &[
             ("fuses", "fuses", 10),
@@ -435,6 +399,37 @@ fn programmer_info(
             ("factory_calibration", "calibration", 1),
         ]
     };
+    let baud = board.baud[0].to_string();
+    let mut command = helper.command();
+    command
+        .args(["-c", programmer, "-p", &board.mcu, "-b", &baud, "-P"])
+        .arg(port)
+        .args(["-n", "-D", "-v", "-F", "-U", "signature:r:signature.bin:r"]);
+    // The Nano Every bridge leaves programming mode when AVRDUDE disconnects.
+    // Keep all reads in one session and report profile-specific data only after
+    // checking the observed signature. -n and -D keep the entire session read-only.
+    for &(_, memory, _) in fields {
+        command.args(["-U", &format!("{memory}:r:{memory}.bin:r")]);
+    }
+    let detail = run_read(&mut command, job);
+    job.check()?;
+    let bytes: [u8; 3] = fs::read(helper.directory.path().join("signature.bin"))
+        .with_context(|| match &detail {
+            Ok(detail) => format!("Could not read the AVR signature. {detail}"),
+            Err(error) => format!("Could not read the AVR signature: {error:#}"),
+        })?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid AVR signature length"))?;
+    let detected = signature(report, bytes, SOURCE)?;
+    let version = detail
+        .as_ref()
+        .ok()
+        .and_then(|detail| programmer_version(detail));
+    report.read(
+        "programmer_protocol_version",
+        "programmer_response",
+        version.context("The programmer did not report a protocol or firmware version"),
+    );
     if detected != Some(board.mcu.as_str()) {
         for &(key, _, _) in fields {
             report.missing(
@@ -444,18 +439,12 @@ fn programmer_info(
         }
         return Ok(());
     }
-    job.check()?;
-    let mut command = base();
-    for &(_, memory, _) in fields {
-        command.args(["-U", &format!("{memory}:r:{memory}.bin:r")]);
-    }
-    let detail = run_read(&mut command, job);
-    job.check()?;
     for &(key, memory, size) in fields {
         let reading = fs::read(helper.directory.path().join(format!("{memory}.bin")))
-            .with_context(|| match &detail {
-                Ok(_) => format!("The programmer did not expose AVR memory {memory}"),
-                Err(error) => format!("Could not read {memory}: {error:#}"),
+            .map_err(|error| match &detail {
+                Ok(_) => anyhow::Error::new(error)
+                    .context(format!("The programmer did not expose AVR memory {memory}")),
+                Err(error) => anyhow::anyhow!("Could not read {memory}: {error:#}"),
             })
             .and_then(|bytes| {
                 ensure!(bytes.len() == size, "Short AVRDUDE read of {memory}");
@@ -466,19 +455,42 @@ fn programmer_info(
     Ok(())
 }
 
+fn programmer_version(detail: &str) -> Option<&str> {
+    detail.lines().find_map(|line| {
+        let (label, version) = line.split_once(':')?;
+        let label = label.trim().to_ascii_lowercase();
+        (label.ends_with("communications protocol version")
+            || label == "fw version"
+            || label == "fw version controller"
+            || label == "main mcu fw version")
+            .then_some(version.trim())
+            .filter(|version| {
+                !version.is_empty()
+                    && version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            })
+    })
+}
+
 fn run_read(command: &mut Command, job: &Job<'_>) -> Result<String> {
     let mut session = Session::start(command)?;
-    session.child.stdin.take();
+    session.close_input();
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         job.check()?;
-        if session.child.try_wait()?.is_some() {
-            return session.output();
+        if let Some(status) = session.child.try_wait()? {
+            let detail = session.output()?;
+            ensure!(
+                status.success(),
+                "AVRDUDE information read failed: {detail}"
+            );
+            return Ok(detail);
         }
-        ensure!(
-            Instant::now() < deadline,
-            "AVRDUDE information read timed out"
-        );
+        if Instant::now() >= deadline {
+            session.terminate()?;
+            bail!("AVRDUDE information read timed out: {}", session.output()?);
+        }
         job.wait()?;
     }
 }
@@ -515,6 +527,106 @@ mod tests {
         assert!(validate_programmer_port("usbtiny", "usb:serial").is_err());
         assert!(validate_programmer_port("usbasp", "usb:001:104").is_ok());
         assert!(validate_programmer_port("serialupdi", "COM4").is_ok());
+    }
+
+    #[test]
+    fn programmer_version_accepts_the_nano_every_firmware_label() {
+        assert_eq!(
+            programmer_version(
+                "Main MCU HW version   : 1\nMain MCU FW version   : 1.07\nSec. MCU FW version   : 6.07"
+            ),
+            Some("1.07")
+        );
+        assert_eq!(
+            programmer_version("FW Version Controller : 2.10"),
+            Some("2.10")
+        );
+        assert_eq!(
+            programmer_version("Communications protocol version: 1"),
+            Some("1")
+        );
+        assert_eq!(programmer_version("FW version: unavailable"), None);
+    }
+
+    #[test]
+    #[cfg(fff_avrdude)]
+    fn programmer_info_reads_modern_and_classic_avr_memories() -> Result<()> {
+        for (profile, expected_signature, fields) in [
+            (
+                "arduino-nano-every",
+                "1e9651",
+                &[
+                    "fuses",
+                    "lock_bits",
+                    "serial_number",
+                    "oscillator_calibration_16mhz",
+                    "oscillator_calibration_20mhz",
+                    "temperature_calibration",
+                ][..],
+            ),
+            (
+                "arduino-uno-r3",
+                "1e950f",
+                &[
+                    "low_fuse",
+                    "high_fuse",
+                    "extended_fuse",
+                    "lock_bits",
+                    "factory_calibration",
+                ][..],
+            ),
+        ] {
+            let board = crate::boards::get(profile)?;
+            let helper = Helper::open()?;
+            let job = Job {
+                cancel: &crate::flash::Cancel::default(),
+                progress: &mut |_| {},
+                changed: false,
+                stage: None,
+                evidence: Default::default(),
+            };
+            let mut report = Report::new(&Device::default(), board.protocol, Some(board));
+            programmer_info(
+                board,
+                std::path::Path::new("unused"),
+                "dryrun",
+                &helper,
+                &job,
+                &mut report,
+            )?;
+            let data = serde_json::to_value(report)?;
+            assert_eq!(data["readings"]["signature"]["value"], expected_signature);
+            for field in fields {
+                assert_eq!(data["readings"][field]["status"], "read", "{data}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(fff_avrdude)]
+    fn failed_information_read_keeps_avrdude_diagnostics() -> Result<()> {
+        let helper = Helper::open()?;
+        let job = Job {
+            cancel: &crate::flash::Cancel::default(),
+            progress: &mut |_| {},
+            changed: false,
+            stage: None,
+            evidence: Default::default(),
+        };
+        let mut command = helper.command();
+        command.args([
+            "-c",
+            "dryrun",
+            "-p",
+            "atmega4809",
+            "-U",
+            "missing_memory:r:unused.bin:r",
+        ]);
+        let error = run_read(&mut command, &job).unwrap_err().to_string();
+        assert!(error.contains("AVRDUDE information read failed"), "{error}");
+        assert!(error.contains("missing_memory"), "{error}");
+        Ok(())
     }
 
     #[test]
