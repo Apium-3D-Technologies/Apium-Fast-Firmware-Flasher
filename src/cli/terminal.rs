@@ -18,6 +18,42 @@ pub(super) const HELP: Styles = Styles::styled()
     .literal(COMMAND)
     .placeholder(KEY);
 
+pub(super) fn root_help_template() -> String {
+    use clap::Subcommand;
+
+    // Render the command metadata with Clap so descriptions, alignment, colors,
+    // and wrapping stay consistent with the individual command help pages.
+    let mut command = super::Command::augment_subcommands(
+        clap::Command::new(crate::NAME)
+            .disable_help_subcommand(true)
+            .subcommand(
+                clap::Command::new("help")
+                    .display_order(1)
+                    .about("Print this message or the help of the given subcommand(s)"),
+            ),
+    )
+    .styles(HELP)
+    .max_term_width(100)
+    .help_template("{subcommands}");
+    let mut table = command.render_help().ansi().to_string();
+    // Display-order decades define the four groups in the root command table.
+    let mut visible: Vec<_> = command
+        .get_subcommands()
+        .filter(|child| !child.is_hide_set())
+        .collect();
+    visible.sort_by_key(|child| child.get_display_order());
+    for pair in visible.windows(2) {
+        if pair[0].get_display_order() / 10 != pair[1].get_display_order() / 10 {
+            let label = format!("\n  {COMMAND}{}{COMMAND:#}", pair[1].get_name());
+            table = table.replace(&label, &format!("\n{label}"));
+        }
+    }
+    format!(
+        "{{before-help}}{{usage-heading}} {{usage}}\n\n{HEADING}Commands:{HEADING:#}\n{}\n\n{HEADING}Options:{HEADING:#}\n{{options}}",
+        table.trim_end()
+    )
+}
+
 fn can_style(tty: bool) -> bool {
     tty && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && env::var_os("TERM").as_deref() != Some("dumb".as_ref())

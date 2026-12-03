@@ -52,7 +52,7 @@ fff flash [OPTIONS] --segment <ADDRESS=FILE>...";
     styles = terminal::HELP,
     long_about = terminal::intro(),
     before_help = terminal::overview(),
-    help_template = "{before-help}{usage-heading} {usage}\n\n{all-args}"
+    help_template = terminal::root_help_template()
 )]
 pub struct Cli {
     /// Write one machine-readable result to stdout.
@@ -74,7 +74,10 @@ enum Command {
     ///
     /// Show device IDs, native ports or mounted drives, and any access problems.
     /// Use fff detect to identify one board by plugging it in.
-    #[command(after_long_help = "Examples\n  fff list\n  fff list --json")]
+    #[command(
+        display_order = 10,
+        after_long_help = "Examples\n  fff list\n  fff list --json"
+    )]
     List,
     /// Wait for the next board you plug in, print its device details, and exit.
     ///
@@ -85,6 +88,7 @@ enum Command {
     /// With --active, probe an explicitly selected target immediately. Opening its
     /// programming connection can interrupt the running application.
     #[command(
+        display_order = 11,
         after_long_help = terminal::examples(&["fff detect", "fff detect --raw-output --timeout 10000", "fff detect --json", "fff detect --active --port COM4 --board arduino-uno-r3 --allow-reset"])
     )]
     Detect {
@@ -117,25 +121,23 @@ enum Command {
         #[arg(long, requires_all = ["active", "board", "port"])]
         programmer: Option<String>,
     },
-    /// Read MCU information by board profile, device ID, alias, or native path.
+    /// Read MCU information by board profile, device ID, alias and native path.
     #[command(
+        display_order = 12,
         long_about = INFO_BEHAVIOR,
         after_long_help = "Examples\n  fff info ARDUINO-UNO-R3\n  fff info com4 --board esp8266\n  fff info serial/by-id/usb-Arduino_Uno-if00\n  fff info usbmodem1101\n  fff info arudino-uno-r3 --auto\n  fff info --auto --no-reset\n  fff info pico --no-reset"
     )]
-    Info(McuInfoArgs),
-    /// Read hardware information from one selected MCU, as with fff info.
-    #[command(
-        long_about = INFO_BEHAVIOR,
-        after_long_help = "Examples\n  fff mcu-info --device DEV_ID\n  fff mcu-info --port COM4 --protocol esp --json\n  fff mcu-info --probe VID:PID:SERIAL --board stm32f411ce\n  fff mcu-info pico --no-reset"
-    )]
-    McuInfo(McuInfoArgs),
+    Info(InfoArgs),
     /// List board profiles or show flash details for one profile.
-    #[command(after_long_help = "Examples\n  fff boards\n  fff boards arduino-uno-r3")]
+    #[command(
+        display_order = 21,
+        after_long_help = "Examples\n  fff boards\n  fff boards arduino-uno-r3"
+    )]
     Boards {
         /// Profile ID from fff boards. Omit it to list all profiles.
         id: Option<String>,
     },
-    /// Upload local firmware to one target.
+    /// Upload firmware to a target mcu.
     ///
     /// Use a board selector followed by a firmware path. The selector can be a
     /// board profile ID, FFF device ID, or saved alias. For a firmware-only
@@ -147,26 +149,29 @@ enum Command {
     /// Use --require-verify to require device verification and disallow
     /// fallback to a Pico BOOTSEL drive.
     #[command(
+        display_order = 14,
         override_usage = FLASH_USAGE,
         after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --require-verify\n  fff flash pico blink.uf2 --protocol uf2 --allow-unverified\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
     Flash(FlashArgs),
-    /// Remove the installed application and verify the resulting flash.
+    /// Erase the flashed firmware from the mcu.
     ///
     /// Defaults to application erase, or full erase for reviewed profiles with
     /// an independent programmer, such as Nano Every. Review the range with
     /// --dry-run. Use --yes to confirm an erase from a script or with --json.
     #[command(
+        display_order = 15,
         after_long_help = "Examples\n  fff erase COM34 --dry-run\n  fff erase arduino-nano-every --dry-run\n  fff erase pico --dry-run\n  fff erase esp32 --mode full --yes"
     )]
     Erase(EraseArgs),
-    /// Read installed firmware into a new raw binary file.
+    /// Extract the flashed firmware from the mcu and write it to a file.
     ///
     /// Choose a connection that supports firmware readback. The output path
     /// must name a new file in an existing directory. On Arduino Due, use an
     /// already active SAM-BA connection or a supported debug probe. Entering
     /// SAM-BA over normal Due USB can erase the firmware you want to read.
     #[command(
+        display_order = 16,
         after_long_help = "Examples\n  fff extract pico backup.bin\n  fff extract arduino-due-programming backup.bin --probe VID:PID:SERIAL"
     )]
     Extract(ExtractArgs),
@@ -176,6 +181,7 @@ enum Command {
     /// restarts to apply the new name. Use --yes to confirm from scripts or
     /// with --json. Use fff alias set to give a device a local name in FFF.
     #[command(
+        display_order = 31,
         after_long_help = "Examples\n  fff rename arduino-due-native printer-main\n  fff rename workshop-due printer-main --yes"
     )]
     Rename {
@@ -195,11 +201,15 @@ enum Command {
     /// packages already available locally. Setup may request administrator
     /// approval for driver or permission changes.
     #[command(
+        display_order = 0,
         after_long_help = "Examples\n  fff setup --check --offline\n  fff setup\n  fff setup --yes --allow-download"
     )]
     Setup(crate::setup::Options),
     /// Diagnose USB, serial ports, debug probes, and embedded programmer availability.
-    #[command(after_long_help = "Examples\n  fff doctor\n  fff doctor --active --device DEVICE_ID")]
+    #[command(
+        hide = true,
+        after_long_help = "Examples\n  fff doctor\n  fff doctor --active --device DEVICE_ID"
+    )]
     Doctor {
         /// Explicitly open the selected serial port; driver defaults may reset a board.
         #[arg(long, requires = "device")]
@@ -209,18 +219,21 @@ enum Command {
         device: Option<String>,
     },
     /// List the platform bundle's complete AVRDUDE programmer catalog.
+    #[command(display_order = 22)]
     Programmers,
     /// Open a serial monitor.
     #[command(
+        display_order = 17,
         after_long_help = "Examples\n  fff monitor arduino-uno-r3 --restore\n  fff monitor --port COM33 --baud 115200"
     )]
     Monitor(MonitorArgs),
-    /// Reset an identified target without uploading or erasing firmware.
+    /// Reset an identified target mcu.
     ///
     /// Available reset methods depend on the board and connection. Use
     /// fff list to locate the target. For a running Arduino Due, use its
     /// Programming Port.
     #[command(
+        display_order = 13,
         after_long_help = "Examples\n  fff reset esp8266 --port COM33\n  fff reset arduino-uno-r3\n  fff reset --alias workbench"
     )]
     Reset {
@@ -239,6 +252,8 @@ enum Command {
     /// On Arduino Due, entering the bootloader can erase the installed firmware.
     /// Confirm with --yes.
     #[command(
+        display_order = 32,
+        about = "Enter the detected USB bootloader without a firmware file",
         after_long_help = "Examples\n  fff bootloader pico\n  fff bootloader COM25\n  fff bootloader arduino-due-programming --yes"
     )]
     Bootloader {
@@ -258,17 +273,20 @@ enum Command {
         allow_klipper_takeover: bool,
     },
     /// Manage persistent device names and export Linux serial links.
+    #[command(display_order = 30)]
     Alias {
         #[command(subcommand)]
         command: AliasCommand,
     },
     /// Read an offline reference topic.
+    #[command(display_order = 20)]
     Guide {
         /// Reference topic to display.
         #[arg(value_enum)]
         topic: Topic,
     },
     /// Print the installed FFF version (same as --version).
+    #[command(display_order = 2)]
     Version,
     #[command(name = "__helper-smoke-test", hide = true)]
     HelperSmokeTest,
@@ -280,7 +298,7 @@ impl Command {
             Self::List => "Scanning for devices",
             Self::Detect { active: true, .. } => "Identifying device",
             Self::Detect { .. } => "Scanning for devices",
-            Self::Info(_) | Self::McuInfo(_) => "Reading MCU information",
+            Self::Info(_) => "Reading MCU information",
             Self::Boards { .. } => "Reading board profiles",
             Self::Flash(_) => "Preparing flash operation",
             Self::Erase(_) => "Preparing erase operation",
@@ -349,7 +367,7 @@ fn positional_target(
 }
 
 #[derive(Args)]
-struct McuInfoArgs {
+struct InfoArgs {
     /// Board profile, FFF device ID, saved alias, or native device path.
     #[arg(value_name = "BOARD", conflicts_with = "probe")]
     target: Option<String>,
@@ -358,7 +376,7 @@ struct McuInfoArgs {
     auto: bool,
     #[command(flatten)]
     selector: Selector,
-    /// Exact debug probe selector shown by fff doctor.
+    /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Board profile used to configure the connection, when needed.
@@ -393,7 +411,7 @@ struct EraseArgs {
     /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
     #[arg(long)]
     programmer: Option<String>,
-    /// Exact debug probe selector shown by fff doctor.
+    /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Override the board's erase default: application, or full for reviewed independent programmers.
@@ -448,7 +466,7 @@ struct FlashArgs {
     /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
     #[arg(long)]
     programmer: Option<String>,
-    /// Exact debug probe selector shown by fff doctor.
+    /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all=["device","port","alias","programmer"])]
     probe: Option<String>,
     /// Validate the addressed image and show erase ranges without opening or resetting hardware.
@@ -548,7 +566,7 @@ struct ExtractArgs {
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
     #[arg(long, requires = "port")]
     programmer: Option<String>,
-    /// Exact debug probe selector shown by fff doctor.
+    /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
 }
@@ -614,7 +632,7 @@ impl Topic {
                 "Use fff boards to find the board profile and programming protocol."
             }
             Self::Permissions => {
-                "Run fff setup --check to inspect device access, or fff doctor to diagnose a connection."
+                "Run fff setup --check to inspect device access, or fff list to inspect connections."
             }
         }
     }
@@ -949,7 +967,7 @@ fn dispatch(
             };
             Ok(Output::new(Value::Null, text))
         }
-        Command::Info(args) | Command::McuInfo(args) => mcu_info_command(args, options, progress),
+        Command::Info(args) => info_command(args, options, progress),
         Command::Detect {
             active: true,
             selector,
@@ -1243,8 +1261,8 @@ fn dispatch(
     }
 }
 
-fn mcu_info_command(
-    args: McuInfoArgs,
+fn info_command(
+    args: InfoArgs,
     options: RunOptions,
     progress: &progress::Bar,
 ) -> Result<Output, Error> {

@@ -2,7 +2,7 @@
 
 Start with `fff list` to see connected devices, their endpoints, and any access problems.
 To identify a particular board, run `fff detect` and plug it in or reconnect it.
-`fff doctor --json` exposes the same access evidence for scripts.
+`fff list --json` exposes the same access evidence for scripts.
 Run `fff setup --check --offline` to inspect the host. Run `fff setup` to grant
 the requested permissions or stage approved driver packages. The first launch
 in a terminal also offers setup. Device commands continue to run offline.

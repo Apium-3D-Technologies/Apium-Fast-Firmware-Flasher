@@ -2,7 +2,7 @@
 
 ```sh
 fff programmers
-fff doctor
+fff setup --check
 fff flash atmega32u4 app.hex --protocol avr-programmer --programmer atmelice_isp --port usb:SERIAL --erase chip --yes
 fff flash stm32f411ce app.elf --protocol swd --probe VID:PID:SERIAL
 ```

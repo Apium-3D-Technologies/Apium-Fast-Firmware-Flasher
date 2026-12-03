@@ -2,7 +2,7 @@
 
 ```sh
 fff list
-fff doctor
+fff setup --check
 fff detect --active --device ID
 fff detect --active --device ID --board PROFILE --allow-reset
 fff flash PROFILE image.bin --dry-run
@@ -13,11 +13,8 @@ fff flash PROFILE image.bin --dry-run
 - Active serial or debug identification with `fff detect` needs `--allow-reset`.
 - `--dry-run` with a profile checks the local image and memory plan without opening hardware. `--report FILE` writes a new JSON report.
 
-To check access to a selected serial endpoint, run the command below. Opening that port can reset some boards.
-
-```sh
-fff doctor --active --device ID
-```
+To inspect reported access problems, run `fff list`. Run `fff setup --check`
+to inspect host drivers and device permissions.
 
 | Board or connection | Recovery path |
 | --- | --- |

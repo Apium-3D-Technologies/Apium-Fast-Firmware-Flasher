@@ -131,7 +131,15 @@ pub fn generate(out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let mut cli = Cli::command().disable_help_subcommand(true);
     cli.build();
-    render_command(cli, "fff".into(), out)
+    render_command(cli, "fff".into(), out)?;
+    for obsolete in ["fff-mcu-info.1", "fff-doctor.1"] {
+        match fs::remove_file(out.join(obsolete)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn render_command(mut command: clap::Command, name: String, out: &Path) -> Result<()> {
@@ -194,8 +202,8 @@ fn render_command(mut command: clap::Command, name: String, out: &Path) -> Resul
             "fff-guide",
         ],
         "fff-list" => &["fff", "fff-detect", "fff-boards", "fff-info"],
-        "fff-detect" => &["fff", "fff-list", "fff-info", "fff-doctor"],
-        "fff-info" | "fff-mcu-info" => &["fff", "fff-list", "fff-boards", "fff-doctor"],
+        "fff-detect" => &["fff", "fff-list", "fff-info", "fff-setup"],
+        "fff-info" => &["fff", "fff-list", "fff-boards", "fff-setup"],
         "fff-flash" | "fff-erase" | "fff-reset" | "fff-extract" => &[
             "fff",
             "fff-list",
@@ -205,7 +213,7 @@ fn render_command(mut command: clap::Command, name: String, out: &Path) -> Resul
             "fff-guide",
         ],
         "fff-rename" => &["fff", "fff-list", "fff-alias-set"],
-        "fff-setup" | "fff-doctor" => &["fff", "fff-list", "fff-guide"],
+        "fff-setup" => &["fff", "fff-list", "fff-guide"],
         _ => &["fff", "fff-guide"],
     };
     writeln!(page, ".SH SEE ALSO")?;
@@ -244,12 +252,17 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("fff.1");
         fs::write(&root, "outdated manual")?;
+        for obsolete in ["fff-mcu-info.1", "fff-doctor.1"] {
+            fs::write(directory.path().join(obsolete), "outdated manual")?;
+        }
         generate(directory.path())?;
         let page = fs::read_to_string(&root)?;
         assert!(page.contains(&format!("fff {VERSION}")));
         assert!(!page.contains("outdated manual"));
         assert!(directory.path().join("fff-alias-rename.1").is_file());
         assert!(!directory.path().join("fff-__helper-smoke-test.1").exists());
+        assert!(!directory.path().join("fff-mcu-info.1").exists());
+        assert!(!directory.path().join("fff-doctor.1").exists());
         let modified = fs::metadata(&root)?.modified()?;
         generate(directory.path())?;
         assert_eq!(fs::metadata(&root)?.modified()?, modified);

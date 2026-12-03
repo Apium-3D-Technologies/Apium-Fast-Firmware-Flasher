@@ -240,7 +240,9 @@ pub(super) fn select(plan: &Prepared) -> Result<(Device, File)> {
         .filter(|info| requested.is_none_or(|s| s == selector(info)))
         .collect();
     let [info] = probes.as_slice() else {
-        bail!("Select exactly one debug probe with --probe. Run fff doctor to list selectors.");
+        bail!(
+            "Select exactly one debug probe with --probe. Run fff list to find connected probes."
+        );
     };
     let attached = devices::scan()?
         .into_iter()

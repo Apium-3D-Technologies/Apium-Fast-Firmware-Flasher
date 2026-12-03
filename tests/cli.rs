@@ -20,7 +20,6 @@ fn serial_touch_worker_returns_errors_without_starting_background_maintenance() 
     assert!(!directory.path().join("fff/man").exists());
 }
 
-
 #[test]
 fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     use std::{
@@ -98,7 +97,9 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
         "stale manual"
     );
     assert!(manuals.join("fff-alias-rename.1").is_file());
-    assert!(manuals.join("fff-mcu-info.1").is_file());
+    assert!(manuals.join("fff-info.1").is_file());
+    assert!(!manuals.join("fff-mcu-info.1").exists());
+    assert!(!manuals.join("fff-doctor.1").exists());
     assert!(manuals.join("fff-info.1").is_file());
 }
 
@@ -202,6 +203,37 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
                 "Use fff help <command> for options and fff guide permissions for device setup."
             ));
             assert!(!help.lines().any(|line| line.trim() == "Examples"));
+            let commands = help
+                .split_once("Commands:\n")
+                .unwrap()
+                .1
+                .split_once("\nOptions:")
+                .unwrap()
+                .0;
+            assert!(commands.contains(
+                "bootloader   Enter the detected USB bootloader without a firmware file"
+            ));
+            let groups: Vec<Vec<_>> = commands
+                .trim_end()
+                .split("\n\n")
+                .map(|group| {
+                    group
+                        .lines()
+                        .map(|line| line.split_whitespace().next().unwrap())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                groups,
+                [
+                    vec!["setup", "help", "version"],
+                    vec![
+                        "list", "detect", "info", "reset", "flash", "erase", "extract", "monitor"
+                    ],
+                    vec!["guide", "boards", "programmers"],
+                    vec!["alias", "rename", "bootloader"],
+                ]
+            );
         }
     }
 }
@@ -601,8 +633,19 @@ fn info_accepts_case_insensitive_board_profiles_and_exposes_auto() {
 }
 
 #[test]
-fn mcu_info_help_and_selectors_work_without_opening_hardware() {
+fn info_help_and_selectors_work_without_opening_hardware() {
     let app = env!("CARGO_BIN_EXE_fff");
+    for args in [["mcu-info", "--help"], ["help", "mcu-info"]] {
+        let output = Command::new(app).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
+    }
+    let doctor = Command::new(app)
+        .args(["doctor", "--help"])
+        .output()
+        .unwrap();
+    assert!(doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("Diagnose USB"));
     let help = Command::new(app).args(["help", "info"]).output().unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
@@ -611,10 +654,7 @@ fn mcu_info_help_and_selectors_work_without_opening_hardware() {
     assert!(help.contains("By default, FFF may reset the device"));
     assert!(!help.contains("--allow-reset"));
 
-    let help = Command::new(app)
-        .args(["mcu-info", "--help"])
-        .output()
-        .unwrap();
+    let help = Command::new(app).args(["info", "--help"]).output().unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     for option in [
@@ -629,18 +669,9 @@ fn mcu_info_help_and_selectors_work_without_opening_hardware() {
         assert!(help.contains(option), "{option} missing from help");
     }
     for args in [
-        vec!["mcu-info", "--json"],
-        vec![
-            "mcu-info", "--device", "selected", "--probe", "probe", "--json",
-        ],
-        vec![
-            "mcu-info",
-            "--probe",
-            "probe",
-            "--protocol",
-            "esp",
-            "--json",
-        ],
+        vec!["info", "--json"],
+        vec!["info", "--device", "selected", "--probe", "probe", "--json"],
+        vec!["info", "--probe", "probe", "--protocol", "esp", "--json"],
     ] {
         let output = Command::new(app).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -655,9 +686,9 @@ fn info_allows_reset_by_default_and_no_reset_blocks_interrupting_transports() {
     let directory = tempfile::tempdir().unwrap();
     let port = directory.path().join("unopened-port");
     std::fs::write(&port, []).unwrap();
-    let run = |command: &str, extra: &[&str]| {
+    let run = |extra: &[&str]| {
         let output = Command::new(app)
-            .args([command, "arduino-uno-r3", "--port"])
+            .args(["info", "arduino-uno-r3", "--port"])
             .arg(&port)
             .args(["--protocol", "esp", "--json"])
             .args(extra)
@@ -668,27 +699,25 @@ fn info_allows_reset_by_default_and_no_reset_blocks_interrupting_transports() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         (output.status.code(), report)
     };
-    for command in ["info", "mcu-info"] {
-        // An incompatible profile stops the default path before any serial I/O.
-        let (code, default) = run(command, &[]);
-        assert_eq!(code, Some(3));
-        assert!(
-            default["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("incompatible")
-        );
-        assert_eq!(run(command, &["--allow-reset"]), (code, default));
-        let (code, denied) = run(command, &["--no-reset"]);
-        assert_eq!(code, Some(3));
-        assert!(
-            denied["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Remove --no-reset")
-        );
-        assert_eq!(run(command, &["--allow-reset", "--no-reset"]).0, Some(2));
-    }
+    // An incompatible profile stops the default path before any serial I/O.
+    let (code, default) = run(&[]);
+    assert_eq!(code, Some(3));
+    assert!(
+        default["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incompatible")
+    );
+    assert_eq!(run(&["--allow-reset"]), (code, default));
+    let (code, denied) = run(&["--no-reset"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Remove --no-reset")
+    );
+    assert_eq!(run(&["--allow-reset", "--no-reset"]).0, Some(2));
 }
 
 #[test]
@@ -1200,7 +1229,6 @@ fn nano_every_erase_defaults_to_full_and_respects_explicit_mode() {
     let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(plan["result"]["mode"], "application");
 }
-
 
 #[test]
 fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {

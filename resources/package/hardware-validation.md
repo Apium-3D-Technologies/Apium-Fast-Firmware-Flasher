@@ -67,7 +67,7 @@ The host-setup implementation was exercised on Windows x64 on
 2026-12-02. The CP2102 appeared in `fff detect` with code 28 and without
 a COM port. `fff setup` installed the pinned signed CP210x CAB offline
 and bound the adapter to COM33. The repeat setup found it already
-installed. `fff mcu-info esp8266 --port COM33 --allow-reset` identified
+installed. `fff info esp8266 --port COM33 --allow-reset` identified
 the ESP8266EX and 4 MiB flash without a button press. `fff reset esp8266`
 then reported a successful reset request. The RP2040 BOOTSEL check showed
 a mounted UF2 volume and a separate, blocked Picoboot interface 1.
