@@ -132,15 +132,33 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     let pages = firmware_pages(&plan.firmware.segments)?;
     let mut monitor = enter_bootloader(plan.board, plan.settings.wait, target, job)?;
     monitor.check_chip()?;
-    job.evidence.chip_identity = Some("SAM3X8E (CHIPID verified)".into());
+    let uid = monitor.read_uid(job)?;
+    job.confirm_identity("sam-identity", uid.as_bytes())?;
+    job.evidence.chip_identity = Some(format!("SAM3X8E UID {uid} (CHIPID verified)"));
 
-    job.mutate()?;
-    job.emit(Stage::Erasing, "Erasing both SAM3X8E flash banks", None);
-    for controller in EEFC {
-        job.check()?;
-        // The SAM3X programming erratum requires six flash wait states.
-        monitor.write_word(controller, 6 << 8)?;
-        monitor.flash_command(controller, ERASE_ALL, 0)?;
+    let mut already_written = plan.erase_only.is_none()
+        && job.evidence.recovery_attempts > 0
+        && job.prepared("sam-erased").is_some();
+    if already_written {
+        for (&address, expected) in &pages {
+            let mut actual = [0; PAGE_SIZE];
+            job.check()?;
+            monitor.read_bytes(address, &mut actual)?;
+            if actual != *expected {
+                already_written = false;
+                break;
+            }
+        }
+    }
+    if !already_written {
+        job.mutate()?;
+        job.emit(Stage::Erasing, "Erasing both SAM3X8E flash banks", None);
+        for controller in EEFC {
+            job.check()?;
+            monitor.write_word(controller, 6 << 8)?;
+            monitor.flash_command(controller, ERASE_ALL, 0)?;
+        }
+        job.remember("sam-erased", &[]);
     }
 
     if plan.erase_only.is_some() {
@@ -172,6 +190,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
 
     let total = pages.len();
     for (index, (&address, data)) in pages.iter().enumerate() {
+        if already_written {
+            break;
+        }
         job.check()?;
         // Both banks were erased above. A backup can contain hundreds of KiB
         // of blank pages; leave these erased and still verify them below.

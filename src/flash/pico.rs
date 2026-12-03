@@ -138,27 +138,39 @@ fn program(
         board
             .controller()
             .erase_sectors(image, board.flash_start, board.flash_end, false)?;
-    let mut desired = Vec::with_capacity(sectors.len());
-    for (_, range) in sectors {
-        job.check()?;
-        job.emit(
-            Stage::Connecting,
-            "Reading Pico sectors to preserve existing data",
-            None,
-        );
-        let original = io.read(range.start, range.end - range.start)?;
-        ensure!(
-            original.len() == (range.end - range.start) as usize,
-            "Short Pico sector read"
-        );
-        desired.push(crate::controllers::preserve_sector(
-            range.start,
-            original,
-            image,
-        )?);
-    }
+    let desired = if let Some(cached) = job.prepared("pico") {
+        cached
+    } else {
+        let mut desired = Vec::with_capacity(sectors.len());
+        for (_, range) in sectors {
+            job.check()?;
+            job.emit(
+                Stage::Connecting,
+                "Reading Pico sectors to preserve existing data",
+                None,
+            );
+            let original = io.read(range.start, range.end - range.start)?;
+            ensure!(
+                original.len() == (range.end - range.start) as usize,
+                "Short Pico sector read"
+            );
+            desired.push(crate::controllers::preserve_sector(
+                range.start,
+                original,
+                image,
+            )?);
+        }
+        job.remember("pico", &desired);
+        desired
+    };
     for (index, sector) in desired.iter().enumerate() {
         job.check()?;
+        if job.evidence.recovery_attempts > 0
+            && io.read(sector.address, sector.data.len() as u32)? == sector.data
+        {
+            job.evidence.bytes_verified += sector.data.len() as u64;
+            continue;
+        }
         job.emit(
             Stage::Erasing,
             format!("Erasing Pico sector at 0x{:08x}", sector.address),
@@ -594,6 +606,19 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         release.context("Flash is blank but PICOBOOT interface cleanup failed")?;
         return Ok(Verification::Verified);
     }
+    let capacity = if plan.board.mcu == "rp2350" {
+        rp2350_capacity(conn)?
+    } else {
+        rp2040_capacity(conn)?
+    };
+    if let Some(capacity) = capacity {
+        ensure!(
+            plan.board.flash_end - plan.board.controller().flash_start <= capacity,
+            "Selected Pico flash range exceeds physical capacity"
+        );
+        job.confirm_identity("pico-capacity", &capacity.to_le_bytes())?;
+        job.evidence.physical_flash_capacity = Some(capacity);
+    }
     let result = program(conn, plan.board, &plan.firmware.segments, job);
     if result.is_err() {
         // Restore the ROM interface after failure, leaving the application stopped.
@@ -661,6 +686,47 @@ mod tests {
             fail_read: None,
             corrupt: false,
         }
+    }
+
+    #[test]
+    fn retry_uses_original_preserved_bytes_and_skips_a_completed_sector() -> Result<()> {
+        let cancel = Cancel::default();
+        let mut progress = |_| {};
+        let mut job = Job {
+            cancel: &cancel,
+            progress: &mut progress,
+            changed: false,
+            stage: None,
+            prepared: Default::default(),
+            evidence: Evidence::default(),
+        };
+        let image = [
+            Segment {
+                address: 0x1000_0100,
+                data: vec![0x42; 256],
+            },
+            Segment {
+                address: 0x1000_2100,
+                data: vec![0x24; 256],
+            },
+        ];
+        let mut io = memory();
+        // Two preservation reads, one successful verify, then a link failure on verify.
+        io.fail_read = Some(4);
+        assert!(program(&mut io, crate::boards::get("pico")?, &image, &mut job).is_err());
+        // Simulate a partially corrupted last sector, including bytes outside the image.
+        io.bytes[8192..12288].fill(0xff);
+        job.evidence.recovery_attempts = 1;
+        job.evidence.bytes_verified = 0;
+        io.fail_read = None;
+        program(&mut io, crate::boards::get("pico")?, &image, &mut job)?;
+        assert_eq!(io.erased, [0x1000_0000, 0x1000_2000, 0x1000_2000]);
+        let mut expected = vec![0xa5; 12288];
+        expected[256..512].fill(0x42);
+        expected[8448..8704].fill(0x24);
+        assert_eq!(io.bytes, expected);
+        assert_eq!(job.evidence.bytes_verified, 8192);
+        Ok(())
     }
 
     #[test]
