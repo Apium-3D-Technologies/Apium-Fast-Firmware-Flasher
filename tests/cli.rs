@@ -1116,6 +1116,93 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
 }
 
 #[test]
+fn nano_every_erase_defaults_to_full_and_respects_explicit_mode() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let preview = |extra: &[&str]| {
+        Command::new(app)
+            .args(["erase", "arduino-nano-every", "--dry-run", "--json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = preview(&["--mode", "application"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("full chip erase"), "{message}");
+    assert!(message.contains("--mode full"), "{message}");
+
+    for extra in [&[][..], &["--mode", "full"][..]] {
+        let output = preview(extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(plan["result"]["protocol"], "jtag2updi");
+        assert_eq!(plan["result"]["mode"], "full");
+        assert_eq!(plan["result"]["ranges"][0]["start"], 0);
+        assert_eq!(plan["result"]["ranges"][0]["end"], 0xc000);
+    }
+    let output = Command::new(app)
+        .args(["erase", "arduino-nano-every", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--yes")
+    );
+
+    for (profile, expected_mode) in [
+        ("arduino-nano-every", "full"),
+        ("nucleo-f446re", "full"),
+        ("arduino-uno-r3", "application"),
+        ("arduino-mega-2560", "application"),
+        ("arduino-leonardo", "application"),
+        ("btt-octopus-v1.1-f446", "application"),
+    ] {
+        let output = Command::new(app)
+            .args(["erase", profile, "--dry-run", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(plan["result"]["mode"], expected_mode, "{profile}");
+        let output = Command::new(app)
+            .args(["boards", profile, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let board: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(board["result"]["erase_default"], expected_mode, "{profile}");
+    }
+    let output = Command::new(app)
+        .args([
+            "erase",
+            "nucleo-f446re",
+            "--mode",
+            "application",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["result"]["mode"], "application");
+}
+
+
+#[test]
 fn standalone_erase_needs_confirmation_and_can_plan_without_hardware() {
     let app = env!("CARGO_BIN_EXE_fff");
     // A native endpoint preview goes through discovery, even without --board.

@@ -53,9 +53,11 @@ fff erase arduino-uno-r3 --port COM4 --allow-inactive-firmware --yes
 
 | Mode | Effect |
 | --- | --- |
-| Application (default) | Clears the reviewed range and preserves flash bootloader regions where supported. ESP requires a reviewed layout for this mode. |
+| Application (usual default) | Clears the reviewed range and preserves flash bootloader regions where supported. ESP requires a reviewed layout for this mode. |
 | Full | Clears flash bootloaders and stored settings. Factory ROM remains. ESP and Pico full erase require detected capacity. AVR full erase requires an external programmer or a supported onboard programming interface. Existing AVR fuses determine EEPROM handling. |
 | Deactivation firmware (Uno R3) | Installs an idle image and verifies the application range. Requires separate consent. The image stays installed. |
+
+Nano Every and Nucleo-F446RE default to **Full**: their separate SAMD11 UPDI and ST-LINK programmers remain available after the target controller is erased. Other profiles retain **Application** unless explicitly reviewed for a full-erase default. A separate USB-to-serial bridge alone does not qualify. Use `fff boards PROFILE` to see the default, `--mode` to override it, and `--dry-run` to review the range. Confirmation is still required.
 
 - Isolate motors, heaters, and other loads. Verified flash contents alone cannot establish safe electrical behavior.
 - Confirm real operations with `--yes` or **E** in the TUI. The report shows the verified range and end state.

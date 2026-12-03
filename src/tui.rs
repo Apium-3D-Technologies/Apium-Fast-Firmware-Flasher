@@ -981,7 +981,7 @@ impl App {
             self.settings.confirmed_erase = false;
         }
         if self.purpose == Purpose::Erase {
-            self.erase_mode = flash::EraseMode::Application;
+            self.erase_mode = board.erase_default;
             self.erase_report = None;
             self.settings.confirmed_erase = false;
             self.set_screen(Screen::EraseReview);
@@ -4054,6 +4054,26 @@ mod erase_ui_tests {
         assert!(!app.can_select_device());
         Ok(())
     }
+    #[test]
+    fn erase_review_uses_the_board_default_without_starting_an_operation() {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.purpose = Purpose::Erase;
+        for (profile, mode) in [
+            ("arduino-nano-every", flash::EraseMode::Full),
+            ("nucleo-f446re", flash::EraseMode::Full),
+            ("arduino-uno-r3", flash::EraseMode::Application),
+            ("arduino-mega-2560", flash::EraseMode::Application),
+        ] {
+            app.select_board(boards::get(profile).unwrap());
+            assert!(app.screen == Screen::EraseReview);
+            assert_eq!(app.erase_mode, mode);
+            assert!(app.erase_plan(false).is_ok());
+            assert!(!app.settings.confirmed_erase);
+            assert!(!app.operation_active());
+        }
+    }
+
     #[test]
     fn erase_review_needs_an_explicit_action_and_no_firmware_file() {
         let (sender, _) = mpsc::channel();

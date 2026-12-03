@@ -58,6 +58,8 @@ flash_start = 0
 flash_end = 0xc000
 elf_machine = 83
 chip_erase = true
+# The SAMD11 UPDI programmer remains available after erasing the ATmega4809.
+erase_default = "full"
 reference = "https://github.com/arduino/ArduinoCore-megaavr/blob/master/boards.txt"
 
 [[board]]
@@ -146,6 +148,8 @@ erase_application = true
 elf_machine = 40
 chip_id = 0x0421
 chip_erase = true
+# The onboard ST-LINK programmer is independent of the STM32F446 target flash.
+erase_default = "full"
 reference = "https://www.st.com/resource/en/application_note/an2606-stm32-microcontroller-system-memory-boot-mode-stmicroelectronics.pdf"
 
 [[board]]

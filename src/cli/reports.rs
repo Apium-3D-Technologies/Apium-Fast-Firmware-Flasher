@@ -348,6 +348,7 @@ pub(super) fn board(board: &Board, offset: &str) -> String {
             ("Profile", board.id.to_string()),
             ("MCU", board.mcu.to_string()),
             ("Protocol", board.protocol.name().to_owned()),
+            ("Default erase mode", format!("{:?}", board.erase_default)),
             ("Default address", offset.to_owned()),
             (
                 "Writable range",

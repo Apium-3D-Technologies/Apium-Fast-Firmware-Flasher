@@ -152,11 +152,11 @@ enum Command {
     Flash(FlashArgs),
     /// Remove the installed application and verify the resulting flash.
     ///
-    /// Application erase uses the board profile's application range. Use
-    /// --mode full only for an intentional full erase. Review the range with
+    /// Defaults to application erase, or full erase for reviewed profiles with
+    /// an independent programmer, such as Nano Every. Review the range with
     /// --dry-run. Use --yes to confirm an erase from a script or with --json.
     #[command(
-        after_long_help = "Examples\n  fff erase COM34 --dry-run\n  fff erase pico --dry-run\n  fff erase esp32 --mode full --yes"
+        after_long_help = "Examples\n  fff erase COM34 --dry-run\n  fff erase arduino-nano-every --dry-run\n  fff erase pico --dry-run\n  fff erase esp32 --mode full --yes"
     )]
     Erase(EraseArgs),
     /// Read installed firmware into a new raw binary file.
@@ -394,9 +394,9 @@ struct EraseArgs {
     /// Exact debug probe selector shown by fff doctor.
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
-    /// Preserve reviewed bootloader regions, or erase all flash including flash bootloaders.
-    #[arg(long, value_enum, default_value_t)]
-    mode: flash::EraseMode,
+    /// Override the board's erase default: application, or full for reviewed independent programmers.
+    #[arg(long, value_enum)]
+    mode: Option<flash::EraseMode>,
     /// Confirm this erase operation (also applies to application-only erase).
     #[arg(long)]
     yes: bool,
@@ -1397,7 +1397,7 @@ fn list_boards(id: Option<&str>, options: RunOptions) -> Result<Output> {
 fn board_json(board: &Board) -> Value {
     json!({
         "id": board.id, "name": board.name, "mcu": board.mcu, "protocol": board.protocol, "baud": board.baud,
-        "offset": board.offset, "flash_start": board.flash_start, "flash_end": board.flash_end,
+        "offset": board.offset, "flash_start": board.flash_start, "flash_end": board.flash_end, "erase_default": board.erase_default,
         "controller": board.controller(), "default_protocol": crate::detection::transport(board, None, None), "protocols": ([board.protocol].into_iter().chain(board.protocols.iter().copied()).collect::<Vec<_>>()), "hardware_validation": "unconfirmed", "chip_erase": board.chip_erase, "erase_application": crate::flash::erase_supported(board, crate::detection::transport(board, None, None), flash::EraseMode::Application).is_ok(), "instructions": board.instructions, "reference": board.reference
     })
 }
@@ -1670,7 +1670,13 @@ fn erase_command(
         && settings.protocol.is_some()
         && !args.dry_run
     {
-        flash::ErasePrepared::new(board, None, settings.clone(), args.mode).map_err(invalid)?;
+        flash::ErasePrepared::new(
+            board,
+            None,
+            settings.clone(),
+            args.mode.unwrap_or(board.erase_default),
+        )
+        .map_err(invalid)?;
     }
     let protocol = args
         .protocol
@@ -1741,7 +1747,8 @@ fn erase_command(
         )
         .map_err(|e| Error::from_anyhow(3, e))?
     };
-    let plan = flash::ErasePrepared::new(board, target, settings, args.mode).map_err(invalid)?;
+    let mode = args.mode.unwrap_or(board.erase_default);
+    let plan = flash::ErasePrepared::new(board, target, settings, mode).map_err(invalid)?;
     let check = plan.check().map_err(invalid)?;
     if args.dry_run {
         let text = reports::erase_preview(&check, options.concise);

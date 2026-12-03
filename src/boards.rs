@@ -100,6 +100,9 @@ pub struct Board {
     /// Explicitly reviewed application bounds for standalone erase.
     #[serde(default)]
     pub erase_application: bool,
+    /// Full erase is opt-in per reviewed board with an independent programming path.
+    #[serde(default)]
+    pub erase_default: crate::flash::EraseMode,
     pub reference: String,
 }
 
@@ -147,6 +150,17 @@ static DATABASE: LazyLock<Database> = LazyLock::new(|| {
                 .is_none_or(|offset| (board.flash_start..board.flash_end).contains(&offset)),
             "board offset outside writable flash"
         );
+        if board.erase_default == crate::flash::EraseMode::Full {
+            assert!(
+                board.flash_start == board.controller().flash_start
+                    && board.flash_end == board.controller().end(),
+                "full erase default must not bypass protected profile regions"
+            );
+            assert!(
+                crate::flash::erase_supported(board, board.protocol, board.erase_default).is_ok(),
+                "default erase mode is unsupported by the board's programming transport"
+            );
+        }
     }
     database
 });

@@ -2,7 +2,7 @@
 use super::*;
 use crate::firmware::Range;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EraseMode {
     #[default]
@@ -85,12 +85,12 @@ pub fn supported(board: &Board, protocol: Protocol, mode: EraseMode) -> Result<(
     }
     if mode == EraseMode::Application {
         ensure!(
-            board.erase_application || protocol == Protocol::Picoboot,
-            "Bootloader layout is unknown or this connection only supports full erase; select Full explicitly or a profile with reviewed application bounds"
+            !matches!(protocol, Protocol::AvrProgrammer | Protocol::Jtag2Updi),
+            "This programmer only supports full chip erase; select --mode full explicitly"
         );
         ensure!(
-            !matches!(protocol, Protocol::AvrProgrammer | Protocol::Jtag2Updi),
-            "This programmer only supports full chip erase"
+            board.erase_application || protocol == Protocol::Picoboot,
+            "Bootloader layout is unknown or this connection only supports full erase; select --mode full explicitly or a profile with reviewed application bounds"
         );
     }
     Ok(())
