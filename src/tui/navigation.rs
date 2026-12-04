@@ -103,7 +103,12 @@ impl App {
     }
 
     pub(super) fn text_entry_active(&self) -> bool {
-        self.path_input.is_some() || matches!(self.screen, Screen::Input | Screen::Monitor)
+        self.path_input.is_some()
+            || matches!(self.screen, Screen::Input | Screen::Monitor)
+            || self
+                .can_wizard
+                .as_ref()
+                .is_some_and(super::katapult::Wizard::text_entry)
     }
 
     pub(super) fn help_available(&self) -> bool {
@@ -114,6 +119,7 @@ impl App {
     }
 
     pub(super) fn clear_workflow(&mut self) {
+        self.can_wizard = None;
         self.pending = self.pending.wrapping_add(1);
         self.monitor.take();
         self.klipper_owns_target = false;

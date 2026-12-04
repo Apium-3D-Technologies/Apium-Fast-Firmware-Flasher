@@ -39,6 +39,7 @@ mod dashboard;
 mod details;
 mod extract;
 mod home;
+mod katapult;
 mod logo;
 mod mcu_info;
 mod navigation;
@@ -128,6 +129,9 @@ enum Message {
     RenameFinished(u64, Result<Device>),
     BootFinished(u64, Result<flash::BootReport>),
     Inspected(u64, Result<flash::mcu_info::Report>),
+    CanInventory(u64, Result<crate::katapult::Inventory>),
+    CanPreview(u64, Result<(crate::katapult::Preview, Vec<String>)>),
+    CanFinished(u64, Result<crate::katapult::Report>),
 }
 
 struct App {
@@ -187,6 +191,7 @@ struct App {
     programmers: Vec<flash::avr::Programmer>,
     diagnostics: String,
     waiting_for_access: Option<(Device, devices::AccessTransport, bool)>,
+    can_wizard: Option<katapult::Wizard>,
     sender: Sender<Message>,
 }
 
@@ -241,6 +246,7 @@ impl App {
             programmers: Vec::new(),
             diagnostics: String::new(),
             waiting_for_access: None,
+            can_wizard: None,
             pending: 0,
             prepared: None,
             edit: None,
@@ -324,6 +330,11 @@ impl App {
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::CanInventory(id, result) if self.pending == id => self.can_inventory(result),
+            Message::CanPreview(id, result) if self.pending == id => self.can_preview(result),
+            Message::CanFinished(id, result) if self.operation == Some(id) => {
+                self.can_finished(result)
+            }
             Message::Inspected(id, result) if self.operation == Some(id) => {
                 self.finish_mcu_info(result);
             }
@@ -407,6 +418,9 @@ impl App {
                 self.operation_succeeded = Some(false);
                 self.monitor_resume = None;
                 self.status = "Operation stopped unexpectedly. Device state is unknown; reconnect and verify it before retrying.".into();
+                if self.can_wizard.is_some() {
+                    self.can_finished(Err(anyhow!(self.status.clone())));
+                }
             }
             Message::Snapshot(Ok(devices), detached) => {
                 self.scan_ready = true;
@@ -1141,6 +1155,10 @@ impl App {
     }
 
     fn select_file(&mut self, path: PathBuf) {
+        if self.can_wizard.is_some() {
+            self.can_select_file(path);
+            return;
+        }
         self.source = Some(Source::File {
             path,
             offset: self.offset,
@@ -1149,7 +1167,9 @@ impl App {
     }
 
     fn file_hint(&self) -> &'static str {
-        if self.purpose == Purpose::Extract {
+        if let Some(wizard) = &self.can_wizard {
+            wizard.file_hint()
+        } else if self.purpose == Purpose::Extract {
             "Choose a destination folder or enter a new file path."
         } else {
             FILE_HINT
@@ -1479,6 +1499,25 @@ impl App {
                 return false;
             }
             return true;
+        }
+        if self.can_wizard.is_some() && self.screen != Screen::Files {
+            self.can_key(key);
+            return false;
+        }
+        if self.can_wizard.is_some()
+            && self.screen == Screen::Files
+            && key.code == KeyCode::Esc
+            && self.path_input.is_none()
+        {
+            self.can_back_from_files();
+            return false;
+        }
+        if self.screen == Screen::Devices
+            && self.purpose == Purpose::Flash
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
+            self.open_can();
+            return false;
         }
         if key.code == KeyCode::Esc {
             if self.operation_active() {
@@ -2045,6 +2084,11 @@ impl App {
             Screen::Home => "",
             Screen::Settings => "No settings available yet.",
             Screen::Devices if !self.scan_ready => "Scanning USB…",
+            Screen::Devices
+                if self.purpose == Purpose::Flash && self.visible_devices().is_empty() =>
+            {
+                "Connect a board via USB or open Klipper CAN with [C]."
+            }
             Screen::Devices if self.visible_devices().is_empty() => "Connect a board via USB.",
             Screen::Devices if self.purpose == Purpose::Monitor => {
                 "Select a serial device to monitor."
@@ -2157,6 +2201,10 @@ impl App {
     }
 
     fn render(&self, frame: &mut Frame<'_>) {
+        if self.can_wizard.is_some() && self.screen != Screen::Files {
+            self.render_can(frame);
+            return;
+        }
         let area = frame.area();
         let min_width = if self.screen == Screen::Home && !self.quit_confirmation {
             18
@@ -2584,6 +2632,9 @@ impl App {
             Screen::Home => keys.extend(["[UP/DOWN] Move", "[ENTER] Open"]),
             Screen::Settings => keys.push("[ESC] Home"),
             Screen::Devices => {
+                if self.purpose == Purpose::Flash {
+                    keys.push("[C] Klipper CAN");
+                }
                 if self.can_select_device() {
                     keys.push(match self.purpose {
                         Purpose::Flash | Purpose::Reset | Purpose::Erase | Purpose::Extract => {
@@ -2972,6 +3023,8 @@ fn event_loop(
                             }
                         } else if app.screen == Screen::Input {
                             app.input.insert(&clean_path_label(&text));
+                        } else if let Some(wizard) = &mut app.can_wizard {
+                            wizard.paste(&clean_path_label(&text));
                         }
                     }
                     _ => {}
