@@ -17,7 +17,7 @@ fff info --device DEVICE_ID --json
 | Renesas RA4M1 | Arduino Uno R4 Minima | Arduino USB DFU alt 0 · BIN, HEX, ELF |
 | STM32 | Blue Pill F103C8/CB, Black Pill F401CC/F411CE, Nucleo-F446RE, BTT Octopus v1.1 F446 | ROM UART, USB DFU, or SWD/JTAG, depending on profile · BIN, HEX, ELF |
 | STM32 | BTT SKR Mini E3 v3.0, EBB36/42 v1.2, Octopus Pro F429/H723, Manta M8P v2.0 | SWD for SKR Mini E3 and ROM USB DFU for the other boards · BIN, HEX, ELF |
-| ESP | ESP8266, ESP32, S2, S3, C3, C6, H2 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
+| ESP | ESP8266, ESP32, S2, S3, C3, C5, C6, H2, P4 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
 
 - Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `fff boards <id>`.
@@ -25,7 +25,7 @@ fff info --device DEVICE_ID --json
 - **MCU Info** displays live hardware readings with their sources. Supported fields depend on the connection. For example, STM32 DFU reports ROM flash geometry, while UART and debug probes can read the silicon ID. An AVR bootloader signature comes from the bootloader.
 - MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `fff info --no-reset` to limit the read to an already active compatible ROM connection. On Arduino Due, select an already active SAM-BA connection.
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
-- The new BTT profiles and Uno R4 Minima still need hardware validation. Choose the exact MCU, board revision and bootloader layout. EBB ROM DFU profiles cover firmware linked at flash base or after an existing 8 KiB Katapult. The update runs through USB ROM DFU.
+- The new BTT profiles, Uno R4 Minima, ESP32-C5 and ESP32-P4 still need hardware validation. Choose the exact MCU, board revision and bootloader layout. EBB ROM DFU profiles cover firmware linked at flash base or after an existing 8 KiB Katapult. The update runs through USB ROM DFU.
 - On the Uno R4 Minima, double-tap RESET to enter Arduino DFU and run `fff flash arduino-uno-r4-minima sketch.bin --allow-unverified`. Arduino DFU finishes the write by restarting the board. Readback is available through `fff extract` when the bootloader advertises DFU upload. On Windows, the DFU interface needs WinUSB access.
 
 [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)

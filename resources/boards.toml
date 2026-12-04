@@ -356,6 +356,34 @@ erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
 
 [[board]]
+id = "esp32-c5"
+name = "ESP32-C5 (serial)"
+mcu = "esp32c5"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200, 460800, 921600]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+erase_application = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/esp32c5/"
+
+[[board]]
+id = "esp32-p4"
+name = "ESP32-P4 (serial)"
+mcu = "esp32p4"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200, 460800, 921600]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+erase_application = true
+reference = "https://docs.espressif.com/projects/esptool/en/latest/esp32p4/"
+
+[[board]]
 id = "pico"
 name = "Raspberry Pi Pico / Pico H (RP2040)"
 mcu = "rp2040"

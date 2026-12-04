@@ -266,7 +266,7 @@ pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
             .map(str::to_owned));
     }
     // ESP32-family boot image headers contain the exact chip ID at bytes 12..14.
-    for offset in [0, 0x1000] {
+    for offset in [0, 0x1000, 0x2000] {
         if let Some(header) = bytes
             .get(offset..offset + 24)
             .filter(|header| header[0] == 0xe9 && (1..=16).contains(&header[1]))
@@ -279,6 +279,8 @@ pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
                 9 => "esp32s3",
                 12 => "esp32c6",
                 16 => "esp32h2",
+                18 => "esp32p4",
+                23 => "esp32c5",
                 _ => continue,
             };
             // ESP8266 has a different eight-byte header. Its checked image parser

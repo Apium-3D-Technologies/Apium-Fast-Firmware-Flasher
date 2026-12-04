@@ -234,3 +234,19 @@ alignment = 4
 erase_size = 2048
 ram_start = 0x20000000
 ram_size = 0x8000
+
+[[controller]]
+id = "esp32c5"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096
+
+[[controller]]
+id = "esp32p4"
+flash_start = 0
+flash_size = 33554432
+architecture = "esp"
+alignment = 4
+erase_size = 4096

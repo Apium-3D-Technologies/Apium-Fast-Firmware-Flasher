@@ -575,6 +575,8 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
                 | Chip::Esp32c3
                 | Chip::Esp32c6
                 | Chip::Esp32h2
+                | Chip::Esp32c5
+                | Chip::Esp32p4
         )
     });
     let Some(chip) = supported.filter(|_| !restricted) else {
@@ -632,7 +634,10 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
         );
     }
     job.check()?;
-    if matches!(chip, Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3) {
+    if matches!(
+        chip,
+        Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3 | Chip::Esp32c5 | Chip::Esp32p4
+    ) {
         report.read(
             "chip_features",
             "factory_efuse",
