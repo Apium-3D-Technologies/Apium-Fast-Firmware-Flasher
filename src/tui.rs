@@ -2830,6 +2830,9 @@ fn eligible_firmware(path: &Path, protocol: Option<Protocol>) -> bool {
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
         return false;
     };
+    if extension.eq_ignore_ascii_case("fff") {
+        return protocol != Some(Protocol::Uf2);
+    }
     match protocol {
         Some(Protocol::Uf2) => extension.eq_ignore_ascii_case("uf2"),
         Some(Protocol::Picoboot) => ["uf2", "elf", "bin", "hex"]

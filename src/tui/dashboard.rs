@@ -771,6 +771,7 @@ impl App {
                 "Firmware",
                 match source {
                     Source::File { path, .. } => file_label(path),
+                    Source::Backup(backup) => file_label(&backup.path),
                     Source::Segments(segments) => format!("{} image segments", segments.len()),
                 },
             ));

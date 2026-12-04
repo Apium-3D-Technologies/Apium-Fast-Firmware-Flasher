@@ -1,6 +1,6 @@
 //! Read the selected firmware range and publish the binary once it is complete.
 use super::*;
-use sha2::{Digest, Sha256};
+use crate::firmware::backup::{self, Manifest};
 use std::{io::Write, ops::Range, path::PathBuf};
 
 pub(crate) fn supports_endpoint(board: &Board, device: &Device, protocol: Protocol) -> bool {
@@ -45,11 +45,14 @@ pub(crate) struct Plan {
     pub programmer: Option<String>,
     pub baud: Option<u32>,
     pub output: PathBuf,
+    pub manifest: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Report {
     pub output: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PathBuf>,
     pub board: &'static str,
     pub protocol: Protocol,
     pub address: u32,
@@ -81,6 +84,26 @@ pub(crate) fn destination_parent(output: &Path) -> Result<&Path> {
     }
 }
 
+pub(crate) fn check_destinations(output: &Path, manifest: Option<&Path>) -> Result<()> {
+    let output_parent = destination_parent(output)?;
+    if let Some(manifest) = manifest {
+        let manifest_parent = destination_parent(manifest)?;
+        let output_name = output.file_name().unwrap();
+        let manifest_name = manifest.file_name().unwrap();
+        let same_name = if cfg!(windows) {
+            output_name.to_string_lossy().to_lowercase()
+                == manifest_name.to_string_lossy().to_lowercase()
+        } else {
+            output_name == manifest_name
+        };
+        ensure!(
+            !same_name || output_parent.canonicalize()? != manifest_parent.canonicalize()?,
+            "Firmware and manifest need different output paths"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn execute(
     plan: Plan,
     cancel: &Cancel,
@@ -102,6 +125,7 @@ pub(crate) fn execute(
         programmer,
         baud,
         output,
+        manifest,
     } = plan;
     ensure!(
         baud.is_none()
@@ -117,8 +141,16 @@ pub(crate) fn execute(
             ),
         "This extraction transport has no baud rate"
     );
+    check_destinations(&output, manifest.as_deref())?;
     let mut file = tempfile::NamedTempFile::new_in(destination_parent(&output)?)
         .context("Could not create a temporary firmware file in the selected folder")?;
+    let mut manifest_file = manifest
+        .as_deref()
+        .map(|path| -> Result<_> {
+            Ok(tempfile::NamedTempFile::new_in(destination_parent(path)?)?)
+        })
+        .transpose()
+        .context("Could not create a temporary manifest file")?;
     let _lock = lock_target(&target, protocol)?;
     job.emit(Stage::Connecting, "Checking the selected controller", None);
     let mut target = if target.id.starts_with("programmer:") {
@@ -171,22 +203,40 @@ pub(crate) fn execute(
     )?;
     job.check()?;
     job.emit(Stage::Reading, "Saving firmware", Some(1.0));
-    let sha256 = format!("{:x}", Sha256::digest(&data));
-    file.write_all(&data)
-        .context("Could not save firmware bytes")?;
+    let metadata = Manifest::new(board, protocol, board.flash_start, &data);
+    if backup::is_container(&output) {
+        metadata.write_backup(&mut file, &data)?;
+    } else {
+        file.write_all(&data)
+            .context("Could not save firmware bytes")?;
+    }
+    if let Some(manifest_file) = &mut manifest_file {
+        metadata.write_json(&mut *manifest_file)?;
+        manifest_file.as_file().sync_all()?;
+    }
     file.as_file()
         .sync_all()
         .context("Could not flush firmware file")?;
     job.check()?;
     file.persist_noclobber(&output)
         .with_context(|| format!("Could not save {}", output.display()))?;
+    if let (Some(manifest_file), Some(path)) = (manifest_file, &manifest) {
+        manifest_file.persist_noclobber(path).with_context(|| {
+            format!(
+                "Firmware saved to {}, but could not save manifest {}",
+                output.display(),
+                path.display()
+            )
+        })?;
+    }
     Ok(Report {
         output,
+        manifest,
         board: &board.id,
         protocol,
         address: board.flash_start,
         bytes: data.len() as u64,
-        sha256,
+        sha256: metadata.sha256,
         evidence: job.evidence,
     })
 }

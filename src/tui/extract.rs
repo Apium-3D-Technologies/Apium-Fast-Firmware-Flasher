@@ -63,6 +63,7 @@ impl App {
             programmer: self.settings.programmer.clone(),
             baud: self.settings.baud,
             output,
+            manifest: None,
         };
         let operation = self.begin_operation();
         self.status = "Starting firmware extraction…".into();

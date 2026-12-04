@@ -30,4 +30,4 @@ fff info --device DEVICE_ID --json
 - On the Uno R4 Minima, double-tap RESET to enter Arduino DFU and run `fff flash arduino-uno-r4-minima sketch.bin --allow-unverified`. Arduino DFU finishes the write by restarting the board. Readback is available through `fff extract` when the bootloader advertises DFU upload. On Windows, the DFU interface needs WinUSB access.
 - The Adafruit Feather profiles need hardware validation. Double-tap RESET to mount the UF2 drive and use `fff flash BOARD sketch.uf2 --allow-unverified`. FFF checks the bootloader identity, UF2 family and application bounds.
 
-[Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)
+[Firmware backups](firmware-backups.md) · [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)

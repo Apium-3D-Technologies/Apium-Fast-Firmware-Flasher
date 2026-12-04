@@ -3,6 +3,72 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+fn flash_uses_fff_backup_and_sidecar_settings_before_hardware_access() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    let directory = tempfile::tempdir()?;
+    let payload = vec![0x42; 256];
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "board": "pico",
+        "mcu": "rp2040",
+        "protocol": "picoboot",
+        "offset": 0x1000_0400,
+        "bytes": payload.len(),
+        "sha256": format!("{:x}", Sha256::digest(&payload)),
+    });
+    let json = serde_json::to_string_pretty(&manifest)?;
+    let mut container = format!("FFF BACKUP\n{}\n{json}\n", json.len()).into_bytes();
+    container.extend_from_slice(&payload);
+    fs::write(directory.path().join("backup.fff"), container)?;
+    fs::write(directory.path().join("backup.bin"), &payload)?;
+    fs::write(directory.path().join("backup.json"), &json)?;
+    let flash = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(directory.path())
+            .args(["flash", "--dry-run", "--json"])
+            .args(args)
+            .output()
+    };
+    for args in [
+        &["backup.fff"][..],
+        &["backup.bin", "--manifest", "backup.json"],
+        &["backup.fff", "--manifest", "backup.json"],
+    ] {
+        let output = flash(args)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["result"]["board"], "pico");
+        assert_eq!(report["result"]["controller"], "rp2040");
+        assert_eq!(report["result"]["protocol"], "picoboot");
+        assert_eq!(report["result"]["source_sha256"], manifest["sha256"]);
+        assert_eq!(report["result"]["write_ranges"][0]["start"], 0x1000_0400);
+    }
+
+    let mut corrupt = payload;
+    corrupt[0] ^= 0xff;
+    fs::write(directory.path().join("backup.bin"), &corrupt)?;
+    for (args, reason) in [
+        (&["backup.bin", "--manifest", "backup.json"][..], "SHA-256"),
+        (
+            &["backup.fff", "--offset", "0x10000000"][..],
+            "--offset conflicts",
+        ),
+        (&["pico-w", "backup.fff"][..], "manifest targets pico"),
+    ] {
+        let output = flash(args)?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stdout).contains(reason));
+    }
+    Ok(())
+}
+
+#[test]
 fn new_board_profiles_preflight_images_at_the_documented_application_addresses()
 -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;

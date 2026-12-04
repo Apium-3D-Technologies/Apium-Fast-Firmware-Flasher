@@ -152,6 +152,8 @@ enum Command {
     ///
     /// Use --require-verify to require device verification and disallow
     /// fallback to a Pico BOOTSEL drive.
+    /// A .fff backup supplies the board, protocol and flash offset. Use --manifest FILE
+    /// to restore a raw backup with its separate JSON manifest.
     /// Pico uploads try to enter BOOTSEL over USB, then prompt for manual entry if needed.
     #[command(
         display_order = 14,
@@ -177,7 +179,7 @@ enum Command {
     /// SAM-BA over normal Due USB can erase the firmware you want to read.
     #[command(
         display_order = 16,
-        after_long_help = "Examples\n  fff extract pico backup.bin\n  fff extract arduino-due-programming backup.bin --probe VID:PID:SERIAL"
+        after_long_help = "Examples\n  fff extract pico backup.fff\n  fff extract pico backup.bin --manifest backup.json\n  fff extract arduino-due-programming backup.bin --probe VID:PID:SERIAL"
     )]
     Extract(ExtractArgs),
     /// Change the USB product name of a supported Klipper device.
@@ -454,7 +456,7 @@ struct FlashArgs {
         conflicts_with = "segment"
     )]
     firmware: Option<PathBuf>,
-    /// Local BIN, HEX, ELF, UF2 image or ESP-IDF flasher_args.json manifest.
+    /// Local BIN, HEX, ELF, UF2, FFF backup or ESP-IDF flasher_args.json.
     #[arg(value_name = "FIRMWARE", conflicts_with = "segment")]
     image: Option<PathBuf>,
     /// ESP image segment, repeatable. Use a hexadecimal or decimal address.
@@ -486,6 +488,9 @@ struct FlashArgs {
     /// Absolute flash address for a raw binary.
     #[arg(long, value_name = "ADDRESS", value_parser = parse_address)]
     offset: Option<u32>,
+    /// Read board, MCU, address and checksum settings for a raw firmware backup.
+    #[arg(long, value_name = "FILE", conflicts_with = "segment")]
+    manifest: Option<PathBuf>,
     /// Erase touched pages or sectors, or explicitly erase the entire chip.
     #[arg(long, value_enum)]
     erase: Option<Erase>,
@@ -557,9 +562,12 @@ struct ExtractArgs {
     /// Board profile, FFF device ID, or saved alias.
     #[arg(value_name = "BOARD")]
     target: String,
-    /// Path to a new raw binary file.
+    /// Path to a new raw binary or self-contained .fff backup.
     #[arg(value_name = "OUTPUT_PATH")]
     output: PathBuf,
+    /// Also write the backup metadata to a new JSON file.
+    #[arg(long, value_name = "FILE")]
+    manifest: Option<PathBuf>,
     #[command(flatten)]
     selector: Selector,
     /// Board profile if the selected device does not identify it.
@@ -1827,6 +1835,7 @@ fn erase_command(
             report: None,
             baud: args.baud,
             offset: None,
+            manifest: None,
             erase: None,
             yes: args.yes,
             allow_unverified: false,
@@ -1963,6 +1972,32 @@ fn flash_command(
         positional_target(Some(target), &mut args.selector, &mut args.board)
             .map_err(|e| Error::from_anyhow(2, e))?;
     }
+    let backup = args
+        .firmware
+        .as_ref()
+        .filter(|path| args.manifest.is_some() || crate::firmware::backup::is_container(path))
+        .map(|path| crate::firmware::backup::load(path, args.manifest.as_deref()))
+        .transpose()
+        .map_err(|error| Error::from_anyhow(2, error))?;
+    if let Some(backup) = &backup {
+        let manifest = &backup.manifest;
+        if args.offset.is_some_and(|offset| offset != manifest.offset) {
+            return Err(Error::new(
+                2,
+                "--offset conflicts with the FFF backup manifest",
+            ));
+        }
+        if let Some(id) = &args.board {
+            boards::get(id)
+                .and_then(|board| manifest.validate_board(board))
+                .map_err(|error| Error::from_anyhow(2, error))?;
+        } else {
+            args.board = Some(manifest.board.clone());
+        }
+        if args.protocol.is_none() && args.probe.is_none() {
+            args.protocol = Some(manifest.protocol);
+        }
+    }
     let board = args
         .board
         .as_deref()
@@ -1999,7 +2034,9 @@ fn flash_command(
             .validate(board)
             .map_err(|error| Error::from_anyhow(2, error))?;
     }
-    let source = if let Some(path) = args.firmware.clone() {
+    let source = if let Some(backup) = backup {
+        Source::Backup(backup)
+    } else if let Some(path) = args.firmware.clone() {
         Source::File {
             path,
             offset: args.offset,
@@ -2186,7 +2223,7 @@ fn extract_command(
 ) -> Result<Output, Error> {
     let invalid = |e| Error::from_anyhow(2, e);
     positional_target(Some(&args.target), &mut args.selector, &mut args.board).map_err(invalid)?;
-    flash::extract::destination_parent(&args.output).map_err(invalid)?;
+    flash::extract::check_destinations(&args.output, args.manifest.as_deref()).map_err(invalid)?;
     let board = args
         .board
         .as_deref()
@@ -2250,6 +2287,7 @@ fn extract_command(
             programmer: args.programmer,
             baud: args.baud.and_then(flash::BaudMode::fixed),
             output: args.output,
+            manifest: args.manifest,
         },
         &cancel,
         |p| progress.update(p),
@@ -2273,6 +2311,11 @@ fn extract_command(
                 ("SHA-256", &report.sha256),
             ],
         )
+    };
+    let text = if let Some(manifest) = &report.manifest {
+        format!("{text}\nManifest: {}", manifest.display())
+    } else {
+        text
     };
     Ok(Output::new(report, text))
 }

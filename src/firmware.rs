@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::boards::{Board, Protocol};
 
+pub(crate) mod backup;
 mod esp_manifest;
 
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
@@ -35,6 +36,7 @@ impl Segment {
 #[derive(Clone, Debug)]
 pub enum Source {
     File { path: PathBuf, offset: Option<u32> },
+    Backup(backup::Backup),
     Segments(Vec<(u32, PathBuf)>),
 }
 
@@ -80,6 +82,14 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
     let mut firmware = match source {
         Source::File { path, offset } => {
             let bytes = read(path)?;
+            if backup::is_container(path) || bytes.starts_with(backup::MAGIC) {
+                ensure!(
+                    offset.is_none(),
+                    "An FFF backup supplies its own flash address"
+                );
+                let backup = backup::from_bytes(path, bytes, None)?;
+                return load(&Source::Backup(backup), board, protocol);
+            }
             let source_sha256 = {
                 use sha2::{Digest, Sha256};
                 format!("{:x}", Sha256::digest(&bytes))
@@ -154,6 +164,27 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 source_sha256: Some(source_sha256),
             }
         }
+        Source::Backup(backup) => {
+            backup.manifest.validate_board(board)?;
+            ensure!(
+                protocol != Protocol::Uf2,
+                "Raw backups require an addressed write transport"
+            );
+            Firmware {
+                segments: vec![Segment {
+                    address: backup.manifest.offset,
+                    data: backup.data.to_vec(),
+                }],
+                uf2: None,
+                name: backup
+                    .path
+                    .file_name()
+                    .unwrap_or(backup.path.as_os_str())
+                    .to_string_lossy()
+                    .into(),
+                source_sha256: Some(backup.manifest.sha256.clone()),
+            }
+        }
         Source::Segments(paths) => {
             ensure!(
                 protocol == Protocol::Esp,
@@ -212,7 +243,9 @@ fn supports_elf_hex(protocol: Protocol) -> bool {
 
 /// Content signatures take precedence over a user-controlled filename.
 pub(crate) fn format(bytes: &[u8]) -> Option<String> {
-    if bytes.starts_with(b"\x7fELF") {
+    if bytes.starts_with(backup::MAGIC) {
+        Some("fff".into())
+    } else if bytes.starts_with(b"\x7fELF") {
         Some("elf".into())
     } else if bytes.starts_with(&[0x55, 0x46, 0x32, 0x0a, 0x57, 0x51, 0x5d, 0x9e]) {
         Some("uf2".into())
@@ -243,10 +276,16 @@ pub(crate) fn is_uf2(source: &Source) -> bool {
 
 /// Hints narrow profiles; they never replace the target's active identity check.
 pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
+    if let Source::Backup(backup) = source {
+        return Ok(Some(backup.manifest.mcu.clone()));
+    }
     let Source::File { path, .. } = source else {
         return Ok(None);
     };
     let bytes = read(path)?;
+    if backup::is_container(path) || bytes.starts_with(backup::MAGIC) {
+        return Ok(Some(backup::from_bytes(path, bytes, None)?.manifest.mcu));
+    }
     if format(&bytes).as_deref() == Some("uf2") {
         return Ok(bytes
             .get(28..32)
