@@ -47,6 +47,9 @@
 !resources/*.toml
 !doc/
 !doc/*.md
+!doc/agents/
+!doc/agents/**/
+!doc/agents/**/*.md
 !scripts/
 !scripts/*.sh
 !scripts/*.ps1
