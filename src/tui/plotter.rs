@@ -45,8 +45,8 @@ impl App {
 
     pub(super) fn plotter_key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::F(6) => self.switch_serial_view(Screen::Monitor),
-            KeyCode::F(7) => {
+            KeyCode::Tab | KeyCode::F(6) => self.switch_serial_view(Screen::Monitor),
+            KeyCode::Char('p' | 'P') | KeyCode::F(7) => {
                 self.start_input(Edit::PlotPattern, self.plotter.data.pattern().to_owned())
             }
             KeyCode::Up => self.plotter.selected = self.plotter.selected.saturating_sub(1),
@@ -96,7 +96,7 @@ impl Plotter {
     }
 
     pub(super) fn shortcuts(&self) -> Vec<&'static str> {
-        let mut keys = vec!["[F6/ESC] Monitor", "[F7] Pattern"];
+        let mut keys = vec!["[TAB/ESC] Monitor", "[P] Pattern"];
         if !self.history().series.is_empty() {
             if self.history().series.len() > 1 {
                 keys.push("[↑↓] Channel");
@@ -316,9 +316,21 @@ mod tests {
         app.plotter_key(KeyCode::Char(' '));
         assert_eq!(app.plotter.history().last_sample, 3);
 
-        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        app.key(tab);
         assert!(app.screen == Screen::Monitor);
         assert_eq!(app.status, "Connected");
+        app.monitor_input = "plotter".into();
+        app.key(tab);
+        assert!(app.screen == Screen::Plotter);
+        assert_eq!(app.plotter.history().last_sample, 3);
+        app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(matches!(app.edit, Some(Edit::PlotPattern)));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Plotter);
+        app.key(tab);
+        assert!(app.screen == Screen::Monitor);
+        assert_eq!(app.monitor_input, "plotter");
         Ok(())
     }
 }

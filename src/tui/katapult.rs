@@ -111,6 +111,20 @@ impl Wizard {
         }
     }
 
+    fn selected_target(&self) -> Option<&Target> {
+        self.inventory.as_ref()?.targets.get(self.position)
+    }
+
+    fn can_enter_uuid(&self) -> bool {
+        self.inventory.as_ref().is_some_and(|inventory| {
+            !inventory.targets.is_empty() || inventory.interfaces.len() == 1
+        })
+    }
+
+    fn needs_maintenance(&self) -> bool {
+        self.host.is_none() && !cfg!(target_os = "linux") && !self.connection.maintenance
+    }
+
     fn choose_field(&mut self, field: Field) {
         let value = match field {
             Field::Host => self.host.clone(),
@@ -166,8 +180,11 @@ impl App {
                 wizard.status = if inventory.targets.is_empty() {
                     if inventory.interfaces.is_empty() {
                         "Connect a CAN adapter or choose the Linux printer host with [H].".into()
-                    } else {
+                    } else if inventory.interfaces.len() == 1 {
                         "No targets yet. Search in maintenance mode or enter a known CAN UUID."
+                            .into()
+                    } else {
+                        "No targets yet. Search in maintenance mode or select an adapter for UUID entry."
                             .into()
                     }
                 } else {
@@ -284,7 +301,9 @@ impl App {
         };
         match result {
             Ok((preview, units)) => {
-                wizard.status = if wizard.install {
+                wizard.status = if wizard.needs_maintenance() {
+                    "Desktop CAN requires Klipper to be stopped. Return to the target list and confirm maintenance with [M]."
+                } else if wizard.install {
                     "Confirm the bootloader replacement and Klipper update."
                 } else {
                     "Confirm the target and firmware to start the update."
@@ -304,7 +323,7 @@ impl App {
         let (Some(preview), Some(mut request)) = (&wizard.preview, wizard.request.clone()) else {
             return;
         };
-        if wizard.host.is_none() && !cfg!(target_os = "linux") && !wizard.connection.maintenance {
+        if wizard.needs_maintenance() {
             wizard.status = "Desktop CAN requires Klipper to be stopped. Return to the target list and confirm maintenance with [M].".into();
             return;
         }
@@ -342,6 +361,7 @@ impl App {
             return;
         };
         wizard.view = View::Result;
+        wizard.report = None;
         wizard.status = match result {
             Ok(report) => {
                 let text = report.summary();
@@ -352,6 +372,15 @@ impl App {
         };
     }
 
+    fn can_stop_waiting(&self) -> bool {
+        self.progress.as_ref().is_none_or(|p| {
+            matches!(
+                p.stage,
+                flash::Stage::Connecting | flash::Stage::WaitingForBootloader
+            )
+        })
+    }
+
     pub(super) fn can_key(&mut self, key: KeyEvent) {
         let Some(wizard) = &mut self.can_wizard else {
             return;
@@ -359,14 +388,7 @@ impl App {
         let view = wizard.view;
         let installing = wizard.install;
         if view == View::Working {
-            if key.code == KeyCode::Esc
-                && self.progress.as_ref().is_none_or(|p| {
-                    matches!(
-                        p.stage,
-                        flash::Stage::Connecting | flash::Stage::WaitingForBootloader
-                    )
-                })
-            {
+            if key.code == KeyCode::Esc && self.can_stop_waiting() {
                 self.cancel.request();
                 self.status = "Stopping at the next safe point…".into();
             }
@@ -410,29 +432,22 @@ impl App {
                 wizard.position = (wizard.position + 1).min(count.saturating_sub(1));
             }
             (View::Devices, KeyCode::Enter) => {
-                if let Some(target) = wizard
-                    .inventory
-                    .as_ref()
-                    .and_then(|inventory| inventory.targets.get(wizard.position))
-                    .cloned()
-                {
+                if let Some(target) = wizard.selected_target().cloned() {
                     self.choose_can_target(target);
                 } else {
                     self.refresh_can(true);
                 }
             }
-            (View::Devices, KeyCode::Char('u' | 'U')) => wizard.choose_field(Field::Uuid),
+            (View::Devices, KeyCode::Char('u' | 'U')) if wizard.can_enter_uuid() => {
+                wizard.choose_field(Field::Uuid)
+            }
             (View::Devices, KeyCode::Char('h' | 'H')) => wizard.choose_field(Field::Host),
             (View::Devices, KeyCode::Char('a' | 'A')) => wizard.choose_field(Field::Interface),
             (View::Devices, KeyCode::Char('b' | 'B')) => wizard.choose_field(Field::Bitrate),
             (View::Devices, KeyCode::Char('r' | 'R')) => self.refresh_can(true),
             (View::Devices, KeyCode::Char('m' | 'M')) => wizard.view = View::Maintenance,
             (View::Devices, KeyCode::Char('i' | 'I')) => {
-                let selected = wizard
-                    .inventory
-                    .as_ref()
-                    .and_then(|inventory| inventory.targets.get(wizard.position))
-                    .cloned();
+                let selected = wizard.selected_target().cloned();
                 wizard.view = View::InstallBoard;
                 wizard.install = true;
                 wizard.position =
@@ -542,24 +557,87 @@ impl App {
         Ok(())
     }
 
+    fn can_shortcuts(&self, wizard: &Wizard) -> Vec<&'static str> {
+        if self.quit_confirmation {
+            return self.shortcuts();
+        }
+        match wizard.view {
+            View::Devices => {
+                let mut keys = vec!["[ESC] USB devices"];
+                if wizard.selected_target().is_some() {
+                    keys.extend(["[↑↓] Select", "[ENTER] Firmware", "[R] Search"]);
+                } else {
+                    keys.push("[ENTER/R] Search");
+                }
+                if wizard.can_enter_uuid() {
+                    keys.push("[U] UUID");
+                }
+                keys.extend([
+                    "[I] Install Katapult",
+                    "[H] SSH host",
+                    "[A] Adapter",
+                    "[B] Bitrate",
+                    "[M] Maintenance",
+                ]);
+                keys
+            }
+            View::Maintenance => vec!["[ESC] Back", "[ENTER] Confirm maintenance"],
+            View::InstallBoard => vec!["[ESC] Back", "[↑↓] Board", "[ENTER] Choose firmware"],
+            View::Review => {
+                let mut keys = vec!["[ESC] Back"];
+                if wizard.preview.is_some()
+                    && wizard.request.is_some()
+                    && !wizard.needs_maintenance()
+                {
+                    keys.push(if wizard.install {
+                        "[ENTER] Install and flash"
+                    } else {
+                        "[ENTER] Flash Klipper"
+                    });
+                }
+                if wizard.install {
+                    keys.push("[G] Katapult .config");
+                }
+                keys
+            }
+            View::Working if self.can_stop_waiting() => vec!["[ESC] Stop waiting"],
+            View::Working => Vec::new(),
+            View::Result => {
+                let mut keys = vec!["[ESC] Back", "[ENTER] Devices"];
+                if wizard.report.is_some() {
+                    keys.push("[S] Save report");
+                }
+                keys
+            }
+            View::Edit(_) => vec!["[ESC] Back", "[ENTER] Apply"],
+            View::ApplicationFile | View::BootloaderFile => vec!["[ESC] Back"],
+        }
+    }
+
     pub(super) fn render_can(&self, frame: &mut Frame<'_>) {
         let Some(wizard) = &self.can_wizard else {
             return;
         };
-        let footer_height = if wizard.view == View::Devices { 2 } else { 1 };
+        let shortcuts = shortcut_lines(
+            &self.can_shortcuts(wizard),
+            frame.area().width,
+            self.quit_shortcut(),
+            self.help_available(),
+        );
         let [header, body, status, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(3),
-            Constraint::Length(footer_height),
+            Constraint::Length(shortcuts.len() as u16),
         ])
         .areas(frame.area());
         render_header(frame, header, Some("Klipper CAN"));
+        frame.render_widget(shortcut_bar(shortcuts), footer);
         if self.quit_confirmation {
             self.render_quit_confirmation(frame, body);
             return;
         }
-        let keys = match wizard.view {
+        match wizard.view {
             View::Devices => {
                 let mut lines = vec![format!(
                     "Connection · {}",
@@ -608,7 +686,6 @@ impl App {
                     }
                 }
                 render_text(frame, body, "CAN devices", &lines.join("\n"));
-                "[↑↓] Select  [Enter] Firmware  [R] Search  [U] UUID  [I] Install Katapult\n[H] SSH host  [A] Adapter  [B] Bitrate  [M] Maintenance  [Esc] USB devices"
             }
             View::Maintenance => {
                 render_text(
@@ -617,7 +694,6 @@ impl App {
                     "CAN maintenance",
                     "For direct desktop CAN, stop Klipper on the printer host before searching or flashing. Confirm once Klipper is stopped.",
                 );
-                "[Enter] Confirm maintenance  [Esc] Back"
             }
             View::InstallBoard => {
                 let names = [
@@ -640,7 +716,6 @@ impl App {
                     "Select the exact board revision",
                     &lines.join("\n"),
                 );
-                "[↑↓] Board  [Enter] Choose Klipper firmware  [Esc] Back"
             }
             View::Review => {
                 let mut lines = Vec::new();
@@ -670,13 +745,6 @@ impl App {
                     }
                 }
                 render_text(frame, body, "Review Klipper update", &lines.join("\n"));
-                if wizard.preview.is_none() {
-                    "[Esc] Back"
-                } else if wizard.install {
-                    "[Enter] Install and flash  [G] Katapult .config  [Esc] Back"
-                } else {
-                    "[Enter] Flash Klipper  [Esc] Back"
-                }
             }
             View::Working => {
                 let [message, bar] =
@@ -690,18 +758,15 @@ impl App {
                         bar,
                     );
                 }
-                "[Esc] Stop waiting  [Q] Quit"
             }
             View::Result => {
                 render_text(frame, body, "Klipper update result", &wizard.status);
-                "[Enter] Devices  [S] Save report  [Esc] Back"
             }
             View::Edit(field) => {
                 render_text(frame, body, field.label(), &wizard.input.value);
-                "[Enter] Apply  [Esc] Back"
             }
-            View::ApplicationFile | View::BootloaderFile => "[Esc] Back",
-        };
+            View::ApplicationFile | View::BootloaderFile => {}
+        }
         if !matches!(wizard.view, View::Working | View::Result) {
             frame.render_widget(
                 Paragraph::new(wizard.status.as_str())
@@ -710,13 +775,16 @@ impl App {
                 status,
             );
         }
-        frame.render_widget(shortcut_bar(keys).wrap(Wrap { trim: true }), footer);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
 
     #[test]
     fn can_wizard_keeps_red_margins_on_both_bars() -> Result<()> {
@@ -737,8 +805,103 @@ mod tests {
             }
         }
         assert_eq!(buffer[(1, 0)].symbol(), "F");
-        assert_eq!(buffer[(1, height - 1)].symbol(), "[");
+        let last_row = buffer.content[(height as usize - 1) * width as usize..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(last_row.contains("[Q] Quit"));
         Ok(())
+    }
+
+    #[test]
+    fn narrow_can_menus_show_available_keys_and_help_returns_to_the_file_list() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Devices);
+        app.can_wizard = Some(Wizard::default());
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 15))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for label in [
+            "[ESC] USB devices",
+            "[ENTER/R] Search",
+            "[H] SSH host",
+            "[A] Adapter",
+            "[B] Bitrate",
+            "[M] Maintenance",
+            "[I] Install Katapult",
+            "[?] Help",
+        ] {
+            assert!(screen.contains(label), "Missing {label}");
+        }
+        assert!(!screen.contains("[U] UUID"));
+        app.key(key(KeyCode::Char('u')));
+        assert!(app.can_wizard.as_ref().unwrap().view == View::Devices);
+        app.key(key(KeyCode::Char('h')));
+        assert!(app.can_wizard.as_ref().unwrap().view == View::Edit(Field::Host));
+        app.key(key(KeyCode::Esc));
+        app.key(key(KeyCode::Char('m')));
+        assert!(app.can_wizard.as_ref().unwrap().view == View::Maintenance);
+        app.key(key(KeyCode::Esc));
+
+        app.can_file_browser(false);
+        app.index = 3;
+        app.key(key(KeyCode::Char('?')));
+        assert!(app.screen == Screen::Help);
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Files);
+        assert!(app.can_wizard.as_ref().unwrap().view == View::ApplicationFile);
+        assert_eq!(app.index, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn can_actions_reflect_the_current_update_stage_and_result() {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Devices);
+        app.can_wizard = Some(Wizard {
+            view: View::Review,
+            install: true,
+            ..Wizard::default()
+        });
+        assert!(
+            app.can_shortcuts(app.can_wizard.as_ref().unwrap())
+                .contains(&"[G] Katapult .config")
+        );
+        app.key(key(KeyCode::Char('g')));
+        assert!(app.can_wizard.as_ref().unwrap().view == View::Edit(Field::Config));
+        app.key(key(KeyCode::Esc));
+        app.can_wizard.as_mut().unwrap().view = View::Working;
+        app.begin_operation();
+        app.progress = Some(Progress {
+            stage: flash::Stage::Writing,
+            message: String::new(),
+            fraction: None,
+        });
+        assert!(
+            app.can_shortcuts(app.can_wizard.as_ref().unwrap())
+                .is_empty()
+        );
+        app.key(key(KeyCode::Esc));
+        assert!(!app.cancel.requested());
+        app.progress.as_mut().unwrap().stage = flash::Stage::WaitingForBootloader;
+        assert!(
+            app.can_shortcuts(app.can_wizard.as_ref().unwrap())
+                .contains(&"[ESC] Stop waiting")
+        );
+        app.key(key(KeyCode::Esc));
+        assert!(app.cancel.requested());
+        app.can_finished(Err(anyhow!("No report")));
+        assert!(
+            !app.can_shortcuts(app.can_wizard.as_ref().unwrap())
+                .contains(&"[S] Save report")
+        );
     }
 
     #[test]

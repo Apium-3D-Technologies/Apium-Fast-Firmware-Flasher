@@ -14,17 +14,19 @@ fff monitor --port COM4 --restore --line-ending cr-lf --timestamps --log session
 | TUI key | Action |
 | --- | --- |
 | M | Open Monitor |
-| F2 | Select Auto (the current rate is shown), a preset rate, or Custom for a positive number |
-| F3 / F4 | Text or hex / logging |
-| F5 | Release the port and start Flash |
-| F6 | Switch between the Monitor and Plotter on the same connection |
-| Esc | Leave Monitor |
+| Tab | Switch between the Monitor and Plotter on the same connection |
+| Down | Open Monitor actions |
+| B after Down, or Ctrl+B | Select Auto, a preset rate, or a custom baud rate |
+| X after Down, or Ctrl+X | Switch between text and hex |
+| L after Down, or Ctrl+L | Configure logging |
+| F after Down, or Ctrl+F | Release the port and start Flash for the connected board |
+| Esc | Close the menu or leave Monitor |
 
 After Flash, FFF attempts to reconnect to the same serial device. It uses the USB serial number when available, otherwise the same USB socket. A changed or ambiguous identity requires reselection.
 
 ## Serial Plotter
 
-Open the Monitor for a board and press **F6**. The plotter already collects samples in the background, including while the Monitor shows hex. The horizontal axis counts samples. Up and Down select a channel, Enter shows or hides it, Space freezes or resumes the view, and C clears the chart. Up to 16 channels can be shown at once. F6 or Esc returns to the Monitor.
+Open the Monitor for a board and press **Tab**. The plotter already collects samples in the background, including while the Monitor shows hex. The horizontal axis counts samples. Up and Down select a channel, Enter shows or hides it, Space freezes or resumes the view, and C clears the chart. Up to 16 channels can be shown at once. Tab or Esc returns to the Monitor.
 
 | Output | Channels |
 | --- | --- |
@@ -35,4 +37,4 @@ Open the Monitor for a board and press **F6**. The plotter already collects samp
 
 Numeric tables require three rows of the same shape. A prefix such as `>`, `[DATA]` or `telemetry:` identifies an explicit measurement and skips that confirmation. Ordinary log lines are skipped. Prefixes like `[INFO]` keep diagnostics separate from measurements when both contain numbers.
 
-Press **F7** to supply a regular expression for custom firmware output. For `ADC[2] => 1847 (3.21 V)`, use `ADC\[2\] => (?P<adc>\d+) \((?P<voltage>[\d.]+) V\)`. The pattern matches the complete trimmed line, and each named capture is a channel. Save an empty pattern to return to auto detection.
+Press **P** to supply a regular expression for custom firmware output. For `ADC[2] => 1847 (3.21 V)`, use `ADC\[2\] => (?P<adc>\d+) \((?P<voltage>[\d.]+) V\)`. The pattern matches the complete trimmed line, and each named capture is a channel. Save an empty pattern to return to auto detection.

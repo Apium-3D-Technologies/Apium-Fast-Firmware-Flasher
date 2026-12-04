@@ -58,7 +58,7 @@ GPIO21/GPIO20 on ESP32-C3, GPIO16/GPIO17 on ESP32-C6, and GPIO24/GPIO23 on ESP32
 
 ## Serial Plotter
 
-Send `plotter` followed by Enter in the FFF Serial Monitor, then press **F6** to
+Send `plotter` followed by Enter in the FFF Serial Monitor, then press **Tab** to
 open the Serial Plotter. The firmware switches its serial output from blink logs
 to four named measurements every 250 ms. `sin` and `cos` complete a cycle every
 eight seconds. `drift` moves gradually and `sensor` fluctuates more quickly.

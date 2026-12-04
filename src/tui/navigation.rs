@@ -33,7 +33,12 @@ impl App {
                 self.switch_serial_view(Screen::Monitor);
                 return;
             }
-            Screen::Input | Screen::Help => {
+            Screen::Help => {
+                self.screen = self.return_to;
+                self.detail_max_scroll.set(0);
+                return;
+            }
+            Screen::Input => {
                 self.edit = None;
                 self.input = PathInput::default();
                 self.return_to
@@ -42,6 +47,7 @@ impl App {
                 self.show_review();
                 return;
             }
+            Screen::Profiles if self.profile_back != Screen::Devices => self.profile_back,
             Screen::Review if self.purpose == Purpose::Flash => {
                 self.pending = self.pending.wrapping_add(1);
                 self.prepared = None;
@@ -104,7 +110,10 @@ impl App {
 
     pub(super) fn text_entry_active(&self) -> bool {
         self.path_input.is_some()
-            || matches!(self.screen, Screen::Input | Screen::Monitor)
+            || self.screen == Screen::Input
+            || (self.screen == Screen::Monitor
+                && !self.monitor_actions
+                && self.monitor_baud_menu.is_none())
             || self
                 .can_wizard
                 .as_ref()
@@ -154,6 +163,7 @@ impl App {
         self.edit = None;
         self.input = PathInput::default();
         self.path_input = None;
+        self.profile_back = Screen::Devices;
         self.return_to = Screen::Home;
         self.upload_started = None;
         self.upload_elapsed = None;
@@ -236,7 +246,7 @@ mod tests {
     fn monitor_baud_menu_shows_auto_rates_and_custom_input() -> Result<()> {
         let mut app = app();
         app.screen = Screen::Monitor;
-        app.key(key(KeyCode::F(2)));
+        app.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
         assert_eq!(app.monitor_baud_menu, Some(0));
 
         let mut terminal = Terminal::new(TestBackend::new(80, 30))?;
@@ -269,11 +279,115 @@ mod tests {
 
         app.monitor_options.detect_baud = false;
         app.monitor_options.baud = 38400;
-        app.key(key(KeyCode::F(2)));
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Char('b')));
         assert_eq!(app.monitor_baud_menu, Some(4));
         app.key(key(KeyCode::Esc));
         assert_eq!(app.monitor_baud_menu, None);
         assert!(app.screen == Screen::Monitor);
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_shortcuts_leave_the_serial_draft_intact() {
+        let mut app = app();
+        app.screen = Screen::Monitor;
+        for letter in "bxlf".chars() {
+            app.key(key(KeyCode::Char(letter)));
+        }
+        assert_eq!(app.monitor_input, "bxlf");
+        assert!(!app.monitor_options.hex);
+
+        app.key(key(KeyCode::Down));
+        assert!(app.shortcuts().contains(&"[X] Text/Hex"));
+        app.key(key(KeyCode::Char('x')));
+        assert!(app.monitor_options.hex);
+        assert!(!app.monitor_actions);
+        app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        assert!(!app.monitor_options.hex);
+
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Monitor);
+        assert!(!app.monitor_actions);
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Char('l')));
+        assert!(app.screen == Screen::Input);
+        assert!(matches!(app.edit, Some(Edit::MonitorLog)));
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Monitor);
+        assert_eq!(app.monitor_input, "bxlf");
+    }
+
+    #[test]
+    fn monitor_menus_allow_help_and_quit_without_treating_altgr_as_control() {
+        let mut app = app();
+        app.set_screen(Screen::Monitor);
+        let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert!(!app.key(KeyEvent::new(KeyCode::Char('q'), altgr)));
+        assert_eq!(app.monitor_input, "q");
+        app.key(key(KeyCode::Char('?')));
+        assert!(app.screen == Screen::Monitor);
+        assert_eq!(app.monitor_input, "q?");
+
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Char('b')));
+        app.key(key(KeyCode::Down));
+        let baud = app.monitor_baud_menu;
+        app.key(key(KeyCode::Char('?')));
+        assert!(app.screen == Screen::Help);
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Monitor);
+        assert_eq!(app.monitor_baud_menu, baud);
+        assert!(app.key(quit));
+    }
+
+    #[test]
+    fn modified_keys_do_not_trigger_menu_shortcuts_or_confirm_operations() {
+        let mut app = app();
+        for code in [KeyCode::Char('e'), KeyCode::Char('f'), KeyCode::Enter] {
+            assert!(!app.key(KeyEvent::new(code, KeyModifiers::CONTROL)));
+            assert!(app.screen == Screen::Home);
+        }
+        assert!(!app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT)));
+        app.begin_operation();
+        app.key(key(KeyCode::Char('q')));
+        assert!(app.quit_confirmation);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert!(app.quit_confirmation && !app.cancel.requested());
+        app.key(key(KeyCode::Esc));
+        assert!(!app.quit_confirmation && !app.cancel.requested());
+    }
+
+    #[test]
+    fn escaping_profiles_returns_to_the_menu_that_opened_them() -> Result<()> {
+        let mut app = app();
+        let board = boards::get("pico")?;
+        app.board = Some(board);
+        app.set_screen(Screen::Advanced);
+        app.key(key(KeyCode::Char('p')));
+        assert!(app.screen == Screen::Profiles);
+        app.key(key(KeyCode::Char('?')));
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Profiles);
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Advanced);
+        assert_eq!(app.board.unwrap().id, board.id);
+
+        app.purpose = Purpose::McuInfo;
+        app.board = None;
+        app.device = Some(Device {
+            ports: vec!["serial".into()],
+            ..Device::default()
+        });
+        app.settings.protocol = Some(Protocol::Stm32Uart);
+        app.set_screen(Screen::McuInfo);
+        app.key(key(KeyCode::Char('b')));
+        assert!(app.screen == Screen::Profiles);
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::McuInfo);
+        assert_eq!(app.settings.protocol, Some(Protocol::Stm32Uart));
         Ok(())
     }
 

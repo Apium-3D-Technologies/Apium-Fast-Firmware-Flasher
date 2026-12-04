@@ -149,6 +149,7 @@ struct App {
     quit_confirmation: bool,
     operation_succeeded: Option<bool>,
     return_to: Screen,
+    profile_back: Screen,
     index: usize,
     home_index: usize,
     devices: Vec<Device>,
@@ -189,6 +190,7 @@ struct App {
     plotter: plotter::Plotter,
     monitor_input: String,
     monitor_options: crate::monitor::Options,
+    monitor_actions: bool,
     monitor_baud_menu: Option<usize>,
     klipper_owns_target: bool,
     programmers: Vec<flash::avr::Programmer>,
@@ -219,6 +221,7 @@ impl App {
             quit_confirmation: false,
             operation_succeeded: None,
             return_to: Screen::Home,
+            profile_back: Screen::Devices,
             index: 0,
             home_index: 0,
             devices: Vec::new(),
@@ -244,6 +247,7 @@ impl App {
             plotter: plotter::Plotter::default(),
             monitor_input: String::new(),
             monitor_options: crate::monitor::Options::default(),
+            monitor_actions: false,
             monitor_baud_menu: None,
             klipper_owns_target: false,
             programmers: Vec::new(),
@@ -276,6 +280,7 @@ impl App {
         if self.screen == Screen::Diagnostics && screen != Screen::Diagnostics {
             self.waiting_for_access = None;
         }
+        self.monitor_actions = false;
         if screen != Screen::Monitor {
             self.monitor_baud_menu = None;
         }
@@ -892,6 +897,10 @@ impl App {
 
     fn choose_profile(&mut self, use_detection: bool) {
         use crate::detection;
+        self.profile_back = match self.screen {
+            Screen::Advanced | Screen::McuInfo => self.screen,
+            _ => Screen::Devices,
+        };
         let known = self
             .device
             .as_ref()
@@ -916,7 +925,7 @@ impl App {
         }
         self.profiles = profiles;
         if self.profiles.is_empty() {
-            self.set_screen(Screen::Devices);
+            self.set_screen(self.profile_back);
             self.status = "No profile matches this connection. Use a supported serial or USB bootloader endpoint.".into();
         } else {
             let shared_bootsel = known.len() > 1
@@ -936,6 +945,9 @@ impl App {
             return;
         }
         if self.purpose == Purpose::McuInfo {
+            if self.profile_back == Screen::McuInfo && self.can_choose_mcu_serial() {
+                self.settings.protocol = None;
+            }
             self.board = Some(board);
             self.start_mcu_info();
             return;
@@ -1456,8 +1468,56 @@ impl App {
         {
             return false;
         }
+        let modifiers = key.modifiers - KeyModifiers::SHIFT;
+        let plain = modifiers.is_empty();
+        let control = modifiers == KeyModifiers::CONTROL;
+        if self.quit_confirmation {
+            if plain && key.kind == KeyEventKind::Press {
+                match key.code {
+                    KeyCode::Enter => {
+                        self.quit_confirmation = false;
+                        self.quit_after_upload = true;
+                        self.cancel.request();
+                    }
+                    KeyCode::Esc => self.quit_confirmation = false,
+                    _ => {}
+                }
+            }
+            return false;
+        }
+        let quit = (control && matches!(key.code, KeyCode::Char('q' | 'Q' | 'c' | 'C')))
+            || (plain && !self.text_entry_active() && matches!(key.code, KeyCode::Char('q' | 'Q')));
+        if quit && key.kind == KeyEventKind::Press {
+            if self.operation_active() {
+                if !self.quit_after_upload {
+                    self.quit_confirmation = true;
+                }
+                return false;
+            }
+            return true;
+        }
+        if !plain
+            && (matches!(
+                key.code,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab
+            ) || (!self.text_entry_active() && self.screen != Screen::Monitor))
+        {
+            return false;
+        }
+        if self.screen == Screen::Help {
+            if key.code == KeyCode::Esc {
+                self.go_back();
+            }
+            return false;
+        }
+        if plain && key.code == KeyCode::Char('?') && self.help_available() {
+            self.return_to = self.screen;
+            self.screen = Screen::Help;
+            return false;
+        }
         if self.screen == Screen::Monitor
             && let Some(index) = self.monitor_baud_menu
+            && key.code != KeyCode::Tab
         {
             let last = crate::monitor::BAUD_RATES.len() + 1;
             match key.code {
@@ -1473,35 +1533,10 @@ impl App {
                     }
                 }
                 KeyCode::Esc | KeyCode::F(2) => self.monitor_baud_menu = None,
+                KeyCode::Char('b' | 'B') if control => self.monitor_baud_menu = None,
                 _ => {}
             }
             return false;
-        }
-        if self.quit_confirmation {
-            if key.kind == KeyEventKind::Press {
-                match key.code {
-                    KeyCode::Enter => {
-                        self.quit_confirmation = false;
-                        self.quit_after_upload = true;
-                        self.cancel.request();
-                    }
-                    KeyCode::Esc => self.quit_confirmation = false,
-                    _ => {}
-                }
-            }
-            return false;
-        }
-        let quit = (matches!(key.code, KeyCode::Char('q' | 'Q' | 'c' | 'C'))
-            && key.modifiers.contains(KeyModifiers::CONTROL))
-            || (!self.text_entry_active() && matches!(key.code, KeyCode::Char('q' | 'Q')));
-        if quit && key.kind == KeyEventKind::Press {
-            if self.operation_active() {
-                if !self.quit_after_upload {
-                    self.quit_confirmation = true;
-                }
-                return false;
-            }
-            return true;
         }
         if self.can_wizard.is_some() && self.screen != Screen::Files {
             self.can_key(key);
@@ -1523,6 +1558,9 @@ impl App {
             return false;
         }
         if key.code == KeyCode::Esc {
+            if self.screen == Screen::Monitor && std::mem::take(&mut self.monitor_actions) {
+                return false;
+            }
             if self.operation_active() {
                 if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract)
                     || self
@@ -1541,10 +1579,17 @@ impl App {
             return false;
         }
         if self.screen == Screen::Monitor {
-            match key.code {
-                KeyCode::F(6) if self.monitor.is_some() => self.switch_serial_view(Screen::Plotter),
-                KeyCode::F(2) => self.open_monitor_baud_menu(),
-                KeyCode::F(3) => {
+            let shortcut =
+                key.kind == KeyEventKind::Press && ((self.monitor_actions && plain) || control);
+            match (key.code, shortcut) {
+                (KeyCode::Tab | KeyCode::F(6), _) => self.switch_serial_view(Screen::Plotter),
+                (KeyCode::Down, _) if plain => self.monitor_actions = true,
+                (KeyCode::F(2), _) | (KeyCode::Char('b' | 'B'), true) => {
+                    self.monitor_actions = false;
+                    self.open_monitor_baud_menu();
+                }
+                (KeyCode::F(3), _) | (KeyCode::Char('x' | 'X'), true) => {
+                    self.monitor_actions = false;
                     self.monitor_options.hex = !self.monitor_options.hex;
                     if let Some(monitor) = self.monitor.as_mut()
                         && let Err(error) = monitor.set_hex(self.monitor_options.hex)
@@ -1552,8 +1597,12 @@ impl App {
                         self.status = error.to_string();
                     }
                 }
-                KeyCode::F(4) => self.start_input(Edit::MonitorLog, String::new()),
-                KeyCode::F(5) if self.can_flash_monitor() => {
+                (KeyCode::F(4), _) | (KeyCode::Char('l' | 'L'), true) => {
+                    self.start_input(Edit::MonitorLog, String::new());
+                }
+                (KeyCode::F(5), _) | (KeyCode::Char('f' | 'F'), true)
+                    if self.can_flash_monitor() =>
+                {
                     if let Some(mut monitor) = self.monitor.take() {
                         let target = monitor.target.clone();
                         let options = monitor.options.clone();
@@ -1571,7 +1620,7 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Enter => {
+                (KeyCode::Enter, _) if !self.monitor_actions => {
                     if let Some(monitor) = &self.monitor {
                         if let Err(e) = monitor.send(&self.monitor_input) {
                             self.status = e.to_string();
@@ -1580,11 +1629,13 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Backspace => {
+                (KeyCode::Backspace, _) if !self.monitor_actions => {
                     self.monitor_input.pop();
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                (KeyCode::Char(c), false)
+                    if !self.monitor_actions
+                        && (plain || modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT))
+                        && !c.is_control()
                         && self.monitor_input.len() < 8192 =>
                 {
                     self.monitor_input.push(c);
@@ -1605,11 +1656,6 @@ impl App {
             } else {
                 self.input.edit(key);
             }
-            return false;
-        }
-        if key.code == KeyCode::Char('?') && self.screen != Screen::Help {
-            self.return_to = self.screen;
-            self.screen = Screen::Help;
             return false;
         }
         if self.screen == Screen::Plotter {
@@ -1723,9 +1769,6 @@ impl App {
                 self.start_mcu_info();
             }
             (Screen::McuInfo, KeyCode::Char('b' | 'B')) if self.can_choose_mcu_profile() => {
-                if self.can_choose_mcu_serial() {
-                    self.settings.protocol = None;
-                }
                 self.choose_profile(false);
             }
             (Screen::Devices, KeyCode::Char('p' | 'P'))
@@ -2206,10 +2249,6 @@ impl App {
     }
 
     fn render(&self, frame: &mut Frame<'_>) {
-        if self.can_wizard.is_some() && self.screen != Screen::Files {
-            self.render_can(frame);
-            return;
-        }
         let area = frame.area();
         let (min_width, min_height) = if self.screen == Screen::Home && !self.quit_confirmation {
             (18, home::MIN_HEIGHT)
@@ -2262,6 +2301,10 @@ impl App {
                     footer,
                 );
             }
+            return;
+        }
+        if self.can_wizard.is_some() && !matches!(self.screen, Screen::Files | Screen::Help) {
+            self.render_can(frame);
             return;
         }
         if self.screen == Screen::Home {
@@ -2388,7 +2431,12 @@ impl App {
                         ))),
                     output,
                 );
-                let send = panel("Send to board").border_style(Style::new().fg(Color::Cyan));
+                let send = panel(if self.monitor_actions {
+                    "Monitor actions"
+                } else {
+                    "Send to board"
+                })
+                .border_style(Style::new().fg(Color::Cyan));
                 let inner = send.inner(input);
                 let (command, cursor) = visible_path(
                     &self.monitor_input,
@@ -2403,7 +2451,11 @@ impl App {
                     ]),
                     inner,
                 );
-                if self.monitor_baud_menu.is_none() && inner.width > 2 && inner.height > 0 {
+                if !self.monitor_actions
+                    && self.monitor_baud_menu.is_none()
+                    && inner.width > 2
+                    && inner.height > 0
+                {
                     frame.set_cursor_position((inner.x + 2 + cursor, inner.y));
                 }
                 if let Some(selected) = self.monitor_baud_menu {
@@ -2516,7 +2568,7 @@ impl App {
                 frame,
                 area,
                 "Offline references",
-                "fff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide offsets\nfff guide architectures\nfff guide permissions",
+                "fff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide katapult\nfff guide offsets\nfff guide architectures\nfff guide permissions",
             ),
         }
     }
@@ -2698,19 +2750,25 @@ impl App {
             }
             Screen::Monitor => {
                 if self.monitor_baud_menu.is_some() {
-                    return vec!["[↑↓] Select", "[ENTER] Apply", "[ESC] Close"];
+                    return vec![
+                        "[↑↓] Select",
+                        "[ENTER] Apply",
+                        "[TAB] Plotter",
+                        "[ESC] Close",
+                    ];
+                }
+                if self.monitor_actions {
+                    keys.extend(["[B] Baud", "[X] Text/Hex", "[L] Log"]);
+                    if self.can_flash_monitor() {
+                        keys.push("[F] Flash");
+                    }
+                    keys.extend(["[TAB] Plotter", "[ESC] Close"]);
+                    return keys;
                 }
                 if self.monitor.is_some() {
                     keys.push("[ENTER] Send");
                 }
-                keys.extend(["[F2] Baud", "[F3] Text/Hex", "[F4] Log"]);
-                if self.can_flash_monitor() {
-                    keys.push("[F5] Flash");
-                }
-                if self.monitor.is_some() {
-                    keys.push("[F6] Plotter");
-                }
-                keys.push("[ESC] Back");
+                keys.extend(["[TAB] Plotter", "[↓] Actions", "[ESC] Back"]);
             }
             Screen::Plotter => keys.extend(self.plotter.shortcuts()),
             Screen::Programmers | Screen::Ports | Screen::Profiles => {
@@ -2726,7 +2784,7 @@ impl App {
                 } else {
                     "[ENTER] Open"
                 };
-                keys.extend(["[TAB] Complete", enter, "[SHIFT+TAB] Files"]);
+                keys.extend(["[ESC] Files", "[TAB] Complete", enter]);
             }
             Screen::Files => {
                 if self
@@ -2748,6 +2806,7 @@ impl App {
                         "[ENTER] Select"
                     });
                     if !entry.directory
+                        && self.purpose == Purpose::Flash
                         && self
                             .board
                             .is_some_and(|board| board.protocol == Protocol::Esp)
@@ -2908,14 +2967,15 @@ fn shortcut_lines(shortcuts: &[&str], width: u16, quit: &str, help: bool) -> Vec
     let mut lines = Vec::new();
     let mut line = Line::default();
     for shortcut in shortcuts {
+        let shortcut = Span::raw((*shortcut).to_owned());
         if !line.spans.is_empty() {
-            if line.width() + 2 + shortcut.len() > width {
+            if line.width() + 2 + shortcut.width() > width {
                 lines.push(std::mem::take(&mut line));
             } else {
                 line.spans.push(Span::raw("  "));
             }
         }
-        line.spans.push(Span::raw((*shortcut).to_owned()));
+        line.spans.push(shortcut);
     }
     if !right.is_empty() && !line.spans.is_empty() && line.width() + 2 + right.len() > width {
         lines.push(std::mem::take(&mut line));
@@ -3043,7 +3103,7 @@ fn event_loop(
                         if let Some(input) = app.path_input.as_mut() {
                             input.insert(&clean_path_label(&text));
                             app.status = app.path_hint().into();
-                        } else if app.screen == Screen::Monitor {
+                        } else if app.screen == Screen::Monitor && app.text_entry_active() {
                             if app.monitor_input.len() + text.len() <= 8192 {
                                 app.monitor_input.push_str(&clean_path_label(&text));
                             }
@@ -3257,6 +3317,9 @@ mod tests {
             size: Some(4),
         });
         assert!(app.shortcuts().contains(&"[+] Add"));
+        app.purpose = Purpose::Extract;
+        assert!(!app.shortcuts().contains(&"[+] Add"));
+        app.purpose = Purpose::Flash;
         assert!(!app.shortcuts().contains(&"[RIGHT] Folder"));
         assert!(!app.shortcuts().contains(&"[F] Review"));
         app.segments.push((0x1000, "firmware.bin".into()));
@@ -3268,11 +3331,13 @@ mod tests {
         assert_eq!(app.quit_shortcut(), "[CTRL+Q] Quit");
         assert_eq!(
             app.shortcuts(),
-            ["[TAB] Complete", "[ENTER] Open", "[SHIFT+TAB] Files"]
+            ["[ESC] Files", "[TAB] Complete", "[ENTER] Open"]
         );
         assert!(!app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)));
         assert!(!app.key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT)));
         assert!(app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Files && app.path_input.is_none());
 
         app.set_screen(Screen::Review);
         assert!(!app.shortcuts().contains(&"[ENTER] Upload"));
