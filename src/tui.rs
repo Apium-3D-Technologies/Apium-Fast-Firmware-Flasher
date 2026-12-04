@@ -2279,7 +2279,8 @@ impl App {
             })
             .sum::<usize>()
             .clamp(2, 4) as u16;
-        let workflow = self.workflow_navigation(area.width);
+        let panel_columns = panel("").inner(area);
+        let workflow = self.workflow_navigation(panel_columns.width);
         let [header, navigation, _, body, status, _, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(u16::from(workflow.is_some())),
@@ -2292,7 +2293,14 @@ impl App {
         .areas(area);
         render_header(frame, header, self.mode_title(header.width));
         if let Some(workflow) = workflow {
-            frame.render_widget(workflow, navigation);
+            frame.render_widget(
+                workflow,
+                Rect {
+                    x: panel_columns.x,
+                    width: panel_columns.width,
+                    ..navigation
+                },
+            );
         }
         self.render_body(frame, body);
         let status_style = if self.screen == Screen::Result {
@@ -3976,11 +3984,37 @@ mod command_center_tests {
             let buffer = terminal.backend().buffer();
             let line: String = (0..72).map(|column| buffer[(column, 1)].symbol()).collect();
             assert_eq!(line.trim(), workflow);
+            assert_eq!(buffer[(0, 1)].symbol(), " ");
+            assert_eq!(buffer[(71, 1)].symbol(), " ");
             let column =
-                u16::try_from(workflow[..workflow.find(current).unwrap()].chars().count())?;
+                1 + u16::try_from(workflow[..workflow.find(current).unwrap()].chars().count())?;
             assert_eq!(buffer[(column, 1)].fg, Color::Cyan);
             assert!(buffer[(column, 1)].modifier.contains(Modifier::UNDERLINED));
-            assert_eq!(buffer[(0, 1)].fg, Color::Green);
+            assert_eq!(buffer[(1, 1)].fg, Color::Green);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn workflow_uses_the_box_columns_without_clipping_narrow_steps() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let width = 40;
+        let mut terminal = Terminal::new(TestBackend::new(width, 20))?;
+        for (purpose, expected) in [
+            (Purpose::McuInfo, "Board › Read › Result"),
+            (Purpose::Flash, "Board›Image›Review›Flash›Result"),
+            (Purpose::Extract, "Board›Save to›Review›Extract›Result"),
+        ] {
+            app.purpose = purpose;
+            app.set_screen(Screen::Devices);
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let line: String = (1..width - 1).map(|x| buffer[(x, 1)].symbol()).collect();
+            assert_eq!(line.trim_end(), expected);
+            assert_eq!(buffer[(0, 1)].symbol(), " ");
+            assert_eq!(buffer[(width - 1, 1)].symbol(), " ");
+            assert_eq!(buffer[(1, 3)].symbol(), "B");
         }
         Ok(())
     }

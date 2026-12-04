@@ -275,10 +275,23 @@ impl App {
         } else {
             None
         };
+        let gaps = steps.len().saturating_sub(1);
+        let width = usize::from(width);
+        let compact = steps.iter().map(|step| step.len()).sum::<usize>() + 3 * gaps > width;
+        let labels = steps.iter().copied().map(|name| match (compact, name) {
+            (true, "Firmware") => "Image",
+            (true, "Destination") => "Save to",
+            _ => name,
+        });
+        let separator = if labels.clone().map(str::len).sum::<usize>() + 3 * gaps <= width {
+            " › "
+        } else {
+            "›"
+        };
         let mut spans = Vec::with_capacity(steps.len() * 2);
-        for (index, name) in steps.iter().copied().enumerate() {
+        for (index, name) in labels.enumerate() {
             if index > 0 {
-                spans.push(Span::styled(" › ", Style::new().fg(MUTED)));
+                spans.push(Span::styled(separator, Style::new().fg(MUTED)));
             }
             let style = if index == current {
                 let color = match outcome {
@@ -299,11 +312,6 @@ impl App {
                 Style::new().fg(color)
             } else {
                 Style::new().fg(MUTED)
-            };
-            let name = if width < 42 && name == "Firmware" {
-                "Image"
-            } else {
-                name
             };
             spans.push(Span::styled(name, style));
         }
