@@ -179,3 +179,48 @@ flash_size = 32768
 architecture = "avr"
 alignment = 1
 erase_size = 128
+
+[[controller]]
+id = "stm32g0b1cb"
+flash_start = 0x08000000
+flash_size = 0x20000
+architecture = "arm"
+alignment = 8
+chip_id = 0x467
+erase_size = 2048
+ram_start = 0x20000000
+ram_size = 0x24000
+
+[[controller]]
+id = "stm32g0b1re"
+flash_start = 0x08000000
+flash_size = 0x80000
+architecture = "arm"
+alignment = 8
+chip_id = 0x467
+erase_size = 2048
+probe_target = "STM32G0B1RE"
+ram_start = 0x20000000
+ram_size = 0x24000
+
+[[controller]]
+id = "stm32f429zg"
+flash_start = 0x08000000
+flash_size = 0x100000
+architecture = "arm"
+alignment = 4
+chip_id = 0x419
+erase_sizes = [16384, 16384, 16384, 16384, 65536, 131072, 131072, 131072, 131072, 131072, 131072, 131072]
+ram_start = 0x20000000
+ram_size = 0x30000
+
+[[controller]]
+id = "stm32h723ze"
+flash_start = 0x08000000
+flash_size = 0x80000
+architecture = "arm"
+alignment = 32
+chip_id = 0x483
+erase_size = 0x20000
+ram_start = 0x20000000
+ram_size = 0x20000

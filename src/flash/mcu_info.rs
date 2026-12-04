@@ -129,6 +129,9 @@ impl Report {
                 "0x0423" => Some("stm32f401"),
                 "0x0431" => Some("stm32f411"),
                 "0x0410" => Some("stm32f103"),
+                "0x0419" => Some("stm32f429"),
+                "0x0467" => Some("stm32g0b1"),
+                "0x0483" => Some("stm32h723"),
                 _ => None,
             }
         } else {
@@ -457,6 +460,24 @@ pub(super) fn enter_bootsel(target: &Device, board: &Board, job: &mut Job<'_>) -
 
 pub(super) const STM32_DBG_ID: u32 = 0xe004_2000;
 
+pub(super) fn stm32_debug_address(identity: u16) -> u32 {
+    match identity {
+        0x467 => 0x4001_5800,
+        0x483 => 0x5c00_1000,
+        _ => STM32_DBG_ID,
+    }
+}
+
+pub(super) fn stm32_factory_addresses(identity: u16) -> Option<(u32, u32)> {
+    match identity {
+        0x410 => Some((0x1fff_f7e0, 0x1fff_f7e8)),
+        0x419 | 0x421 | 0x423 | 0x431 => Some((0x1fff_7a22, 0x1fff_7a10)),
+        0x467 => Some((0x1fff_75e0, 0x1fff_7590)),
+        0x483 => Some((0x1ff1_e880, 0x1ff1_e800)),
+        _ => None,
+    }
+}
+
 pub(super) fn stm32_identity(report: &mut Report, identity: u16, source: &'static str) {
     report.add("device_id", source, format!("0x{identity:04x}"));
     if let Some(profile) = &report.selected_profile
@@ -476,15 +497,11 @@ pub(super) fn stm32_registers(
     mut read: impl FnMut(u32, &mut [u8]) -> Result<()>,
 ) -> Result<()> {
     const SOURCE: &str = "chip_register";
-    let (size, uid, protection) = match identity {
-        0x410 => (0x1fff_f7e0, 0x1fff_f7e8, 0x4002_201c),
-        0x421 | 0x423 | 0x431 => (0x1fff_7a22, 0x1fff_7a10, 0x4002_3c14),
-        _ => {
-            for key in ["flash_capacity_bytes", "unique_id", "readout_protection"] {
-                report.missing(key, "No documented register map for this device ID in FFF");
-            }
-            return Ok(());
+    let Some((size, uid)) = stm32_factory_addresses(identity) else {
+        for key in ["flash_capacity_bytes", "unique_id", "readout_protection"] {
+            report.missing(key, "No documented register map for this device ID in FFF");
         }
+        return Ok(());
     };
     job.check()?;
     let mut bytes = [0; 2];
@@ -514,6 +531,17 @@ pub(super) fn stm32_registers(
         read(uid, &mut bytes).map(|()| hex(&bytes)),
     );
     job.check()?;
+    let protection = match identity {
+        0x410 => 0x4002_201c,
+        0x419 | 0x421 | 0x423 | 0x431 => 0x4002_3c14,
+        _ => {
+            report.missing(
+                "readout_protection",
+                "FFF has no supported RDP register map for this MCU",
+            );
+            return Ok(());
+        }
+    };
     let mut bytes = [0; 4];
     report.read(
         "readout_protection",

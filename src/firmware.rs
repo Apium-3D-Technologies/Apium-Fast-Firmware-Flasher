@@ -736,7 +736,7 @@ fn validate_arm_attributes(bytes: &[u8], mcu: &str) -> Result<()> {
         );
     }
     if let Some(arch) = architecture {
-        let compatible = if mcu == "rp2040" {
+        let compatible = if mcu == "rp2040" || mcu.starts_with("stm32g0") {
             matches!(arch, 0..=6 | 11 | 12)
         } else if mcu == "sam3x8e" || mcu.starts_with("stm32f103") {
             matches!(arch, 0..=6 | 10 | 11 | 12)
@@ -750,7 +750,10 @@ fn validate_arm_attributes(bytes: &[u8], mcu: &str) -> Result<()> {
             "ELF ARM instruction set is incompatible with {mcu}"
         );
     }
-    if mcu == "rp2040" || mcu == "sam3x8e" || mcu.starts_with("stm32f103") {
+    if matches!(mcu, "rp2040" | "sam3x8e")
+        || mcu.starts_with("stm32f103")
+        || mcu.starts_with("stm32g0")
+    {
         ensure!(
             fp == 0,
             "ELF requires floating-point instructions unavailable on {mcu}"

@@ -134,6 +134,95 @@ elf_machine = 40
 reference = "https://github.com/Klipper3d/klipper/blob/master/config/generic-bigtreetech-octopus-v1.1.cfg"
 
 [[board]]
+id = "btt-skr-mini-e3-v3.0"
+name = "BTT SKR Mini E3 v3.0 (STM32G0B1RE, 8 KiB bootloader)"
+mcu = "stm32g0b1re"
+protocol = "swd"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Connect a debug probe to SWDIO, SWCLK and GND. Build the image with the stock 8 KiB bootloader offset."
+offset = 0x08002000
+flash_start = 0x08002000
+flash_end = 0x08080000
+erase_application = true
+elf_machine = 40
+reference = "https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3/blob/master/firmware/V3.0/Klipper/SKR-mini-E3-V3.0-klipper.cfg"
+
+[[board]]
+id = "btt-ebb36-42-v1.2-rom"
+name = "BTT EBB36/42 v1.2 (STM32G0B1CB, no flash bootloader)"
+mcu = "stm32g0b1cb"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect loads. Hold BOOT and press RESET to enter ROM DFU. Use this profile only for an image built without a flash bootloader."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 0x08020000
+erase_application = true
+elf_machine = 40
+reference = "https://btt.dev.biquwiki.com/en/docs/board-docs/ebb-series/ebb-firmware-g0b1/"
+
+[[board]]
+id = "btt-ebb36-42-v1.2-katapult"
+name = "BTT EBB36/42 v1.2 (STM32G0B1CB, 8 KiB Katapult)"
+mcu = "stm32g0b1cb"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect loads. Hold BOOT and press RESET to enter ROM DFU. Use the application built to follow the 8 KiB Katapult bootloader."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08002000
+flash_start = 0x08002000
+flash_end = 0x08020000
+erase_application = true
+elf_machine = 40
+reference = "https://btt.dev.biquwiki.com/en/docs/board-docs/ebb-series/ebb-firmware-g0b1/"
+
+[[board]]
+id = "btt-octopus-pro-f429"
+name = "BTT Octopus Pro (STM32F429ZG, 32 KiB bootloader)"
+mcu = "stm32f429zg"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Enter ROM DFU with BOOT0, then clear BOOT0 before the app restart."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08008000
+flash_start = 0x08008000
+flash_end = 0x08100000
+erase_application = true
+elf_machine = 40
+reference = "https://docs.vorondesign.com/build/software/octopus_klipper.html"
+
+[[board]]
+id = "btt-octopus-pro-h723"
+name = "BTT Octopus Pro (STM32H723ZE, 128 KiB bootloader)"
+mcu = "stm32h723ze"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Enter ROM DFU with BOOT0, then clear BOOT0 before the app restart."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08020000
+flash_start = 0x08020000
+flash_end = 0x08080000
+erase_application = true
+elf_machine = 40
+reference = "https://docs.vorondesign.com/build/software/octopus_klipper.html"
+
+[[board]]
+id = "btt-manta-m8p-v2.0"
+name = "BTT Manta M8P v2.0 (STM32H723ZE, 128 KiB bootloader)"
+mcu = "stm32h723ze"
+protocol = "stm32-dfu"
+reset = "manual"
+instructions = "Disconnect heaters and motors. Hold BOOT and press RESET to enter ROM DFU. Use the MCU USB connection."
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+offset = 0x08020000
+flash_start = 0x08020000
+flash_end = 0x08080000
+erase_application = true
+elf_machine = 40
+reference = "https://global.bttwiki.com/M8P-V2_0"
+
+[[board]]
 id = "nucleo-f446re"
 name = "ST Nucleo-F446RE (ROM UART)"
 mcu = "stm32f446"

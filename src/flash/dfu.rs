@@ -115,7 +115,7 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
                 capacity,
             );
         }
-        // The known STM32F4 DFU maps share the same factory register locations.
+        // The flash map selects a register family. A live read identifies the MCU.
         crate::boards::all()
             .iter()
             .filter(|board| board.supports(crate::boards::Protocol::Stm32Dfu))
@@ -167,7 +167,8 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
 
     job.check()?;
     let mut word = [0; 4];
-    let identity = match info_read(&dfu, mcu_info::STM32_DBG_ID, &mut word).and_then(|()| {
+    let debug_address = layout_id.map_or(mcu_info::STM32_DBG_ID, mcu_info::stm32_debug_address);
+    let identity = match info_read(&dfu, debug_address, &mut word).and_then(|()| {
         let word = u32::from_le_bytes(word);
         let identity = (word & 0xfff) as u16;
         ensure!(

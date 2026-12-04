@@ -188,6 +188,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_printer_profiles_preserve_the_documented_bootloader_ranges() -> Result<()> {
+        for (profile, offset, erase_size) in [
+            ("btt-skr-mini-e3-v3.0", 0x0800_2000, 2048),
+            ("btt-ebb36-42-v1.2-rom", 0x0800_0000, 2048),
+            ("btt-ebb36-42-v1.2-katapult", 0x0800_2000, 2048),
+            ("btt-octopus-pro-f429", 0x0800_8000, 16_384),
+            ("btt-octopus-pro-h723", 0x0802_0000, 131_072),
+            ("btt-manta-m8p-v2.0", 0x0802_0000, 131_072),
+        ] {
+            let board = get(profile)?;
+            assert_eq!(board.offset, Some(offset));
+            let sector = board
+                .controller()
+                .sectors()
+                .into_iter()
+                .find(|range| range.start == board.flash_start)
+                .expect("application begins on an erase boundary");
+            assert_eq!(sector.end - sector.start, erase_size);
+            assert!(!board.chip_erase);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pico_blink_profiles_use_product_names_on_the_shared_private_test_pid() {
         for prefix in ["FFF", "AFK"] {
             for (product, id) in [

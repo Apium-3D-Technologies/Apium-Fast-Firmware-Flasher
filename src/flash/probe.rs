@@ -57,18 +57,15 @@ pub(super) fn inspect(
     protocol: Protocol,
 ) -> Result<(u16, u32)> {
     let mut session = inspection_session(board, target, protocol)?;
-    let target_name = session.target().name.clone();
     let mut core = session.core(0)?;
-    read_identity(&mut core, board, target_name.starts_with("STM32F103"))
+    read_identity(&mut core, board)
 }
 
-fn read_identity(
-    core: &mut impl MemoryInterface,
-    board: Option<&Board>,
-    stm32f103: bool,
-) -> Result<(u16, u32)> {
-    let identity = (core.read_word_32(u64::from(mcu_info::STM32_DBG_ID))? & 0xfff) as u16;
-    let size_address = if stm32f103 { 0x1fff_f7e0 } else { 0x1fff_7a22 };
+fn read_identity(core: &mut impl MemoryInterface, board: Option<&Board>) -> Result<(u16, u32)> {
+    let address = debug_address(board);
+    let identity = (core.read_word_32(u64::from(address))? & 0xfff) as u16;
+    let (size_address, _) = mcu_info::stm32_factory_addresses(identity)
+        .context("Unknown STM32 factory register map")?;
     if let Some(board) = board {
         ensure!(
             board.controller().chip_id == Some(identity),
@@ -76,8 +73,14 @@ fn read_identity(
         );
     }
     let mut capacity = [0; 2];
-    core.read_8(size_address, &mut capacity)?;
+    core.read_8(u64::from(size_address), &mut capacity)?;
     Ok((identity, u32::from(u16::from_le_bytes(capacity)) * 1024))
+}
+
+fn debug_address(board: Option<&Board>) -> u32 {
+    board
+        .and_then(|board| board.controller().chip_id)
+        .map_or(mcu_info::STM32_DBG_ID, mcu_info::stm32_debug_address)
 }
 
 pub(super) fn extract(
@@ -102,8 +105,7 @@ pub(super) fn extract(
         if due {
             super::sam::read_chip_registers(|address| Ok(core.read_word_32(u64::from(address))?))?;
         } else {
-            let (_, capacity) =
-                read_identity(&mut core, Some(board), board.mcu.starts_with("stm32f103"))?;
+            let (_, capacity) = read_identity(&mut core, Some(board))?;
             ensure!(
                 capacity == board.controller().flash_size,
                 "Detected flash capacity does not match the selected profile"
@@ -177,7 +179,7 @@ pub(super) fn mcu_info(
     let mut session = inspection_session(board, target, protocol)?;
     let mut core = session.core(0)?;
     job.check()?;
-    let word = core.read_word_32(u64::from(mcu_info::STM32_DBG_ID))?;
+    let word = core.read_word_32(u64::from(debug_address(board)))?;
     let identity = (word & 0xfff) as u16;
     ensure!(
         identity != 0 && identity != 0xfff,
@@ -212,10 +214,10 @@ pub(super) fn reset(board: &crate::boards::Board, target: &Device) -> Result<()>
     probe.select_protocol(WireProtocol::Swd)?;
     let mut session = probe.attach(chip, Permissions::default())?;
     let mut core = session.core(0)?;
-    let identity = core.read_word_32(0xe004_2000)? & 0xfff;
+    let (_, capacity) = read_identity(&mut core, Some(board))?;
     ensure!(
-        board.controller().chip_id == Some(identity as u16),
-        "Connected STM32 identity does not match the selected controller"
+        capacity == board.controller().flash_size,
+        "Detected flash capacity does not match the selected profile"
     );
     let controller = board.controller();
     let mut vectors = [0; 8];
@@ -309,28 +311,14 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     };
     let mut core = session.core(0)?;
     core.halt(Duration::from_secs(2))?;
-    let identity = core.read_word_32(0xe004_2000)? & 0xfff;
-    ensure!(
-        controller.chip_id == Some(identity as u16),
-        "Connected STM32 identity does not match the selected controller"
-    );
-    let size_address = if controller.id.starts_with("stm32f103") {
-        0x1fff_f7e0
-    } else {
-        0x1fff_7a22
-    };
-    let mut capacity = [0; 2];
-    core.read_8(size_address, &mut capacity)?;
-    let capacity = u32::from(u16::from_le_bytes(capacity)) * 1024;
+    let (identity, capacity) = read_identity(&mut core, Some(plan.board))?;
     ensure!(
         capacity == controller.flash_size,
         "Detected flash capacity {capacity} does not match the selected controller"
     );
-    let uid_address = if controller.id.starts_with("stm32f103") {
-        0x1fff_f7e8
-    } else {
-        0x1fff_7a10
-    };
+    let (_, uid_address) =
+        mcu_info::stm32_factory_addresses(identity).context("Unknown STM32 device UID register")?;
+    let uid_address = u64::from(uid_address);
     let mut uid = [0; 12];
     core.read_8(uid_address, &mut uid)?;
     let uid_text = uid
