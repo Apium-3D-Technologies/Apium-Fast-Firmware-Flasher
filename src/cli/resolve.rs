@@ -14,6 +14,13 @@ pub(super) fn flash_target(
         offset: args.offset,
     });
     let uf2 = source.as_ref().is_some_and(crate::firmware::is_uf2);
+    let pico_upload = source.is_some()
+        && explicit.is_some_and(|board| {
+            matches!(
+                crate::detection::transport(board, None, settings.protocol),
+                Protocol::Picoboot | Protocol::Uf2
+            )
+        });
     let selected = manual_selection(&args.selector, snapshot, explicit)?;
     let selected = if let Some(selected) = selected {
         selected
@@ -26,7 +33,10 @@ pub(super) fn flash_target(
                         let protocol = flash::flash_protocol(board, Some(device), settings, uf2);
                         let pico_endpoint = !matches!(protocol, Protocol::Picoboot | Protocol::Uf2)
                             || device.boot_ready(protocol)
-                            || device.can_restart_into_uf2(board);
+                            || device.can_restart_into_uf2(board)
+                            || (pico_upload
+                                && device.location.is_some()
+                                && device.board_candidates.contains(&board.id));
                         pico_endpoint
                             && (args.firmware.is_some() || protocol != Protocol::Uf2)
                             && (device.compatible_protocol(board, protocol)
@@ -66,13 +76,14 @@ pub(super) fn flash_target(
         }
         match candidates.as_slice() {
             [device] => device.clone(),
-            [] if args.wait_for_bootloader.is_some()
-                && explicit.is_some_and(|board| {
-                    matches!(
-                        board.protocol,
-                        Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
-                    )
-                }) =>
+            [] if pico_upload
+                || (args.wait_for_bootloader.is_some()
+                    && explicit.is_some_and(|board| {
+                        matches!(
+                            board.protocol,
+                            Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
+                        )
+                    })) =>
             {
                 return Ok((explicit.unwrap(), None));
             }
@@ -106,7 +117,17 @@ pub(super) fn flash_target(
             ),
         }
     };
-    let selected = if args.dry_run {
+    let pico_application = selected.boot_protocol.is_none()
+        && source.is_some()
+        && (pico_upload
+            || explicit.is_none()
+                && crate::detection::board(&selected).is_some_and(|board| {
+                    matches!(
+                        crate::detection::transport(board, None, settings.protocol),
+                        Protocol::Picoboot | Protocol::Uf2
+                    )
+                }));
+    let selected = if args.dry_run || pico_application {
         selected
     } else {
         crate::setup::prepare_active(&selected)?
@@ -247,6 +268,39 @@ fn pick_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pico_flash_can_use_a_known_run_mode_attachment_without_reset_support() -> Result<()> {
+        let cli =
+            Cli::try_parse_from(["fff", "flash", "unused.uf2", "--board", "pico", "--dry-run"])?;
+        let Some(Command::Flash(args)) = cli.command else {
+            panic!("flash arguments");
+        };
+        assert!(args.wait_for_bootloader.is_none());
+        let board = boards::get("pico")?;
+        let pico = Device {
+            id: "known-pico".into(),
+            location: Some("usb:1:2".into()),
+            board_candidates: vec![board.id.clone()],
+            ..Device::default()
+        };
+        let unrelated = Device {
+            id: "usb:serial-bridge".into(),
+            location: Some("usb:1:3".into()),
+            ports: vec!["other-port".into()],
+            ..Device::default()
+        };
+        let (_, selected) = flash_target(
+            &args,
+            &[unrelated, pico],
+            Some(board),
+            &Settings::default(),
+            RunOptions::default(),
+        )?;
+        assert_eq!(selected.unwrap().id, "known-pico");
+        Ok(())
+    }
+
     #[test]
     fn erase_ignores_a_stale_drive_only_endpoint_for_the_same_pico() -> Result<()> {
         let cli =

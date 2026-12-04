@@ -607,6 +607,8 @@ fn target_failure(error: anyhow::Error) -> Failure {
 }
 
 fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
+    let pico_flash =
+        plan.erase_only.is_none() && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
     let is_boot_volume = matches!(
         plan.protocol,
         Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
@@ -633,7 +635,13 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         .map(|device| lock_target(device, plan.protocol))
         .transpose()?;
     let selected = selected
-        .map(|device| crate::access::prepare(&device, plan.settings.allow_klipper_takeover))
+        .map(|device| {
+            if pico_flash && !device.boot_ready(plan.protocol_for(&device)) {
+                Ok(device)
+            } else {
+                crate::access::prepare(&device, plan.settings.allow_klipper_takeover)
+            }
+        })
         .transpose()?;
     if plan.protocol == Protocol::Avr109 {
         let device = selected.ok_or_else(|| anyhow!("Select the Caterina device"))?;
@@ -671,25 +679,83 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     let timeout = plan
         .settings
         .wait
-        .or(automatic.map(|_| Duration::from_secs(30)))
+        .or_else(|| (automatic.is_some() || pico_flash).then_some(Duration::from_secs(30)))
         .ok_or_else(|| crate::diagnostics::Remedy::boot(&plan.board.instructions))?;
-    if let Some(device) = automatic {
+    let request = if let Some(device) = automatic {
         job.check()?;
         job.emit(Stage::Connecting, "Requesting Pico BOOTSEL", None);
-        let result = if device.can_pico_reset(plan.board) {
-            pico::request_bootsel(device)
-        } else {
-            touch_1200(device.serial_path()?)
-        };
-        if let Err(error) = result {
+        Some((|| {
+            let prepared;
+            let device = if pico_flash {
+                prepared = crate::access::prepare(device, plan.settings.allow_klipper_takeover)?;
+                &prepared
+            } else {
+                device
+            };
+            if device.can_pico_reset(plan.board) {
+                pico::request_bootsel(device)
+            } else {
+                touch_1200(device.serial_path()?)
+            }
+        })())
+    } else {
+        None
+    };
+    let wait = |timeout, job: &Job<'_>| {
+        wait_for_bootloader(plan, &initial, selected.as_ref(), timeout, job)
+    };
+    let boot = if pico_flash {
+        wait_for_pico_flash(request, timeout, &plan.board.instructions, job, wait)?
+    } else {
+        if let Some(Err(error)) = request {
             job.emit(
                 Stage::WaitingForBootloader,
                 format!("Could not request BOOTSEL: {error:#}"),
                 None,
             );
         }
-    }
-    job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
+        job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
+        wait(timeout, job)?
+    };
+    lock_selected(boot.ok_or_else(|| {
+        anyhow!(crate::diagnostics::Remedy::boot(&plan.board.instructions))
+            .context("Timed out waiting for the selected bootloader")
+    })?)
+}
+
+fn wait_for_pico_flash(
+    request: Option<Result<()>>,
+    manual_timeout: Duration,
+    instructions: &str,
+    job: &mut Job<'_>,
+    mut wait: impl FnMut(Duration, &Job<'_>) -> Result<Option<Device>>,
+) -> Result<Option<Device>> {
+    let reason = match request {
+        Some(Ok(())) => {
+            if let Some(device) = wait(manual_timeout.min(Duration::from_secs(10)), job)? {
+                return Ok(Some(device));
+            }
+            "The selected Pico did not enter BOOTSEL automatically".to_owned()
+        }
+        Some(Err(error)) => format!("Could not request BOOTSEL: {error:#}"),
+        None => "Automatic BOOTSEL is unavailable".to_owned(),
+    };
+    job.check()?;
+    job.emit(
+        Stage::WaitingForBootloader,
+        format!("{reason}. {instructions}"),
+        None,
+    );
+    wait(manual_timeout, job)
+}
+
+fn wait_for_bootloader(
+    plan: &Prepared,
+    initial: &[Device],
+    selected: Option<&Device>,
+    timeout: Duration,
+    job: &Job<'_>,
+) -> Result<Option<Device>> {
     let end = Instant::now() + timeout;
     while Instant::now() < end {
         job.wait()?;
@@ -701,14 +767,14 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
                 device.boot_ready(protocol) && device.compatible_protocol(plan.board, protocol)
             })
             .filter(|device| {
-                if let Some(target) = selected.as_ref().filter(|device| device.location.is_some()) {
+                if let Some(target) = selected.filter(|device| device.location.is_some()) {
                     recovery::matches_bootloader(
                         device,
                         target,
                         plan.board,
                         plan.protocol_for(device),
                     )
-                } else if let Some(selected) = &selected {
+                } else if let Some(selected) = selected {
                     device.id == selected.id && device.same_attachment(selected)
                 } else {
                     !initial.iter().any(|before| {
@@ -719,17 +785,14 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
             })
             .collect();
         match matches.as_slice() {
-            [device] => return lock_selected(device.clone()),
+            [device] => return Ok(Some(device.clone())),
             [] => {}
             _ => {
                 bail!("Several bootloader targets appeared. Select the intended device explicitly.")
             }
         }
     }
-    Err(
-        anyhow::Error::new(crate::diagnostics::Remedy::boot(&plan.board.instructions))
-            .context("Timed out waiting for the selected bootloader"),
-    )
+    Ok(None)
 }
 
 fn touch_1200(path: &Path) -> Result<()> {
@@ -760,4 +823,62 @@ fn touch_baud(path: &Path, baud: u32) -> Result<()> {
 
 pub fn helper_smoke_test() -> Result<()> {
     avr::smoke_test()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pico_flash_prompts_only_when_automatic_bootsel_fails() -> Result<()> {
+        let manual_timeout = Duration::from_secs(30);
+        for (request, appears_during_auto, expected_waits) in [
+            (Some(Ok(())), true, vec![Duration::from_secs(10)]),
+            (
+                Some(Ok(())),
+                false,
+                vec![Duration::from_secs(10), manual_timeout],
+            ),
+            (
+                Some(Err(anyhow!("reset rejected"))),
+                false,
+                vec![manual_timeout],
+            ),
+            (None, false, vec![manual_timeout]),
+        ] {
+            let cancel = Cancel::default();
+            let mut messages = Vec::new();
+            let mut job = Job {
+                cancel: &cancel,
+                progress: &mut |progress| messages.push(progress),
+                changed: false,
+                stage: None,
+                prepared: Default::default(),
+                evidence: Evidence::default(),
+            };
+            let mut waits = Vec::new();
+            let boot = wait_for_pico_flash(
+                request,
+                manual_timeout,
+                "Hold BOOTSEL while reconnecting the board.",
+                &mut job,
+                |timeout, job| {
+                    waits.push(timeout);
+                    if timeout == manual_timeout {
+                        assert_eq!(job.stage, Some(Stage::WaitingForBootloader));
+                    } else {
+                        assert_ne!(job.stage, Some(Stage::WaitingForBootloader));
+                    }
+                    Ok((appears_during_auto || timeout == manual_timeout).then(Device::default))
+                },
+            )?;
+            assert!(boot.is_some());
+            assert_eq!(waits, expected_waits);
+            assert_eq!(messages.len(), usize::from(!appears_during_auto));
+            if let Some(prompt) = messages.first() {
+                assert!(prompt.message.contains("Hold BOOTSEL"));
+            }
+        }
+        Ok(())
+    }
 }

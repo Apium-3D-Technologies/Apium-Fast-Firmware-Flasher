@@ -152,6 +152,7 @@ enum Command {
     ///
     /// Use --require-verify to require device verification and disallow
     /// fallback to a Pico BOOTSEL drive.
+    /// Pico uploads try to enter BOOTSEL over USB, then prompt for manual entry if needed.
     #[command(
         display_order = 14,
         override_usage = FLASH_USAGE,

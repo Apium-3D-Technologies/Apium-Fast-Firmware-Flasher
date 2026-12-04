@@ -20,7 +20,13 @@ bind_interrupts!(struct Irqs {
 
 struct Reset<'a> {
     interface: u16,
-    pending: &'a Cell<u8>,
+    pending: &'a Cell<Option<ResetRequest>>,
+}
+
+#[derive(Clone, Copy)]
+enum ResetRequest {
+    Bootsel { disabled_interfaces: u32 },
+    Flash,
 }
 
 impl Handler for Reset<'_> {
@@ -31,12 +37,19 @@ impl Handler for Reset<'_> {
         {
             return None;
         }
-        if matches!(req.request, 1 | 2) && req.value == 0 && req.length == 0 && data.is_empty() {
-            self.pending.set(req.request);
-            Some(OutResponse::Accepted)
-        } else {
-            Some(OutResponse::Rejected)
+        if req.length != 0 || !data.is_empty() {
+            return Some(OutResponse::Rejected);
         }
+        let reset = match req.request {
+            // Pico SDK wValue bits 0–1 select which ROM USB interfaces to disable.
+            1 => ResetRequest::Bootsel {
+                disabled_interfaces: u32::from(req.value & 0x03),
+            },
+            2 if req.value == 0 => ResetRequest::Flash,
+            _ => return Some(OutResponse::Rejected),
+        };
+        self.pending.set(Some(reset));
+        Some(OutResponse::Accepted)
     }
 }
 
@@ -64,7 +77,7 @@ pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! 
     let mut bos = [0; 64];
     let mut msos = [0; 256];
     let mut control = [0; 64];
-    let pending = Cell::new(0);
+    let pending = Cell::new(None);
     let mut handler = Reset {
         interface: 0,
         pending: &pending,
@@ -102,18 +115,21 @@ pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! 
     let reset = async {
         loop {
             Timer::after_millis(10).await;
-            let request = pending.get();
-            if request != 0 {
+            if let Some(request) = pending.take() {
                 // Let endpoint zero complete the accepted control transfer first.
                 Timer::after_millis(100).await;
-                if request == 1 {
-                    cortex_m::interrupt::disable();
-                    embassy_rp::rom_data::reset_to_usb_boot(0, 0);
-                    loop {
-                        cortex_m::asm::wfi();
+                match request {
+                    ResetRequest::Bootsel {
+                        disabled_interfaces,
+                    } => {
+                        cortex_m::interrupt::disable();
+                        embassy_rp::rom_data::reset_to_usb_boot(0, disabled_interfaces);
+                        loop {
+                            cortex_m::asm::wfi();
+                        }
                     }
+                    ResetRequest::Flash => cortex_m::peripheral::SCB::sys_reset(),
                 }
-                cortex_m::peripheral::SCB::sys_reset();
             }
         }
     };
