@@ -153,7 +153,11 @@ impl App {
         let logo_gap = u16::from(remaining > 1);
         let hint_height = remaining.saturating_sub(logo_gap).min(2);
         let available = remaining.saturating_sub(logo_gap + hint_height);
-        let logo_height = logo::height(area.width, available);
+        // An odd-width column gives both logo variants and the box the same center cell.
+        let menu_width = area.width.saturating_sub(3).min(43);
+        let column_width = menu_width.saturating_sub(u16::from(menu_width.is_multiple_of(2)));
+        let column_x = area.x + (area.width - column_width) / 2;
+        let logo_height = logo::height(column_width, available);
         let [header, _, logo, _, menu, hint, _, _, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -167,16 +171,13 @@ impl App {
         ])
         .areas(area);
         render_header(frame, header, None);
-        logo::render(frame, logo);
-        let width = menu.width.saturating_sub(4).min(44);
+        logo::render(
+            frame,
+            Rect::new(column_x, logo.y, column_width, logo.height),
+        );
         self.render_home_menu(
             frame,
-            Rect::new(
-                menu.x + (menu.width - width) / 2,
-                menu.y,
-                width,
-                menu.height,
-            ),
+            Rect::new(column_x, menu.y, column_width, menu.height),
         );
         frame.render_widget(
             Paragraph::new(self.status_text())
@@ -203,5 +204,53 @@ impl App {
             area,
             &mut ListState::default().with_selected(selected),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn both_logo_variants_share_the_center_of_the_operations_box() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let app = App::new(sender);
+        for width in [18, 19, 25, 26, 27, 28, 40, 41, 120, 121] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 25))?;
+            terminal.draw(|frame| app.render_home_screen(frame, frame.area()))?;
+            let buffer = terminal.backend().buffer();
+            let row = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let menu_y = (1..25)
+                .find(|&y| row(y).contains("Operations"))
+                .expect("operations box");
+            let logo_y = (1..menu_y)
+                .find(|&y| !row(y).trim().is_empty())
+                .expect("logo above the operations box");
+            let logo_left = (0..width)
+                .find(|&x| buffer[(x, logo_y)].symbol() != " ")
+                .unwrap();
+            let logo_right = (0..width)
+                .rfind(|&x| buffer[(x, logo_y)].symbol() != " ")
+                .unwrap();
+            let menu_left = (0..width)
+                .find(|&x| buffer[(x, menu_y)].symbol() == "╭")
+                .unwrap();
+            let menu_right = (0..width)
+                .find(|&x| buffer[(x, menu_y)].symbol() == "╮")
+                .unwrap();
+            assert_eq!(
+                logo_left + logo_right,
+                menu_left + menu_right,
+                "width {width}"
+            );
+            assert!(logo_left >= menu_left && logo_right <= menu_right);
+            assert_eq!(row(logo_y).trim() == DISPLAY_NAME, width < 26);
+        }
+        Ok(())
     }
 }
