@@ -25,15 +25,24 @@ const RP2350: &str = "thumbv8m.main-none-eabihf";
 struct Target {
     name: &'static str,
     board: &'static str,
+    artifact_id: Option<&'static str>,
     package: &'static str,
     triple: &'static str,
     feature: &'static str,
+}
+
+impl Target {
+    fn artifact_basename(&self) -> String {
+        let id = self.artifact_id.unwrap_or(self.board);
+        id.replace(['-', '.'], "_")
+    }
 }
 
 const fn avr(name: &'static str, board: &'static str) -> Target {
     Target {
         name,
         board,
+        artifact_id: None,
         package: "blink-avr",
         triple: "avr-none",
         feature: name,
@@ -44,6 +53,7 @@ const fn stm32(name: &'static str, board: &'static str, feature: &'static str) -
     Target {
         name,
         board,
+        artifact_id: None,
         package: "blink-stm32",
         triple: "thumbv7em-none-eabihf",
         feature,
@@ -59,6 +69,7 @@ const fn rp(
     Target {
         name,
         board,
+        artifact_id: None,
         package: "blink-rp",
         triple,
         feature,
@@ -69,6 +80,7 @@ const fn esp(name: &'static str, feature: &'static str, triple: &'static str) ->
     Target {
         name,
         board: name,
+        artifact_id: None,
         package: "blink-esp",
         triple,
         feature,
@@ -86,6 +98,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "sam3x8e",
         board: "arduino-due-programming",
+        artifact_id: Some("arduino-due"),
         package: "blink-due",
         triple: "thumbv7m-none-eabi",
         feature: "",
@@ -93,6 +106,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "stm32f103c8",
         board: "stm32f103c8",
+        artifact_id: None,
         package: "blink-stm32",
         triple: "thumbv7m-none-eabi",
         feature: "blue-pill-c8",
@@ -100,6 +114,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "stm32f103cb",
         board: "stm32f103cb",
+        artifact_id: None,
         package: "blink-stm32",
         triple: "thumbv7m-none-eabi",
         feature: "blue-pill-cb",
@@ -123,6 +138,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "esp32-gpio2",
         board: "esp32",
+        artifact_id: Some("esp32-gpio2"),
         ..esp("esp32", "esp32-gpio2", "xtensa-esp32-none-elf")
     },
     esp("esp32-s2", "esp32s2", "xtensa-esp32s2-none-elf"),
@@ -164,8 +180,14 @@ pub(super) fn build(args: &[String]) -> Result<()> {
         println!(
             "Build with: task build-firmware -- --all or task build-firmware -- --CONTROLLER\n"
         );
+        println!("{:<24} {:<28} Filename stem", "Selector", "Board profile");
         for target in TARGETS {
-            println!("{:<24} {}", target.name, target.board);
+            println!(
+                "{:<24} {:<28} {}",
+                target.name,
+                target.board,
+                target.artifact_basename()
+            );
         }
         return Ok(());
     }
@@ -280,7 +302,7 @@ fn build_one(
         elf.set_extension("elf");
     }
     let staging = tempfile::tempdir_in(out)?;
-    let basename = format!("firmware_blink_{}", target.name);
+    let basename = target.artifact_basename();
     let file = |ext: &str| staging.path().join(format!("{basename}.{ext}"));
     let formats: &[&str] = match board.protocol {
         Protocol::Esp => {

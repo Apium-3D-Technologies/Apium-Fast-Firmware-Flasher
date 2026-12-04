@@ -37,6 +37,7 @@
 !test-firmware/*/Cargo.toml
 !test-firmware/*/src/
 !test-firmware/*/src/*.rs
+!test-firmware/esp8266/firmware_name.py
 !test-firmware/esp8266/platformio.ini
 !test-firmware/esp8266/src/main.cpp
 /test-firmware/out/

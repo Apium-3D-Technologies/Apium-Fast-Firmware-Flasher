@@ -6,11 +6,14 @@ task build-firmware -- --rp2350-pico-2-w --sam3x8e
 task build-firmware
 ```
 
-Images go to `test-firmware/out/firmware_blink_<selector>.<extension>`. All targets emit BIN, HEX and ELF. Pico targets also emit UF2.
+Images go to `test-firmware/out/` and are named after the board or controller.
+For example, `atmega2560` builds `arduino_mega_2560.hex` and `atmega328p` builds
+`arduino_nano_atmega328p.hex`. Use `--list` to see the filename stem for each
+selector. All targets emit BIN, HEX and ELF. Pico targets also emit UF2.
 
 The ESP8266 4 MiB test fixture uses the Arduino framework. Build it with
 `pio run -d test-firmware/esp8266` and use FFF to flash
-`test-firmware/target/esp8266/esp8266/firmware.bin` at offset zero.
+`test-firmware/target/esp8266/esp8266/esp8266.bin` at offset zero.
 It uses the same blink pattern and console output as the Rust fixtures.
 
 ## Blink pattern and serial output

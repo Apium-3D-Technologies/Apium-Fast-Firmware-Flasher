@@ -3906,7 +3906,7 @@ mod tests {
         app.board = Some(boards::get("arduino-due-native")?);
         app.device = Some(app.devices[0].clone());
         app.upload_started = Some(Instant::now());
-        app.upload_firmware = "firmware_blink_sam3x8e.bin".into();
+        app.upload_firmware = "arduino_due.bin".into();
         app.upload_bytes = 14336;
         for (columns, rows) in [(120, 25), (40, 15)] {
             let mut terminal = Terminal::new(TestBackend::new(columns, rows))?;

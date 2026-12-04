@@ -1,24 +1,24 @@
 # Board matrix
 
-Run the eight steps in [`SKILL.md`](../SKILL.md). Rust fixtures are in `test-firmware/out/firmware_blink_<selector>.<format>`. From the repository root, `task build-firmware -- --list` lists selectors, and `task build-firmware -- --SELECTOR` builds the selected image. Use `38400` baud, 8N1 for the current Blink consoles. The baud listed for a bootloader is for programming. [Fixture build and wiring](../../../test-firmware.md)
+Run the eight steps in [`SKILL.md`](../SKILL.md). Rust fixtures are in `test-firmware/out/`. From the repository root, `task build-firmware -- --list` lists selectors and filename stems, and `task build-firmware -- --SELECTOR` builds the selected image. Use `38400` baud, 8N1 for the current Blink consoles. The baud listed for a bootloader is for programming. [Fixture build and wiring](../../../test-firmware.md)
 
-| Board | FFF profile and transport | Fixture selector and format | Erase mode and expected dump |
+| Board | FFF profile and transport | Fixture selector and filename | Erase mode and expected dump |
 | --- | --- | --- | --- |
-| Arduino Uno | `arduino-uno-r3`, `stk500v1` | `atmega328p.hex` | `application`, 32,256 bytes from `0x0` |
-| Arduino Mega | `arduino-mega-2560`, `stk500v2` | `atmega2560.hex` | `application`, 253,952 bytes from `0x0`. Verify through the last application page, including addresses above `0x10000`. |
-| Arduino Due | `arduino-due-programming` and `arduino-due-native`, `sam-ba` | `sam3x8e.bin` at `0x00080000` | `application`, 524,288 bytes from `0x00080000` across both banks |
-| Classic Arduino Nano | `arduino-nano-atmega328p`, `stk500v1` | `atmega328p.hex` | `application`, 30,720 bytes from `0x0` |
-| Arduino Nano Every | `arduino-nano-every`, `jtag2updi` | `atmega4809.hex` | `full`, 49,152 bytes from `0x0`. The 1200-baud touch enters the onboard programmer. Test `fff reset` separately for the application. |
-| ESP32 | `esp32`, `esp` | `esp32-gpio2.bin` at `0x0` | `full`, detected physical flash size from `0x0` |
-| ESP32-C3 Mini | `esp32-c3`, `esp` | `esp32-c3.bin` at `0x0` | `full`, detected physical flash size from `0x0` |
-| ESP8266 | `esp8266`, `esp` | `test-firmware/target/esp8266/esp8266/firmware.bin` at `0x0` | `full`, 4 MiB from `0x0` for this fixture |
-| Raspberry Pi Pico / Pico H (RP2040) | `pico`, `picoboot` | `rp2040.uf2` | `application`, 2 MiB from `0x10000000` |
+| Arduino Uno | `arduino-uno-r3`, `stk500v1` | `atmega328p`, `arduino_nano_atmega328p.hex` | `application`, 32,256 bytes from `0x0` |
+| Arduino Mega | `arduino-mega-2560`, `stk500v2` | `atmega2560`, `arduino_mega_2560.hex` | `application`, 253,952 bytes from `0x0`. Verify through the last application page, including addresses above `0x10000`. |
+| Arduino Due | `arduino-due-programming` and `arduino-due-native`, `sam-ba` | `sam3x8e`, `arduino_due.bin` at `0x00080000` | `application`, 524,288 bytes from `0x00080000` across both banks |
+| Classic Arduino Nano | `arduino-nano-atmega328p`, `stk500v1` | `atmega328p`, `arduino_nano_atmega328p.hex` | `application`, 30,720 bytes from `0x0` |
+| Arduino Nano Every | `arduino-nano-every`, `jtag2updi` | `atmega4809`, `arduino_nano_every.hex` | `full`, 49,152 bytes from `0x0`. The 1200-baud touch enters the onboard programmer. Test `fff reset` separately for the application. |
+| ESP32 | `esp32`, `esp` | `esp32-gpio2`, `esp32_gpio2.bin` at `0x0` | `full`, detected physical flash size from `0x0` |
+| ESP32-C3 Mini | `esp32-c3`, `esp` | `esp32-c3`, `esp32_c3.bin` at `0x0` | `full`, detected physical flash size from `0x0` |
+| ESP8266 | `esp8266`, `esp` | `test-firmware/target/esp8266/esp8266/esp8266.bin` at `0x0` | `full`, 4 MiB from `0x0` for this fixture |
+| Raspberry Pi Pico / Pico H (RP2040) | `pico`, `picoboot` | `rp2040`, `pico.uf2` | `application`, 2 MiB from `0x10000000` |
 
 For serial targets pass the currently resolved serial port. For operations that expose `--protocol`, select the matrix transport explicitly. When a board offers stable identity only on one interface, confirm its physical USB path at each transition. Use the [profile definitions](../../../../resources/boards.toml) for expected MCU and application bounds.
 
 ### Classic Nano
 
-The Windows reference was ATmega328P at 115200 baud. Start with that profile and check the returned signature. If synchronization fails on a confirmed ATmega328P board with an old bootloader, try 57600. Record the successful programming baud and use it for flash, extract and erase. For a confirmed ATmega168 use `arduino-nano-atmega168`, `atmega168.hex` and 19200 baud. Its application dump is 14,336 bytes from `0x0`. An ambiguous board or USB bridge match must be resolved before writes.
+The Windows reference was ATmega328P at 115200 baud. Start with that profile and check the returned signature. If synchronization fails on a confirmed ATmega328P board with an old bootloader, try 57600. Record the successful programming baud and use it for flash, extract and erase. For a confirmed ATmega168 use `arduino-nano-atmega168`, `arduino_nano_atmega168.hex` and 19200 baud. Its application dump is 14,336 bytes from `0x0`. An ambiguous board or USB bridge match must be resolved before writes.
 
 ### Arduino Due
 
@@ -31,7 +31,7 @@ The Windows reference was ATmega328P at 115200 baud. Start with that profile and
 
 - Use `--offset 0x0` for the merged BIN in step 2 and for each extracted dump in step 7. Use the detected flash size from the hardware evidence, since the profile may describe a wider range. If security settings block readback, stop the test before erase.
 - For ESP32-C3 Mini prefer the board's native USB Serial/JTAG if that is the fixture connection. Record any switch of USB mode and use its current serial port. A UART-based test can instead use the connected UART0 bridge or adapter. Use the same physical board for programming and observation.
-- For ESP8266 build the PlatformIO fixture with `pio run -d test-firmware/esp8266` if the intended `firmware.bin` is missing or stale. Confirm the 4 MiB flash capacity first. The current fixture uses 38400 baud. An older image that only emits legacy messages cannot provide the requested sequence and reset evidence.
+- For ESP8266 build the PlatformIO fixture with `pio run -d test-firmware/esp8266` if `esp8266.bin` is missing or stale. Confirm the 4 MiB flash capacity first. The current fixture uses 38400 baud. An older image that only emits legacy messages cannot provide the requested sequence and reset evidence.
 
 ### Raspberry Pi Pico
 
