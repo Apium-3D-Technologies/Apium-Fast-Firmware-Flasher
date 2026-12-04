@@ -17,6 +17,7 @@ pub enum Protocol {
     #[value(name = "jtag2updi")]
     Jtag2Updi,
     Stm32Dfu,
+    ArduinoDfu,
     Stm32Uart,
     SamBa,
     Esp,
@@ -35,6 +36,7 @@ impl Protocol {
             Self::Stk500v2 => "stk500v2",
             Self::Jtag2Updi => "jtag2updi",
             Self::Stm32Dfu => "stm32-dfu",
+            Self::ArduinoDfu => "arduino-dfu",
             Self::Stm32Uart => "stm32-uart",
             Self::SamBa => "sam-ba",
             Self::Esp => "esp",

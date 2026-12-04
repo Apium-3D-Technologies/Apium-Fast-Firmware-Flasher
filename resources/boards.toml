@@ -15,6 +15,21 @@ erase_application = true
 reference = "https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt"
 
 [[board]]
+id = "arduino-uno-r4-minima"
+name = "Arduino Uno R4 Minima (Renesas RA4M1)"
+mcu = "ra4m1"
+protocol = "arduino-dfu"
+reset = "manual"
+instructions = "Double-tap RESET to enter Arduino USB DFU. Use a Minima sketch from the Arduino Renesas core."
+usb = [{ vid = 0x2341, pid = 0x0069 }]
+boot_usb = [{ vid = 0x2341, pid = 0x0369 }]
+offset = 0x4000
+flash_start = 0x4000
+flash_end = 0x40000
+elf_machine = 40
+reference = "https://github.com/arduino/ArduinoCore-renesas/blob/main/variants/MINIMA/memory_regions.ld"
+
+[[board]]
 id = "arduino-nano-atmega328p"
 name = "Arduino Nano (ATmega328P)"
 mcu = "atmega328p"

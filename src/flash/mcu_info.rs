@@ -43,6 +43,7 @@ impl Report {
                 Protocol::Avr109 => "Caterina bootloader session",
                 Protocol::Esp => "ESP ROM download mode",
                 Protocol::Stm32Dfu => "STM32 USB DFU mode",
+                Protocol::ArduinoDfu => "Arduino USB DFU mode",
                 Protocol::Stm32Uart => "STM32 UART ROM mode",
                 Protocol::SamBa => "SAM-BA ROM mode",
                 Protocol::Picoboot | Protocol::Uf2 => "BOOTSEL mode",
@@ -305,7 +306,10 @@ pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protoc
 }
 
 pub(crate) fn supports_no_reset(target: &Device, protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Picoboot | Protocol::Stm32Dfu) && target.boot_ready(protocol)
+    matches!(
+        protocol,
+        Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
+    ) && target.boot_ready(protocol)
 }
 
 pub(crate) fn inspect(
@@ -392,6 +396,14 @@ pub(crate) fn inspect(
                 "Enter STM32 ROM DFU manually, then select the DFU device"
             );
             dfu::mcu_info(&target, &job, &mut report)?;
+        }
+        Protocol::ArduinoDfu => {
+            let (_, transfer) = dfu::arduino_transfer(&target, false)?;
+            report.add("usb_dfu_transfer_bytes", "usb_dfu_descriptor", transfer);
+            report.missing(
+                "device_id",
+                "Arduino DFU exposes a board USB identity, not a silicon ID",
+            );
         }
         Protocol::Picoboot => {
             pico::mcu_info(&target, allow_reset, &job, &mut report)?;

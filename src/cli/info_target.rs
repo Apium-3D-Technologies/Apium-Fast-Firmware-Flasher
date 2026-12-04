@@ -41,6 +41,7 @@ pub(super) fn select_only(
                             transport,
                             Protocol::Picoboot
                                 | Protocol::Stm32Dfu
+                                | Protocol::ArduinoDfu
                                 | Protocol::Swd
                                 | Protocol::Jtag
                         ) || device.ports.len() == 1)

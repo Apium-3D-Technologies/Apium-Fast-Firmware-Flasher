@@ -60,6 +60,8 @@ impl FlashCheck {
                     "Mounted bootloader family and physical connection".into(),
                     "UF2 transport has no silicon capacity query or flash readback".into(),
                 ]
+            } else if plan.protocol == Protocol::ArduinoDfu {
+                vec!["Arduino bootloader USB identity and DFU download capability".into()]
             } else {
                 vec![
                     "Physical target identity and capacity".into(),
@@ -78,6 +80,8 @@ impl FlashCheck {
                     "Flash capacity is not independently measured; select the exact board profile"
                         .into(),
                 ]
+            } else if plan.protocol == Protocol::ArduinoDfu {
+                vec!["Arduino DFU finishes the upload by restarting the board. Flash readback requires a separate extraction.".into()]
             } else {
                 Vec::new()
             },

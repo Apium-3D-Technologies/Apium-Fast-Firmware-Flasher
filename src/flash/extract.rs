@@ -15,7 +15,7 @@ pub(crate) fn supports_endpoint(board: &Board, device: &Device, protocol: Protoc
         && match protocol {
             Protocol::Uf2 => false,
             Protocol::Picoboot => device.boot_ready(protocol) || device.can_restart_into_uf2(board),
-            Protocol::Stm32Dfu => device.boot_ready(protocol),
+            Protocol::Stm32Dfu | Protocol::ArduinoDfu => device.boot_ready(protocol),
             Protocol::SamBa => {
                 device.boot_ready(protocol)
                     || board.reset == crate::boards::Reset::DueProgramming
@@ -154,6 +154,7 @@ pub(crate) fn execute(
         |target, job| match protocol {
             Protocol::Stm32Uart => uart::extract(board, target, baud, job),
             Protocol::Stm32Dfu => dfu::extract(board, target, job),
+            Protocol::ArduinoDfu => dfu::extract_arduino(board, target, job),
             Protocol::Swd | Protocol::Jtag => probe::extract(board, target, protocol, job),
             Protocol::Picoboot => pico::extract(board, target, job),
             Protocol::SamBa => sam::extract(board, target, job),

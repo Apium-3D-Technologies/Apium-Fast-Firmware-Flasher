@@ -95,7 +95,9 @@ impl Device {
     pub(crate) fn protocol_access_issue(&self, protocol: Protocol) -> Option<&AccessIssue> {
         let transport = match protocol {
             Protocol::Picoboot => AccessTransport::Picoboot,
-            Protocol::Stm32Dfu | Protocol::Swd | Protocol::Jtag => AccessTransport::DirectUsb,
+            Protocol::Stm32Dfu | Protocol::ArduinoDfu | Protocol::Swd | Protocol::Jtag => {
+                AccessTransport::DirectUsb
+            }
             Protocol::Uf2 => AccessTransport::Uf2Drive,
             Protocol::AvrProgrammer if self.ports.iter().any(|port| port.starts_with("usb")) => {
                 AccessTransport::DirectUsb
@@ -179,6 +181,11 @@ impl Device {
                 board.supports(protocol)
                     && ((self.boot_protocol.is_none() && self.location.is_some())
                         || self.boot_protocol == Some(protocol))
+            }
+            Protocol::ArduinoDfu => {
+                self.board_candidates.contains(&board.id)
+                    && (self.boot_protocol == Some(protocol)
+                        || (self.boot_protocol.is_none() && self.location.is_some()))
             }
         }
     }
@@ -299,7 +306,7 @@ fn usb_profiles(
     let protocol = boot.first().map(|board| board.protocol);
     if matches!(
         protocol,
-        Some(Protocol::Uf2 | Protocol::SamBa | Protocol::Avr109)
+        Some(Protocol::Uf2 | Protocol::SamBa | Protocol::Avr109 | Protocol::ArduinoDfu)
     ) {
         profiles.extend(boot);
     }
@@ -673,7 +680,7 @@ fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
             || device.pico_reset_interface.is_some()
             || matches!(
                 device.boot_protocol,
-                Some(Protocol::Uf2 | Protocol::Stm32Dfu)
+                Some(Protocol::Uf2 | Protocol::Stm32Dfu | Protocol::ArduinoDfu)
             );
         if !direct_usb {
             continue;

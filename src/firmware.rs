@@ -203,6 +203,7 @@ fn supports_elf_hex(protocol: Protocol) -> bool {
             | Protocol::Stk500v2
             | Protocol::Jtag2Updi
             | Protocol::Stm32Dfu
+            | Protocol::ArduinoDfu
             | Protocol::Stm32Uart
             | Protocol::SamBa
             | Protocol::Picoboot

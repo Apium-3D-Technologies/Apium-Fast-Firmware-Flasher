@@ -45,7 +45,7 @@ fn connect(target: &Device) -> Result<DfuNusb> {
     let device = candidate
         .open()
         .wait()
-        .with_context(|| format!("Could not open STM32 DFU. {diagnostic}"))?;
+        .with_context(|| format!("Could not open USB DFU. {diagnostic}"))?;
     let config = device.active_configuration()?;
     let interface_number = config
         .interface_alt_settings()
@@ -56,11 +56,11 @@ fn connect(target: &Device) -> Result<DfuNusb> {
                 && alt.alternate_setting() == 0
         })
         .map(|alt| alt.interface_number())
-        .ok_or_else(|| anyhow!("Target has no STM32 DFU-mode interface."))?;
+        .ok_or_else(|| anyhow!("Target has no DFU-mode interface at alternate setting 0."))?;
     let interface = device
         .claim_interface(interface_number)
         .wait()
-        .with_context(|| format!("Could not claim STM32 DFU. {diagnostic}"))?;
+        .with_context(|| format!("Could not claim USB DFU. {diagnostic}"))?;
     Ok(pollster::block_on(DfuNusb::open(device, interface, 0))?)
 }
 
@@ -276,6 +276,91 @@ pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Resu
     )
 }
 
+pub(super) fn arduino_transfer(target: &Device, upload: bool) -> Result<(DfuNusb, usize)> {
+    ensure!(
+        target.boot_ready(crate::boards::Protocol::ArduinoDfu),
+        "Double-tap RESET to enter the Arduino DFU bootloader"
+    );
+    let dfu = connect(target)?;
+    let descriptor = dfu.functional_descriptor();
+    let size = usize::from(descriptor.transfer_size);
+    ensure!(
+        matches!(dfu.protocol(), DfuProtocol::Dfu)
+            && size > 0
+            && if upload {
+                descriptor.can_upload
+            } else {
+                descriptor.can_download
+            },
+        "This Arduino bootloader does not advertise the required USB DFU transfer"
+    );
+    Ok((dfu, size))
+}
+
+pub(super) fn extract_arduino(
+    board: &Board,
+    target: &Device,
+    job: &mut Job<'_>,
+) -> Result<Vec<u8>> {
+    let (dfu, size) = arduino_transfer(target, true)?;
+    ensure!(
+        ((board.flash_end - board.flash_start) as usize).is_multiple_of(size),
+        "Arduino DFU readback requires full, fixed-size blocks"
+    );
+    wait_for(&dfu, IDLE)?;
+    let result = super::extract::read_range(
+        board.flash_start..board.flash_end,
+        size,
+        job,
+        |address, data, _| {
+            let block = u16::try_from((address - board.flash_start) as usize / size)?;
+            ensure!(
+                dfu.read(UPLOAD, block, data)? == data.len(),
+                "Short Arduino DFU read"
+            );
+            Ok(())
+        },
+    );
+    let cleanup = finish_info_transfer(&dfu);
+    result.and_then(|data| cleanup.map(|()| data))
+}
+
+pub(super) fn run_arduino(
+    plan: &Prepared,
+    target: &Device,
+    job: &mut Job<'_>,
+) -> Result<Verification> {
+    let (dfu, size) = arduino_transfer(target, false)?;
+    let segment = &plan.firmware.segments[0];
+    let blocks = u16::try_from(segment.data.len().div_ceil(size))?;
+    // Arduino's DFU target maps block zero to the application, as in dfu-util -a 0.
+    let (_, state, _) = status(&dfu)?;
+    if state == ERROR {
+        send(&dfu, CLEAR_STATUS, 0, &[])?;
+    } else if matches!(state, DOWNLOAD_IDLE | UPLOAD_IDLE) {
+        send(&dfu, ABORT, 0, &[])?;
+    }
+    wait_for(&dfu, IDLE)?;
+    for (block, data) in (0..blocks).zip(segment.data.chunks(size)) {
+        job.mutate()?;
+        send(&dfu, DOWNLOAD, block, data)?;
+        wait_for(&dfu, DOWNLOAD_IDLE)?;
+        job.emit(
+            Stage::Writing,
+            "Writing Arduino application over USB DFU",
+            Some(f64::from(block + 1) / f64::from(blocks)),
+        );
+    }
+    job.check()?;
+    job.emit(Stage::Restarting, "Finishing Arduino DFU upload", None);
+    if leave(&dfu, blocks)? {
+        dfu.usb_reset()
+            .context("Arduino DFU requires a USB reset")?;
+    }
+    job.evidence.restart_requested = true;
+    Ok(Verification::Unverified)
+}
+
 pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verification> {
     let dfu = connect(target)?;
     let transfer = flash_geometry(&dfu, plan.board)?;
@@ -468,7 +553,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     job.evidence.restart_requested = true;
     job.emit(Stage::Restarting, "Leaving STM32 DFU", None);
     addressed(&dfu, 0x21, plan.board.flash_start)?;
-    if leave(&dfu)? {
+    if leave(&dfu, 2)? {
         dfu.usb_reset()
             .context("DFU requires a USB reset; clear BOOT0 before restarting")?;
     }
@@ -564,8 +649,8 @@ fn write_chunk(dfu: &impl Transport, address: u32, bytes: &[u8]) -> Result<()> {
 }
 
 /// True means the device requires a host USB reset to finish manifestation.
-fn leave(dfu: &impl Transport) -> Result<bool> {
-    send(dfu, DOWNLOAD, 2, &[])?;
+fn leave(dfu: &impl Transport, block: u16) -> Result<bool> {
+    send(dfu, DOWNLOAD, block, &[])?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match status(dfu) {
@@ -695,13 +780,13 @@ mod tests {
     fn manifestation_waits_for_completion_and_rejects_idle_or_short_status() {
         let rom = Rom::new();
         rom.statuses.borrow_mut().extend([MANIFEST_SYNC, MANIFEST]);
-        assert!(!leave(&rom).unwrap());
+        assert!(!leave(&rom, 2).unwrap());
         rom.statuses.borrow_mut().push_back(MANIFEST_WAIT_RESET);
-        assert!(leave(&rom).unwrap());
+        assert!(leave(&rom, 2).unwrap());
         rom.statuses.borrow_mut().push_back(255);
-        assert!(!leave(&rom).unwrap());
+        assert!(!leave(&rom, 2).unwrap());
         rom.statuses.borrow_mut().push_back(IDLE);
-        assert!(leave(&rom).is_err());
+        assert!(leave(&rom, 2).is_err());
         rom.short_status.set(true);
         assert!(status(&rom).is_err());
     }

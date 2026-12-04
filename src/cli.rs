@@ -492,10 +492,10 @@ struct FlashArgs {
     /// Confirm full-chip erase.
     #[arg(long)]
     yes: bool,
-    /// Allow a UF2 drive upload without device readback.
+    /// Allow uploads without immediate flash readback, such as a UF2 drive upload.
     #[arg(long)]
     allow_unverified: bool,
-    /// Require device verification. Reject upload via a BOOTSEL drive.
+    /// Require device verification during upload.
     #[arg(long, conflicts_with = "allow_unverified")]
     require_verify: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.

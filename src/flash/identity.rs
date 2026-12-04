@@ -32,7 +32,11 @@ pub fn inspect(
         .or(target.boot_protocol)
         .context("Choose the board or transport for this connection; an adapter alone does not identify its MCU")?;
     ensure!(
-        allow_reset || matches!(protocol, Protocol::Picoboot | Protocol::Stm32Dfu),
+        allow_reset
+            || matches!(
+                protocol,
+                Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
+            ),
         "Probing this connection can interrupt the running application. Confirm with --allow-reset"
     );
     let mut job = Job {
@@ -130,6 +134,12 @@ pub fn inspect(
             report.source = "dfu_geometry";
             report.flash_capacity = sizes.iter().copied().try_fold(0u32, u32::checked_add);
             dfu_geometry = Some((base, sizes));
+        }
+        Protocol::ArduinoDfu => {
+            let board = board.context("Select the Arduino DFU profile")?;
+            super::dfu::arduino_transfer(&target, false)?;
+            report.source = "bootloader_usb_profile";
+            report.controller_candidates.push(board.mcu.clone());
         }
         Protocol::Picoboot if target.boot_ready(Protocol::Picoboot) => {
             report.source = "rom_usb_family";

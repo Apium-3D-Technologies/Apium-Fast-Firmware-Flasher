@@ -126,12 +126,12 @@ impl Settings {
             "Arduino Due uploads erase both flash banks. Use --erase chip --yes to confirm."
         );
         ensure!(
-            protocol != Protocol::Uf2 || !self.require_verify,
-            "The UF2 drive cannot satisfy --require-verify. Use Picoboot for device verification."
+            !matches!(protocol, Protocol::Uf2 | Protocol::ArduinoDfu) || !self.require_verify,
+            "This upload transport cannot satisfy --require-verify."
         );
         ensure!(
-            protocol != Protocol::Uf2 || self.allow_unverified,
-            "UF2 drive uploads require --allow-unverified because this transport cannot read back flash."
+            !matches!(protocol, Protocol::Uf2 | Protocol::ArduinoDfu) || self.allow_unverified,
+            "This upload transport requires --allow-unverified."
         );
         ensure!(
             !self.allow_inactive_firmware,
@@ -251,6 +251,21 @@ impl Prepared {
             );
         }
         let firmware = firmware::load(source, board, protocol)?;
+        if protocol == Protocol::ArduinoDfu {
+            let [image] = firmware.segments.as_slice() else {
+                bail!("Arduino DFU requires one contiguous application image");
+            };
+            ensure!(
+                image.address == board.flash_start,
+                "Arduino DFU downloads must start at 0x{:08x}",
+                board.flash_start
+            );
+            board.controller().validate_boot_vectors(
+                &image.data,
+                board.flash_start,
+                board.flash_end,
+            )?;
+        }
         if protocol == Protocol::SamBa {
             sam::validate_boot_vectors(&firmware.segments)?;
         }
@@ -549,6 +564,7 @@ fn dispatch(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verif
         | Protocol::Jtag2Updi => avr::run(plan, target, job),
         Protocol::Swd | Protocol::Jtag => probe::run(plan, target, job),
         Protocol::Stm32Dfu => dfu::run(plan, target, job),
+        Protocol::ArduinoDfu => dfu::run_arduino(plan, target, job),
         Protocol::Stm32Uart => uart::run(plan, target, job),
         Protocol::SamBa => sam::run(plan, target, job),
         Protocol::Esp => esp::run(plan, target, job),
@@ -611,7 +627,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         plan.erase_only.is_none() && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
     let is_boot_volume = matches!(
         plan.protocol,
-        Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
+        Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
     );
     if matches!(plan.protocol, Protocol::Swd | Protocol::Jtag) {
         return probe::select(plan);
@@ -679,7 +695,10 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     let timeout = plan
         .settings
         .wait
-        .or_else(|| (automatic.is_some() || pico_flash).then_some(Duration::from_secs(30)))
+        .or_else(|| {
+            (automatic.is_some() || pico_flash || plan.protocol == Protocol::ArduinoDfu)
+                .then_some(Duration::from_secs(30))
+        })
         .ok_or_else(|| crate::diagnostics::Remedy::boot(&plan.board.instructions))?;
     let request = if let Some(device) = automatic {
         job.check()?;

@@ -81,7 +81,10 @@ pub(super) fn flash_target(
                     && explicit.is_some_and(|board| {
                         matches!(
                             board.protocol,
-                            Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu
+                            Protocol::Uf2
+                                | Protocol::Picoboot
+                                | Protocol::Stm32Dfu
+                                | Protocol::ArduinoDfu
                         )
                     })) =>
             {
