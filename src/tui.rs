@@ -43,6 +43,7 @@ mod logo;
 mod mcu_info;
 mod navigation;
 mod path_input;
+mod plotter;
 
 use details::{DetailPanel, DetailRow};
 use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, visible_path};
@@ -66,6 +67,7 @@ enum Screen {
     Settings,
     Devices,
     Monitor,
+    Plotter,
     Programmers,
     Diagnostics,
     McuInfo,
@@ -100,6 +102,7 @@ enum Edit {
     ProgrammerPort(String),
     MonitorBaud,
     MonitorLog,
+    PlotPattern,
     Baud,
     UsbName,
     Segment(PathBuf),
@@ -176,6 +179,7 @@ struct App {
     monitor: Option<crate::monitor::Monitor>,
     monitor_resume: Option<(Device, crate::monitor::Options)>,
     monitor_buffer: crate::monitor::Buffer,
+    plotter: plotter::Plotter,
     monitor_input: String,
     monitor_options: crate::monitor::Options,
     monitor_baud_menu: Option<usize>,
@@ -229,6 +233,7 @@ impl App {
             monitor: None,
             monitor_resume: None,
             monitor_buffer: crate::monitor::Buffer::default(),
+            plotter: plotter::Plotter::default(),
             monitor_input: String::new(),
             monitor_options: crate::monitor::Options::default(),
             monitor_baud_menu: None,
@@ -467,7 +472,7 @@ impl App {
                     && !self.quit_after_upload
                 {
                     options.allow_klipper_takeover = false;
-                    self.monitor = crate::monitor::Monitor::start(target, options).ok();
+                    self.monitor = crate::monitor::Monitor::start_plotting(target, options).ok();
                 }
                 self.status = match result {
                     Ok(report) => {
@@ -588,9 +593,10 @@ impl App {
             return;
         }
         let options = self.monitor_start_options();
-        match crate::monitor::Monitor::start(target, options) {
+        match crate::monitor::Monitor::start_plotting(target, options) {
             Ok(monitor) => {
                 self.monitor = Some(monitor);
+                self.plotter = plotter::Plotter::default();
                 self.set_screen(Screen::Monitor);
             }
             Err(error) => self.status = format!("{error:#}"),
@@ -606,7 +612,7 @@ impl App {
 
     fn poll_monitor(&mut self) {
         if let Some(monitor) = &mut self.monitor {
-            while let Ok(event) = monitor.events.try_recv() {
+            for event in monitor.events.try_iter().take(128) {
                 match event {
                     crate::monitor::Event::Data(text) => self.monitor_buffer.push(&text),
                     crate::monitor::Event::TestingBaud(baud, text) => {
@@ -618,6 +624,11 @@ impl App {
                     | crate::monitor::Event::Connected(text)
                     | crate::monitor::Event::Reconnecting(text)
                     | crate::monitor::Event::Failed(text) => self.status = text,
+                }
+            }
+            if let Some(events) = &monitor.plot_events {
+                for chunk in events.try_iter().take(128) {
+                    self.plotter.data.push(chunk);
                 }
             }
         }
@@ -1372,6 +1383,10 @@ impl App {
                 }
                 self.set_screen(Screen::Monitor);
             }
+            Edit::PlotPattern => {
+                self.plotter.set_pattern(input)?;
+                self.set_screen(Screen::Plotter);
+            }
             Edit::Segment(path) => {
                 let address = cli::parse_address(input).map_err(anyhow::Error::msg)?;
                 self.segments.retain(|(existing, _)| *existing != address);
@@ -1485,6 +1500,7 @@ impl App {
         }
         if self.screen == Screen::Monitor {
             match key.code {
+                KeyCode::F(6) if self.monitor.is_some() => self.switch_serial_view(Screen::Plotter),
                 KeyCode::F(2) => self.open_monitor_baud_menu(),
                 KeyCode::F(3) => {
                     self.monitor_options.hex = !self.monitor_options.hex;
@@ -1552,6 +1568,10 @@ impl App {
         if key.code == KeyCode::Char('?') && self.screen != Screen::Help {
             self.return_to = self.screen;
             self.screen = Screen::Help;
+            return false;
+        }
+        if self.screen == Screen::Plotter {
+            self.plotter_key(key.code);
             return false;
         }
         if self.screen == Screen::EraseReview && matches!(key.code, KeyCode::Up | KeyCode::Down) {
@@ -2056,6 +2076,9 @@ impl App {
                 Some(Edit::ProgrammerPort(_)) => "Enter usb[:serial] or a serial path.",
                 Some(Edit::Offset | Edit::Baud) => "Leave empty for automatic settings.",
                 Some(Edit::MonitorLog) => "Leave empty to disable logging.",
+                Some(Edit::PlotPattern) => {
+                    "Use named groups for values, e.g. ADC=(?P<adc>\\d+). Leave empty for auto detection."
+                }
                 Some(Edit::ExtractFilename(_)) => "Accept the suggested name or enter your own.",
                 _ => "",
             },
@@ -2112,6 +2135,7 @@ impl App {
             Screen::Home => return None,
             Screen::Settings => home::SETTINGS,
             Screen::Monitor => home::MONITOR,
+            Screen::Plotter => return Some("Serial Plotter"),
             _ => match self.purpose {
                 Purpose::Flash => home::FLASH,
                 Purpose::Extract => home::EXTRACT,
@@ -2268,6 +2292,7 @@ impl App {
             Screen::Home => self.render_home_menu(frame, area),
             Screen::EraseReview => unreachable!("erase rendered above"),
             Screen::Settings => frame.render_widget(panel("Settings"), area),
+            Screen::Plotter => self.plotter.render(frame, area),
             Screen::Monitor => {
                 let [output, input] =
                     Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(area);
@@ -2396,6 +2421,7 @@ impl App {
                     Some(Edit::ProgrammerPort(_)) => "Programmer port",
                     Some(Edit::MonitorBaud) => "Monitor baud rate",
                     Some(Edit::MonitorLog) => "Log path",
+                    Some(Edit::PlotPattern) => "Plot pattern",
                     Some(Edit::Offset) => "Flash address",
                     Some(Edit::Baud) => "Baud rate",
                     Some(Edit::UsbName) => "Klipper board name",
@@ -2616,8 +2642,12 @@ impl App {
                 if self.can_flash_monitor() {
                     keys.push("[F5] Flash");
                 }
+                if self.monitor.is_some() {
+                    keys.push("[F6] Plotter");
+                }
                 keys.push("[ESC] Back");
             }
+            Screen::Plotter => keys.extend(self.plotter.shortcuts()),
             Screen::Programmers | Screen::Ports | Screen::Profiles => {
                 if self.index < self.item_count() {
                     keys.push("[ENTER] Select");

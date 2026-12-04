@@ -29,6 +29,10 @@ impl App {
             return;
         }
         let screen = match self.screen {
+            Screen::Plotter => {
+                self.switch_serial_view(Screen::Monitor);
+                return;
+            }
             Screen::Input | Screen::Help => {
                 self.edit = None;
                 self.input = PathInput::default();
@@ -115,6 +119,7 @@ impl App {
         self.klipper_owns_target = false;
         self.monitor_resume = None;
         self.monitor_buffer = crate::monitor::Buffer::default();
+        self.plotter = plotter::Plotter::default();
         self.monitor_input.clear();
         self.round = None;
         self.device = None;

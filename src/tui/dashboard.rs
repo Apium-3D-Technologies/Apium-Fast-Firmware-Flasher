@@ -197,7 +197,7 @@ impl App {
         if matches!(screen, Screen::Home | Screen::Settings) {
             return None;
         }
-        let purpose = if screen == Screen::Monitor {
+        let purpose = if matches!(screen, Screen::Monitor | Screen::Plotter) {
             Purpose::Monitor
         } else {
             self.purpose
@@ -248,10 +248,14 @@ impl App {
                 },
             ),
             Purpose::Monitor => (
-                &["Board", "Connect", "Monitor"],
+                if screen == Screen::Plotter {
+                    &["Board", "Connect", "Plotter"]
+                } else {
+                    &["Board", "Connect", "Monitor"]
+                },
                 match screen {
                     Screen::Review => 1,
-                    Screen::Monitor => 2,
+                    Screen::Monitor | Screen::Plotter => 2,
                     _ => 0,
                 },
             ),

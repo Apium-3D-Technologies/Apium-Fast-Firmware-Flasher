@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod plot;
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum LineEnding {
     None,
@@ -92,6 +94,7 @@ pub struct Monitor {
     pub target: Device,
     pub options: Options,
     pub events: Receiver<Event>,
+    pub(crate) plot_events: Option<Receiver<plot::Chunk>>,
     commands: SyncSender<Command>,
     cancel: Cancel,
     worker: Option<thread::JoinHandle<()>>,
@@ -99,6 +102,14 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn start(target: Device, options: Options) -> Result<Self> {
+        Self::start_inner(target, options, false)
+    }
+
+    pub(crate) fn start_plotting(target: Device, options: Options) -> Result<Self> {
+        Self::start_inner(target, options, true)
+    }
+
+    fn start_inner(target: Device, options: Options, plotting: bool) -> Result<Self> {
         let target = crate::setup::prepare_active(&target)?;
         target.serial_path()?;
         let lock = flash::lock_target(&target, crate::boards::Protocol::Stk500v1)?;
@@ -117,6 +128,12 @@ impl Monitor {
         let cancel = Cancel::default();
         let worker_cancel = cancel.clone();
         let (events_tx, events) = mpsc::sync_channel(128);
+        let (plot_stream, plot_events) = if plotting {
+            let (sender, receiver) = mpsc::sync_channel(128);
+            (Some(PlotStream::new(sender)), Some(receiver))
+        } else {
+            (None, None)
+        };
         let (commands, commands_rx) = mpsc::sync_channel(32);
         let worker_target = target.clone();
         let worker_options = options.clone();
@@ -129,6 +146,7 @@ impl Monitor {
                 &events_tx,
                 commands_rx,
                 log,
+                plot_stream,
             ) {
                 let _ = events_tx.try_send(Event::Failed(format!("Monitor stopped: {error:#}")));
             }
@@ -137,6 +155,7 @@ impl Monitor {
             target,
             options,
             events,
+            plot_events,
             commands,
             cancel,
             worker: Some(worker),
@@ -200,6 +219,43 @@ impl Drop for Monitor {
     }
 }
 
+struct PlotStream {
+    sender: SyncSender<plot::Chunk>,
+    boundary: plot::Boundary,
+}
+
+impl PlotStream {
+    fn new(sender: SyncSender<plot::Chunk>) -> Self {
+        Self {
+            sender,
+            boundary: plot::Boundary::Restart {
+                at_line_start: true,
+            },
+        }
+    }
+
+    fn send(&mut self, text: String, ends_at_line_start: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let chunk = plot::Chunk {
+            text,
+            boundary: self.boundary,
+        };
+        self.boundary = if self.sender.try_send(chunk).is_ok() {
+            plot::Boundary::Continuous
+        } else if matches!(self.boundary, plot::Boundary::Restart { .. }) {
+            plot::Boundary::Restart {
+                at_line_start: ends_at_line_start,
+            }
+        } else {
+            plot::Boundary::Loss {
+                at_line_start: ends_at_line_start,
+            }
+        };
+    }
+}
+
 fn receive(
     target: Device,
     mut options: Options,
@@ -207,6 +263,7 @@ fn receive(
     events: &SyncSender<Event>,
     commands: Receiver<Command>,
     mut log: Option<std::fs::File>,
+    mut plot_stream: Option<PlotStream>,
 ) -> Result<()> {
     let data_bits = match options.data_bits {
         5 => DataBits::Five,
@@ -224,6 +281,14 @@ fn receive(
     while !cancel.requested() {
         while let Ok(command) = commands.try_recv() {
             let sending = matches!(command, Command::Send(_));
+            if matches!(command, Command::Baud(_) | Command::AutoBaud)
+                && let Some(stream) = plot_stream.as_mut()
+            {
+                decoder = Decoder::default();
+                stream.boundary = plot::Boundary::Restart {
+                    at_line_start: false,
+                };
+            }
             if let Err(error) =
                 apply_command(command, &mut options, connection.as_mut(), &mut log, events)
             {
@@ -247,6 +312,11 @@ fn receive(
                 Ok(connected) => {
                     opened = true;
                     decoder = Decoder::default();
+                    if let Some(stream) = plot_stream.as_mut() {
+                        stream.boundary = plot::Boundary::Restart {
+                            at_line_start: true,
+                        };
+                    }
                     if connected.probe.is_some() {
                         connected.announce_test(events, options.baud);
                     } else {
@@ -281,6 +351,17 @@ fn receive(
                 } else {
                     decoder.decode(received)
                 };
+                if let Some(stream) = plot_stream.as_mut() {
+                    let decoded = if options.hex {
+                        decoder.decode(received)
+                    } else {
+                        text.clone()
+                    };
+                    stream.send(
+                        decoded,
+                        received.ends_with(b"\n") || received.ends_with(b"\r"),
+                    );
+                }
                 let text = if options.timestamps {
                     format!(
                         "[{}] {text}",
@@ -771,6 +852,30 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plot_queue_preserves_boundaries_when_chunks_are_dropped() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut stream = PlotStream::new(sender);
+        stream.send("temp=1\n".into(), true);
+        stream.send("temp=2".into(), false);
+        assert!(matches!(
+            receiver.try_recv().unwrap().boundary,
+            plot::Boundary::Restart {
+                at_line_start: true
+            },
+        ));
+
+        stream.send("3\ntemp=4\n".into(), true);
+        let chunk = receiver.try_recv().unwrap();
+        assert_eq!(chunk.text, "3\ntemp=4\n");
+        assert!(matches!(
+            chunk.boundary,
+            plot::Boundary::Loss {
+                at_line_start: false
+            }
+        ));
+    }
 
     #[test]
     fn auto_baud_can_be_reenabled_after_a_fixed_rate() {
