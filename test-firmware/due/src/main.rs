@@ -41,8 +41,8 @@ fn main() -> ! {
     let mut pulse = 0;
     let mut led_on = false;
     let mut pending = None;
-    let mut frame = pattern::frame(false, 0);
-    let mut sequence = 0u32;
+    let mut frame = pattern::Frame::EMPTY;
+    let mut trace = pattern::Console::default();
     let mut uart_offset = 0usize;
     let mut packet = [0u8; 64];
     loop {
@@ -63,8 +63,7 @@ fn main() -> ! {
                 pulse = (pulse + 1) % pattern::PULSES.len();
                 off_ms
             };
-            frame = pattern::frame(led_on, sequence);
-            sequence = sequence.wrapping_add(1);
+            frame = trace.frame(led_on);
             uart_offset = 0;
             pending = Some(());
         }

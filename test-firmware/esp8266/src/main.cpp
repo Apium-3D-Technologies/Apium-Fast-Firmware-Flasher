@@ -11,26 +11,38 @@ constexpr Pulse pulses[] = {
     {600, 200}, {600, 200}, {600, 1000},
 };
 
+static uint32_t next_line = 0;
+static uint32_t sequence = 0;
+
+static void prefix() {
+    Serial.printf("[%lu] ", static_cast<unsigned long>(next_line++));
+}
+
+static void message(const char* text) {
+    prefix();
+    Serial.println(text);
+}
+
 void setup() {
     digitalWrite(2, HIGH);
     pinMode(2, OUTPUT);
     Serial.begin(38400);
-    Serial.println("FFF START");
+    message("FFF START");
 }
 
-static uint32_t sequence = 0;
 static void status() {
+    prefix();
     Serial.printf("FFF STATUS seq=%08lX\r\n", static_cast<unsigned long>(sequence++));
 }
 
 void loop() {
     for (const auto& pulse : pulses) {
         digitalWrite(2, LOW);
-        Serial.println("LED ON");
+        message("LED ON");
         status();
         delay(pulse.on_ms);
         digitalWrite(2, HIGH);
-        Serial.println("LED OFF");
+        message("LED OFF");
         status();
         delay(pulse.off_ms);
     }

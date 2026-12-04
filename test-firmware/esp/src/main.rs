@@ -41,13 +41,12 @@ fn main() -> ! {
         feature = "esp32s3"
     ))]
     let mut usb = esp_hal::usb::usb_serial_jtag::UsbSerialJtag::new(p.USB_DEVICE);
-    let mut sequence = 0u32;
+    let mut trace = pattern::Console::default();
     loop {
         for (on_ms, off_ms) in pattern::PULSES {
             for (on, duration) in [(true, on_ms), (false, off_ms)] {
                 led.set_level(if on { Level::High } else { Level::Low });
-                let packet = pattern::frame(on, sequence);
-                sequence = sequence.wrapping_add(1);
+                let packet = trace.frame(on);
                 let mut pending = packet.as_bytes();
                 #[cfg(any(
                     feature = "esp32c3",

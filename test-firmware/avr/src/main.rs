@@ -139,16 +139,14 @@ pub extern "C" fn main() -> ! {
     };
     set_led(false);
     write(direction, read(direction) | mask);
-    let mut sequence = 0u32;
+    let mut trace = pattern::Console::default();
     loop {
         for (on_ms, off_ms) in pattern::PULSES {
             set_led(true);
-            console::send(pattern::frame(true, sequence).as_bytes());
-            sequence = sequence.wrapping_add(1);
+            console::send(trace.frame(true).as_bytes());
             delay_ms(on_ms, clock_hz);
             set_led(false);
-            console::send(pattern::frame(false, sequence).as_bytes());
-            sequence = sequence.wrapping_add(1);
+            console::send(trace.frame(false).as_bytes());
             delay_ms(off_ms, clock_hz);
         }
     }

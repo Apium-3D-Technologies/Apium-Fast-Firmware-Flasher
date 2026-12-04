@@ -19,10 +19,19 @@ Every image repeats three short pulses (150 ms) followed by three long pulses
 (600 ms). The LED is off for 200 ms between pulses, 600 ms between the short and
 long groups, and 1000 ms before the pattern repeats. The console sends
 `LED ON` and `LED OFF` when the LED changes state. Set the serial monitor to
-38400 baud, 8N1. A boot emits `FFF START`, and each LED transition includes
-`FFF STATUS seq=XXXXXXXX` (an eight-digit hexadecimal counter). A reset restarts
-the counter at zero; a continuously increasing counter distinguishes a running
-application from an old buffered message.
+38400 baud, 8N1. Every firmware line starts with a decimal line number in square
+brackets. After boot the first line is `[0] FFF START`. Each LED transition emits
+its state and a separate `FFF STATUS seq=XXXXXXXX` line with the existing
+eight-digit hexadecimal transition counter. Both counters start again at zero
+after a reset. A console that reconnects after startup may miss the first lines.
+
+```text
+[0] FFF START
+[1] LED ON
+[2] FFF STATUS seq=00000000
+[3] LED OFF
+[4] FFF STATUS seq=00000001
+```
 
 ```sh
 fff monitor --port COM4 --baud 38400
