@@ -1,5 +1,8 @@
 use super::*;
 
+const FRAME_HEIGHT: u16 = 3; // Header and one blank row on each side of the content.
+pub(super) const MIN_HEIGHT: u16 = FRAME_HEIGHT + 3 + 1; // One bordered menu item and a footer.
+
 pub(super) const RENAME_KLIPPER_DEVICE: &str = "Rename Klipper Device";
 pub(super) const FLASH: usize = 0;
 pub(super) const RESET: usize = 1;
@@ -139,34 +142,49 @@ impl App {
     }
 
     pub(super) fn render_home_screen(&self, frame: &mut Frame<'_>, area: Rect) {
-        let shortcuts = shortcut_lines(
+        let mut shortcuts = shortcut_lines(
             &self.shortcuts(),
             area.width,
             self.quit_shortcut(),
             self.help_available(),
         );
-        let menu_height = visible_items().count() as u16 + 2;
+        let full_menu_height = visible_items().count() as u16 + 2;
+        if shortcuts.len() > 1
+            && area.height < FRAME_HEIGHT + full_menu_height + shortcuts.len() as u16
+        {
+            shortcuts = shortcut_lines(&["↑↓ [ENTER]"], area.width, "[Q]", false);
+        }
         let footer_height = shortcuts.len() as u16;
-        let reserved = menu_height + 1 + footer_height;
-        let footer_gap = u16::from(area.height > reserved);
-        let remaining = area.height.saturating_sub(reserved + footer_gap);
-        let logo_gap = u16::from(remaining > 1);
-        let hint_height = remaining.saturating_sub(logo_gap).min(2);
-        let available = remaining.saturating_sub(logo_gap + hint_height);
+        let content_height = area.height.saturating_sub(FRAME_HEIGHT + footer_height);
+        let menu_height = full_menu_height.min(content_height);
+        let free_height = content_height - menu_height;
+        let status = self.status_text();
+        let hint_height = if status.is_empty() {
+            0
+        } else {
+            free_height.saturating_sub(1).min(2)
+        };
+        let hint_gap = u16::from(hint_height > 0);
         // An odd-width column gives both logo variants and the box the same center cell.
         let menu_width = area.width.saturating_sub(3).min(43);
         let column_width = menu_width.saturating_sub(u16::from(menu_width.is_multiple_of(2)));
         let column_x = area.x + (area.width - column_width) / 2;
-        let logo_height = logo::height(column_width, available);
-        let [header, _, logo, _, menu, hint, _, _, footer] = Layout::vertical([
+        let logo_height = logo::height(
+            column_width,
+            free_height.saturating_sub(hint_height + hint_gap + 1),
+        );
+        let logo_gap = u16::from(logo_height > 0);
+        let [header, _, _, logo, _, menu, _, hint, _, _, footer] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
             Constraint::Length(logo_height),
             Constraint::Length(logo_gap),
             Constraint::Length(menu_height),
+            Constraint::Length(1),
             Constraint::Length(hint_height),
             Constraint::Fill(1),
-            Constraint::Length(footer_gap),
+            Constraint::Length(hint_gap),
             Constraint::Length(footer_height),
         ])
         .areas(area);
@@ -180,7 +198,7 @@ impl App {
             Rect::new(column_x, menu.y, column_width, menu.height),
         );
         frame.render_widget(
-            Paragraph::new(self.status_text())
+            Paragraph::new(status)
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
                 .style(Style::new().fg(MUTED)),
@@ -211,6 +229,77 @@ impl App {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn short_home_keeps_blank_rows_and_prioritizes_operations_over_the_logo() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.status.clear();
+        for (width, height, logo_height, menu_items) in [
+            (80, 19, 5, 7),
+            (80, 16, 1, 7),
+            (80, 15, 1, 7),
+            (80, 14, 0, 7),
+            (40, 15, 0, 7),
+            (18, 13, 0, 7),
+            (18, 12, 0, 6),
+            (18, MIN_HEIGHT, 0, 1),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let row = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let menu_top = (1..height)
+                .find(|&y| row(y).contains("Operations"))
+                .unwrap();
+            let menu_bottom = (menu_top + 1..height)
+                .find(|&y| row(y).contains('╰'))
+                .unwrap();
+            let footer = (1..height)
+                .find(|&y| buffer[(0, y)].bg == BAR_BACKGROUND)
+                .unwrap();
+            assert_eq!(menu_bottom - menu_top - 1, menu_items, "{width}×{height}");
+            for y in [1, menu_top - 1, menu_bottom + 1, footer - 1] {
+                assert!(row(y).trim().is_empty(), "row {y} in {width}×{height}");
+            }
+            let logo: Vec<_> = (1..menu_top)
+                .map(row)
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            assert_eq!(logo.len(), logo_height, "{width}×{height}");
+            if logo_height == 1 {
+                assert_eq!(logo[0].trim(), DISPLAY_NAME);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shortest_home_scrolls_each_selected_operation_into_view() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let width = 18;
+        let mut terminal = Terminal::new(TestBackend::new(width, MIN_HEIGHT))?;
+        for index in visible_items() {
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let selected: String = (0..width).map(|x| buffer[(x, 3)].symbol()).collect();
+            assert!(selected.contains('›') && selected.contains(COMPACT_ITEMS[index]));
+            let footer: String = (0..width)
+                .map(|x| buffer[(x, MIN_HEIGHT - 1)].symbol())
+                .collect();
+            assert!(footer.contains("↑↓ [ENTER]") && footer.contains("[Q]"));
+            app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Devices);
+        assert!(app.purpose == Purpose::McuInfo);
+        Ok(())
+    }
 
     #[test]
     fn both_logo_variants_share_the_center_of_the_operations_box() -> Result<()> {

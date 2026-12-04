@@ -2211,12 +2211,12 @@ impl App {
             return;
         }
         let area = frame.area();
-        let min_width = if self.screen == Screen::Home && !self.quit_confirmation {
-            18
+        let (min_width, min_height) = if self.screen == Screen::Home && !self.quit_confirmation {
+            (18, home::MIN_HEIGHT)
         } else {
-            40
+            (40, 15)
         };
-        if area.width < min_width || area.height < 15 {
+        if area.width < min_width || area.height < min_height {
             let keys = if self.quit_confirmation {
                 self.shortcuts()
             } else {
@@ -2240,7 +2240,7 @@ impl App {
                     "Stopping safely before exit.".into()
                 } else {
                     format!(
-                        "Resize to at least {min_width} × 15 cells.\n{}",
+                        "Resize to at least {min_width} × {min_height} cells.\n{}",
                         self.status
                     )
                 };
