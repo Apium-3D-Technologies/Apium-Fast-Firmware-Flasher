@@ -24,4 +24,4 @@ fff info --device DEVICE_ID --json
 - MCU Info starts as soon as you select the device and any required port, profile, or transport. The read can interrupt the application and leave the board in its bootloader. Use `fff info --no-reset` to limit the read to an already active compatible ROM connection. On Arduino Due, select an already active SAM-BA connection.
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
 
-[Pico guide](pico.md) · [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)
+[Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)
