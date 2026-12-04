@@ -1,4 +1,27 @@
 fn main() -> std::process::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let entry = args.next();
+    let katapult = match entry.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some(fff::katapult::remote::AGENT_ARGUMENT) if args.next().is_none() => {
+            Some(fff::katapult::remote::agent())
+        }
+        Some(fff::katapult::remote::WORKER_ARGUMENT) => Some(
+            match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+                Some(id) if args.next().is_none() => fff::katapult::remote::worker(id),
+                _ => Err(anyhow::anyhow!("Expected one Katapult job ID")),
+            },
+        ),
+        _ => None,
+    };
+    if let Some(result) = katapult {
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fff: {error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--fff-refresh-groups")) {
         if let Err(error) = fff::access::resume_group_worker() {

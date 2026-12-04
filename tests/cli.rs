@@ -3,6 +3,55 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+fn katapult_preview_checks_image_before_opening_ssh_or_hardware() -> anyhow::Result<()> {
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let mut image = 0x2001_0000u32.to_le_bytes().to_vec();
+    image.extend_from_slice(&0x0800_2021u32.to_le_bytes());
+    image.resize(64, 0xff);
+    let mut dictionary =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    dictionary.write_all(br#"{"app":"Klipper","version":"fixture","config":{"MCU":"stm32g0b1xx","CANBUS_FREQUENCY":1000000,"RESERVE_PINS_CAN":"PB0,PB1"}}"#)?;
+    image.extend_from_slice(&dictionary.finish()?);
+    std::fs::write(temp.path().join("renamed.bin"), &image)?;
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(temp.path())
+            .args([
+                "flash",
+                "renamed.bin",
+                "--dry-run",
+                "--json",
+                "--host",
+                "never-connect",
+            ])
+            .args(args)
+            .output()
+    };
+    let output = run(&["--board", "btt-ebb36-42-v1.2-katapult"])?;
+    let json: Value = serde_json::from_slice(&output.stdout)?;
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["result"]["application_start"], 0x0800_2000);
+    assert_eq!(json["result"]["build_mcu"], "stm32g0b1xx");
+    assert_eq!(json["result"]["can_bitrate"], 1_000_000);
+    assert!(
+        !json["result"]["checks_pending"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let mismatch = run(&[
+        "--board",
+        "btt-ebb36-42-v1.2-katapult",
+        "--can-bitrate",
+        "500000",
+    ])?;
+    assert_eq!(mismatch.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch.stdout).contains("differs"));
+    Ok(())
+}
+
+#[test]
 fn flash_uses_fff_backup_and_sidecar_settings_before_hardware_access() -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
     use std::fs;
@@ -375,7 +424,7 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
                         "list", "detect", "info", "reset", "flash", "erase", "extract", "monitor"
                     ],
                     vec!["guide", "boards", "programmers"],
-                    vec!["alias", "rename", "bootloader"],
+                    vec!["alias", "rename", "bootloader", "can-status", "can-restore"],
                 ]
             );
         }

@@ -25,6 +25,11 @@ pub enum Binding {
         vid: Option<u16>,
         pid: Option<u16>,
     },
+    Can {
+        host: Option<String>,
+        interface: String,
+        uuid: crate::katapult::Uuid,
+    },
 }
 
 impl Binding {
@@ -48,6 +53,7 @@ impl Binding {
                     && device.vid == *vid
                     && device.pid == *pid
             }
+            Self::Can { .. } => false,
         }
     }
 
@@ -55,6 +61,7 @@ impl Binding {
         match self {
             Self::Hardware { .. } => "device",
             Self::UsbPort { .. } => "USB port label",
+            Self::Can { .. } => "Klipper CAN device",
         }
     }
 }
@@ -206,6 +213,27 @@ pub fn rename(old: &str, new: &str) -> Result<()> {
             .remove(old)
             .ok_or_else(|| anyhow!("Unknown alias `{old}`."))?;
         aliases.aliases.insert(new.to_owned(), binding);
+        Ok(())
+    })
+}
+
+pub fn set_can(name: &str, host: Option<String>, target: &crate::katapult::Target) -> Result<()> {
+    validate_name(name)?;
+    let binding = Binding::Can {
+        host,
+        interface: target.interface.clone(),
+        uuid: target.uuid,
+    };
+    update(|aliases| {
+        if let Some(existing) = aliases.aliases.get(name) {
+            ensure!(
+                matches!((existing, &binding),
+                (Binding::Can { host: a, interface: b, uuid: c }, Binding::Can { host: x, interface: y, uuid: z })
+                if (a, b, c) == (x, y, z)),
+                "Alias `{name}` already belongs to another device"
+            );
+        }
+        aliases.aliases.insert(name.into(), binding);
         Ok(())
     })
 }

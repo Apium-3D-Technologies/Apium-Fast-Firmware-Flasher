@@ -22,6 +22,7 @@ use crate::{
 
 mod detect;
 mod info_target;
+mod katapult;
 pub(crate) mod progress;
 pub(crate) mod prompt;
 pub(crate) mod reports;
@@ -82,7 +83,28 @@ enum Command {
         display_order = 10,
         after_long_help = "Examples\n  fff list\n  fff list --json"
     )]
-    List,
+    List(CanArgs),
+    /// Read the progress or result of an existing remote Katapult job.
+    #[command(display_order = 33)]
+    CanStatus {
+        /// Job ID printed when a remote connection is interrupted.
+        id: String,
+        /// OpenSSH host alias or user@hostname for the printer host.
+        #[arg(long)]
+        host: String,
+    },
+    /// Restore a saved boot region to the original board in STM32 ROM DFU.
+    #[command(display_order = 34)]
+    CanRestore {
+        /// Boot-region backup BIN produced by FFF, with its adjacent JSON manifest.
+        backup: PathBuf,
+        /// Exact STM32 ROM DFU device ID when several are connected.
+        #[arg(long)]
+        device: Option<String>,
+        /// Confirm overwriting the boot region and that Klipper is stopped.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Wait for the next board you plug in, print its device details, and exit.
     ///
     /// Start this command, then plug in a board. If it is already connected, unplug it
@@ -160,7 +182,7 @@ enum Command {
         override_usage = FLASH_USAGE,
         after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --require-verify\n  fff flash pico blink.uf2 --protocol uf2 --allow-unverified\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
-    Flash(FlashArgs),
+    Flash(Box<FlashArgs>),
     /// Erase the flashed firmware from the mcu.
     ///
     /// Defaults to application erase, or full erase for reviewed profiles with
@@ -302,7 +324,9 @@ enum Command {
 impl Command {
     fn progress_label(&self) -> &'static str {
         match self {
-            Self::List => "Scanning for devices",
+            Self::List(_) => "Scanning for devices",
+            Self::CanStatus { .. } => "Checking remote Katapult job",
+            Self::CanRestore { .. } => "Restoring original bootloader",
             Self::Detect { active: true, .. } => "Identifying device",
             Self::Detect { .. } => "Scanning for devices",
             Self::Info(_) => "Reading MCU information",
@@ -509,6 +533,42 @@ struct FlashArgs {
     /// Wait for bootloader mode, in seconds, after automatic or manual entry.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     wait_for_bootloader: Option<u64>,
+    #[command(flatten)]
+    can: CanArgs,
+    /// Target exactly this twelve-digit Klipper CAN UUID.
+    #[arg(long, conflicts_with = "alias")]
+    can_uuid: Option<crate::katapult::Uuid>,
+    /// Allow stopping the owning Klipper service after FFF verifies the printer is idle.
+    #[arg(long)]
+    allow_klipper_stop: bool,
+    /// Install this Katapult image via STM32 ROM DFU before writing Klipper.
+    #[arg(long, value_name = "FILE")]
+    install_katapult: Option<PathBuf>,
+    /// Katapult build .config accompanying the bootloader image.
+    #[arg(long, requires = "install_katapult", value_name = "FILE")]
+    katapult_config: Option<PathBuf>,
+    /// Confirm a Katapult bootloader image with no accompanying build configuration.
+    #[arg(long, requires_all = ["install_katapult", "yes"])]
+    allow_unconfirmed_build: bool,
+}
+
+#[derive(Args, Default)]
+struct CanArgs {
+    /// Use Klipper CAN and Katapult targets.
+    #[arg(long)]
+    can: bool,
+    /// OpenSSH host alias or user@hostname for the Linux printer host.
+    #[arg(long)]
+    host: Option<String>,
+    /// Exact SocketCAN interface or USB adapter ID from fff list --can.
+    #[arg(long)]
+    can_interface: Option<String>,
+    /// Actual bus bitrate for a directly attached USB-CAN adapter.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(10_000..=1_000_000))]
+    can_bitrate: Option<u32>,
+    /// Confirm Klipper is stopped for direct desktop CAN maintenance.
+    #[arg(long)]
+    maintenance: bool,
 }
 
 #[derive(Args)]
@@ -599,6 +659,9 @@ enum AliasCommand {
         /// Exact device ID shown by fff list or fff detect.
         #[arg(long)]
         device: String,
+        /// Saved CAN alias is scoped to this SSH host.
+        #[arg(long)]
+        host: Option<String>,
     },
     /// Change an existing device name.
     Rename { old: String, new: String },
@@ -616,6 +679,7 @@ enum Topic {
     Offsets,
     Architectures,
     Permissions,
+    Katapult,
 }
 
 impl Topic {
@@ -627,6 +691,7 @@ impl Topic {
             Self::Offsets => include_str!("../resources/help/offsets.md"),
             Self::Architectures => include_str!("../resources/help/architectures.md"),
             Self::Permissions => include_str!("../resources/help/permissions.md"),
+            Self::Katapult => include_str!("../resources/help/katapult.md"),
         }
     }
 
@@ -649,6 +714,9 @@ impl Topic {
             }
             Self::Permissions => {
                 "Run fff setup --check to inspect device access, or fff list to inspect connections."
+            }
+            Self::Katapult => {
+                "Use fff list --can and fff flash klipper.bin --can, or select Klipper CAN in the flash screen."
             }
         }
     }
@@ -1058,7 +1126,8 @@ fn dispatch(
                 "Device selectors for detect require --active",
             ))
         }
-        Command::List => {
+        Command::List(can) if can.enabled() => katapult::list(&can),
+        Command::List(_) => {
             let (devices, warnings) =
                 devices::scan_with_diagnostics().map_err(|error| Error::from_anyhow(3, error))?;
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
@@ -1083,6 +1152,12 @@ fn dispatch(
                 output,
             ))
         }
+        Command::CanStatus { id, host } => katapult::status(&host, &id),
+        Command::CanRestore {
+            backup,
+            device,
+            yes,
+        } => katapult::restore(&backup, device.as_deref(), yes, options, progress),
         Command::Detect {
             raw_output,
             timeout,
@@ -1114,7 +1189,7 @@ fn dispatch(
         Command::Boards { id } => {
             list_boards(id.as_deref(), options).map_err(|error| Error::from_anyhow(2, error))
         }
-        Command::Flash(args) => flash_command(args, options, progress),
+        Command::Flash(args) => flash_command(*args, options, progress),
         Command::Erase(args) => erase_command(args, options, progress),
         Command::Extract(args) => extract_command(args, options, progress),
         Command::Rename { target, name, yes } => {
@@ -1842,6 +1917,12 @@ fn erase_command(
             require_verify: false,
             allow_klipper_takeover: args.allow_klipper_takeover,
             wait_for_bootloader: args.wait_for_bootloader,
+            can: CanArgs::default(),
+            can_uuid: None,
+            allow_klipper_stop: false,
+            install_katapult: None,
+            katapult_config: None,
+            allow_unconfirmed_build: false,
         };
         choose_target(
             &adapter,
@@ -1959,6 +2040,7 @@ fn flash_command(
     options: RunOptions,
     progress: &progress::Bar,
 ) -> Result<Output, Error> {
+    let explicitly_confirmed = args.yes;
     args.yes |= options.unattended;
     let short = args.image.is_some();
     if let Some(image) = args.image.take() {
@@ -1971,6 +2053,9 @@ fn flash_command(
             .ok_or_else(|| Error::new(2, "Invalid board selector"))?;
         positional_target(Some(target), &mut args.selector, &mut args.board)
             .map_err(|e| Error::from_anyhow(2, e))?;
+    }
+    if katapult::route(&mut args)? {
+        return katapult::flash(args, explicitly_confirmed, options, progress);
     }
     let backup = args
         .firmware
@@ -2402,7 +2487,11 @@ fn alias_command(command: AliasCommand, concise: bool) -> Result<Output> {
             };
             Ok(Output::new(aliases, text))
         }
-        AliasCommand::Set { name, device } => {
+        AliasCommand::Set { name, device, host } if device.starts_with("can:") => {
+            katapult::save_alias(&name, &device, host)
+        }
+        AliasCommand::Set { name, device, host } => {
+            ensure!(host.is_none(), "--host requires a CAN device ID");
             let devices = devices::scan()?;
             let device = devices::by_id(&devices, &device)?;
             aliases::set(&name, device, &devices)?;

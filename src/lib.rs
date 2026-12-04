@@ -6,6 +6,7 @@ pub mod detection;
 pub mod devices;
 pub mod firmware;
 pub mod flash;
+pub mod katapult;
 pub mod manpages;
 mod setup;
 pub mod tui;

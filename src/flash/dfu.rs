@@ -265,6 +265,66 @@ fn flash_geometry(dfu: &DfuNusb, board: &Board) -> Result<usize> {
     Ok(transfer)
 }
 
+pub(super) fn katapult_backup(
+    board: &Board,
+    target: &Device,
+    backup: &std::path::Path,
+    expected_uuid: Option<crate::katapult::Uuid>,
+    job: &mut Job<'_>,
+) -> Result<crate::katapult::Uuid> {
+    use std::io::Write;
+
+    job.emit(
+        Stage::Connecting,
+        "Checking the selected ROM DFU device",
+        None,
+    );
+    let dfu = connect(target)?;
+    let transfer = flash_geometry(&dfu, board)?;
+    let chip = board
+        .controller()
+        .chip_id
+        .context("Missing DFU controller ID")?;
+    let (_, address) =
+        mcu_info::stm32_factory_addresses(chip).context("Unknown STM32 UID address")?;
+    let mut id = [0; 4];
+    info_read(&dfu, mcu_info::stm32_debug_address(chip), &mut id)
+        .context("Read the STM32 device ID before replacing its bootloader")?;
+    ensure!(
+        u32::from_le_bytes(id) & 0xfff == u32::from(chip),
+        "The selected ROM DFU device has a different MCU"
+    );
+    let mut uid = [0; 12];
+    info_read(&dfu, address, &mut uid)
+        .context("Read the STM32 UID to identify the same device after DFU")?;
+    ensure!(uid != [0; 12] && uid != [0xff; 12], "Invalid STM32 UID");
+    let serial = uid
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let uuid = crate::katapult::Uuid::from_bridge_serial(&serial)
+        .context("Could not derive the MCU's CAN UUID")?;
+    ensure!(
+        expected_uuid.is_none_or(|expected| expected == uuid),
+        "The selected DFU board's CAN UUID is {uuid}; it is not the selected Klipper MCU"
+    );
+    job.emit(Stage::Reading, "Backing up the original boot region", None);
+    let data = super::extract::read_range(
+        board.flash_start..board.flash_end,
+        transfer,
+        job,
+        |address, bytes, _| info_read(&dfu, address, bytes),
+    )?;
+    let dir = backup.parent().context("Missing backup directory")?;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&data)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(backup)?;
+    crate::katapult::save_boot_backup_manifest(backup, board, uuid, &data)?;
+    Ok(uuid)
+}
+
 pub(super) fn extract(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<Vec<u8>> {
     let dfu = connect(target)?;
     let transfer = flash_geometry(&dfu, board)?;
