@@ -14,6 +14,8 @@ use embassy_usb::{
     msos::{CompatibleIdFeatureDescriptor, PropertyData, RegistryPropertyFeatureDescriptor},
 };
 
+use crate::pattern::{CommandReader, Frame};
+
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
 });
@@ -53,7 +55,11 @@ impl Handler for Reset<'_> {
     }
 }
 
-pub type Console = Cell<Option<crate::pattern::Frame>>;
+#[derive(Default)]
+pub struct Console {
+    pub output: Cell<Option<Frame>>,
+    pub start_plotting: Cell<bool>,
+}
 
 pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! {
     #[cfg(feature = "pico")]
@@ -137,10 +143,10 @@ pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! 
     let output = async {
         loop {
             tx.wait_connection().await;
-            console.take(); // Skip activity from before the host connected.
+            console.output.take(); // Skip activity from before the host connected.
             loop {
                 Timer::after_millis(2).await;
-                if let Some(message) = console.take()
+                if let Some(message) = console.output.take()
                     && tx.write_packet(message.as_bytes()).await.is_err()
                 {
                     break;
@@ -152,7 +158,14 @@ pub fn run(usb: Peri<'static, USB>, console: &Console, blink: impl Future) -> ! 
         let mut buffer = [0; 64];
         loop {
             rx.wait_connection().await;
-            while rx.read_packet(&mut buffer).await.is_ok() {}
+            let mut commands = CommandReader::default();
+            while let Ok(count) = rx.read_packet(&mut buffer).await {
+                for &byte in &buffer[..count] {
+                    if commands.push(byte) {
+                        console.start_plotting.set(true);
+                    }
+                }
+            }
         }
     };
     embassy_futures::block_on(embassy_futures::join::join4(

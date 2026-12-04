@@ -19,7 +19,7 @@ Every image repeats three short pulses (150 ms) followed by three long pulses
 (600 ms). The LED is off for 200 ms between pulses, 600 ms between the short and
 long groups, and 1000 ms before the pattern repeats. The console sends
 `LED ON` and `LED OFF` when the LED changes state. Set the serial monitor to
-38400 baud, 8N1. Every firmware line starts with a decimal line number in square
+38400 baud, 8N1. Each blink log line starts with a decimal line number in square
 brackets. After boot the first line is `[0] FFF START`. Each LED transition emits
 its state and a separate `FFF STATUS seq=XXXXXXXX` line with the existing
 eight-digit hexadecimal transition counter. Both counters start again at zero
@@ -40,18 +40,32 @@ fff monitor --port COM4 --baud 38400
 | Target | Console |
 | --- | --- |
 | ATmega168, ATmega328P, ATmega2560, Nano Every | Board's USB serial bridge |
-| Leonardo and Pro Micro | UART1 on TX/D1 (TXO on Pro Micro) through a USB-to-TTL adapter |
+| Leonardo and Pro Micro | UART1 on TX/D1 and RX/D0 (TXO and RXI on Pro Micro) through a USB-to-TTL adapter |
 | Arduino Due | Programming USB or Native USB CDC |
 | RP2040 and RP2350 fixtures | Native USB CDC alongside the Pico reset interface |
-| Nucleo F446RE | ST-LINK virtual COM port, USART2 TX on PA2 |
-| Blue Pill, Black Pill and Octopus F446 | USART1 TX on PA9 through a 3.3 V USB-to-TTL adapter |
+| Nucleo F446RE | ST-LINK virtual COM port, USART2 TX on PA2 and RX on PA3 |
+| Blue Pill, Black Pill and Octopus F446 | USART1 TX on PA9 and RX on PA10 through a 3.3 V USB-to-TTL adapter |
 | ESP32, ESP32-S2, ESP8266 | UART0 through the onboard bridge where fitted, or a 3.3 V USB-to-TTL adapter |
 | ESP32-C3/C6/H2/S3 | UART0 and native USB Serial/JTAG; USB output never blocks without a host |
 
-For adapter connections, connect the board's TX to the adapter's RX and connect
-GND to GND. Match the adapter's logic level to the board. The ESP UART0 TX pin
-is GPIO1 on ESP32 and ESP8266, GPIO43 on ESP32-S2/S3, GPIO21 on ESP32-C3,
-GPIO16 on ESP32-C6, and GPIO24 on ESP32-H2.
+For adapter connections, cross TX and RX between the board and adapter and
+connect GND to GND. Match the adapter's logic level to the board. The ESP UART0
+TX/RX pairs are GPIO1/GPIO3 on ESP32 and ESP8266, GPIO43/GPIO44 on ESP32-S2/S3,
+GPIO21/GPIO20 on ESP32-C3, GPIO16/GPIO17 on ESP32-C6, and GPIO24/GPIO23 on ESP32-H2.
+
+## Serial Plotter
+
+Send `plotter` followed by Enter in the FFF Serial Monitor, then press **F6** to
+open the Serial Plotter. The firmware switches its serial output from blink logs
+to four named measurements every 250 ms. `sin` and `cos` complete a cycle every
+eight seconds. `drift` moves gradually and `sensor` fluctuates more quickly.
+
+```text
+sin:0 cos:100 drift:3 sensor:31
+sin:20 cos:98 drift:5 sensor:28
+```
+
+The LED continues to blink. Reset the board to resume the blink logs.
 
 ## Setup on a new machine
 

@@ -16,6 +16,6 @@ black-pill-f411 = ["embassy-stm32/stm32f411ce"]
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
 cortex-m-rt.workspace = true
-embedded-hal.workspace = true
+embedded-hal-nb = "1.0"
 embassy-time.workspace = true
 embassy-stm32 = { version = "=0.6.0", features = ["time-driver-any"] }

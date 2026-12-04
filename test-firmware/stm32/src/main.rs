@@ -6,10 +6,10 @@ mod pattern;
 
 use embassy_stm32::{
     gpio::{Level, Output, Speed},
-    usart::{Config, UartTx},
+    usart::{Config, Uart},
 };
-use embassy_time::Delay;
-use embedded_hal::delay::DelayNs;
+use embassy_time::Instant;
+use embedded_hal_nb::serial::{Read, Write};
 
 #[cortex_m_rt::entry]
 fn main() -> ! {
@@ -39,22 +39,29 @@ fn main() -> ! {
     let mut config = Config::default();
     config.baudrate = pattern::BAUD;
     #[cfg(feature = "nucleo")]
-    let mut serial = UartTx::new_blocking(p.USART2, p.PA2, config).unwrap();
+    let serial = Uart::new_blocking(p.USART2, p.PA3, p.PA2, config).unwrap();
     #[cfg(not(feature = "nucleo"))]
-    let mut serial = UartTx::new_blocking(p.USART1, p.PA9, config).unwrap();
-    let mut delay = Delay;
-    let mut trace = pattern::Console::default();
+    let serial = Uart::new_blocking(p.USART1, p.PA10, p.PA9, config).unwrap();
+    let (mut tx, mut rx) = serial.split();
+    let mut now_ms = Instant::now().as_millis() as u32;
+    let mut fixture = pattern::Fixture::new(now_ms);
+    let mut commands = pattern::CommandReader::default();
+    let mut output = pattern::UartOutput::default();
     loop {
-        for (on_ms, off_ms) in pattern::PULSES {
-            led.set_level(on);
-            serial.blocking_write(trace.frame(true).as_bytes()).unwrap();
-            delay.delay_ms(on_ms);
-            led.set_level(off);
-            serial
-                .blocking_write(trace.frame(false).as_bytes())
-                .unwrap();
-            delay.delay_ms(off_ms);
+        now_ms = Instant::now().as_millis() as u32;
+        if let Ok(byte) = rx.read()
+            && commands.push(byte)
+        {
+            fixture.start_plotting(now_ms);
         }
+        let (led_on, frame) = fixture.update(now_ms);
+        if let Some(led_on) = led_on {
+            led.set_level(if led_on { on } else { off });
+        }
+        if let Some(frame) = frame {
+            output.queue(frame);
+        }
+        output.poll(|byte| tx.write(byte).is_ok());
     }
 }
 

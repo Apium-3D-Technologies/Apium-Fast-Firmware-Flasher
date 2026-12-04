@@ -36,53 +36,54 @@ fn main() -> ! {
 
     let mut touch = BootloaderTouch::default();
     let mut now_ms: u32 = 0;
-    let mut last_blink: u32 = 0;
-    let mut interval = 0;
-    let mut pulse = 0;
-    let mut led_on = false;
-    let mut pending = None;
-    let mut frame = pattern::Frame::EMPTY;
-    let mut trace = pattern::Console::default();
-    let mut uart_offset = 0usize;
+    let mut fixture = pattern::Fixture::new(now_ms);
+    let mut uart_commands = pattern::CommandReader::default();
+    let mut usb_commands = pattern::CommandReader::default();
+    let mut uart_output = pattern::UartOutput::default();
+    let mut usb_pending = None;
     let mut packet = [0u8; 64];
     loop {
         device.poll(&mut [&mut cdc]);
-        // Drain received packets so an open serial monitor cannot block USB polling.
-        let _ = cdc.read_packet(&mut packet);
         if systick.has_wrapped() {
             now_ms = now_ms.wrapping_add(1);
         }
-        if now_ms.wrapping_sub(last_blink) >= interval {
-            last_blink = now_ms;
-            led_on = !led_on;
-            hardware::write(PIOB + if led_on { 0x30 } else { 0x34 }, LED);
-            let (on_ms, off_ms) = pattern::PULSES[pulse];
-            interval = if led_on {
-                on_ms
-            } else {
-                pulse = (pulse + 1) % pattern::PULSES.len();
-                off_ms
-            };
-            frame = trace.frame(led_on);
-            uart_offset = 0;
-            pending = Some(());
-        }
-        let message = frame.as_bytes();
-        let remaining = hardware::console_send(&message[uart_offset..]);
-        uart_offset = message.len() - remaining.len();
-        if device.state() == UsbDeviceState::Configured {
-            if pending.is_some() && cdc.write_packet(message).is_ok() {
-                pending = None;
+        let configured = device.state() == UsbDeviceState::Configured;
+        if configured {
+            if let Ok(count) = cdc.read_packet(&mut packet) {
+                for &byte in &packet[..count] {
+                    if usb_commands.push(byte) {
+                        fixture.start_plotting(now_ms);
+                    }
+                }
             }
         } else {
-            pending = None;
+            usb_commands = pattern::CommandReader::default();
         }
-        if touch.update(
-            device.state() == UsbDeviceState::Configured,
-            cdc.line_coding().data_rate(),
-            cdc.dtr(),
-            now_ms,
-        ) && device.bus().control_idle()
+        if let Some(byte) = hardware::console_receive()
+            && uart_commands.push(byte)
+        {
+            fixture.start_plotting(now_ms);
+        }
+        let (led, frame) = fixture.update(now_ms);
+        if let Some(on) = led {
+            hardware::write(PIOB + if on { 0x30 } else { 0x34 }, LED);
+        }
+        if let Some(frame) = frame {
+            uart_output.queue(frame);
+            usb_pending = Some(frame);
+        }
+        uart_output.poll(hardware::console_send);
+        if configured {
+            if let Some(frame) = &usb_pending
+                && cdc.write_packet(frame.as_bytes()).is_ok()
+            {
+                usb_pending = None;
+            }
+        } else {
+            usb_pending = None;
+        }
+        if touch.update(configured, cdc.line_coding().data_rate(), cdc.dtr(), now_ms)
+            && device.bus().control_idle()
         {
             device.bus().detach();
             cortex_m::asm::delay(hardware::CORE_HZ / 100); // Let the host observe detach.

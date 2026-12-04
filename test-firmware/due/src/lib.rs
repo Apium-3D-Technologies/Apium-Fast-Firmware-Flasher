@@ -27,6 +27,9 @@ pub fn usb_device<'a, B: UsbBus>(bus: &'a UsbBusAllocator<B>, serial: &'a str) -
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
+#[path = "../../pattern.rs"]
+mod pattern;
+#[cfg(test)]
 mod usb;
 #[cfg(test)]
 mod usb_tests;

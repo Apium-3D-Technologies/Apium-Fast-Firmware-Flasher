@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-#![feature(asm_experimental_arch)]
+#![cfg_attr(feature = "atmega4809", feature(asm_experimental_arch))]
 
 #[path = "../../pattern.rs"]
 mod pattern;
@@ -22,27 +22,65 @@ const LED: (usize, usize, u8) = (0x27, 0x28, 1 << 7);
 #[cfg(any(feature = "pro-micro-16mhz", feature = "pro-micro-8mhz"))]
 const LED: (usize, usize, u8) = (0x2a, 0x2b, 1 << 5);
 
-fn delay_ms(duration: u32, clock_hz: u32) {
-    let cycles = (clock_hz / 4_000) as u16;
-    for _ in 0..duration {
-        unsafe {
-            core::arch::asm!(
-                "2:",
-                "sbiw {cycles}, 1",
-                "brne 2b",
-                cycles = inout(reg_iw) cycles => _,
-                options(nomem, nostack),
-            );
-        }
-    }
-}
-
 fn read(address: usize) -> u8 {
     unsafe { read_volatile(address as *const u8) }
 }
 
 fn write(address: usize, value: u8) {
     unsafe { write_volatile(address as *mut u8, value) };
+}
+
+#[cfg(not(feature = "atmega4809"))]
+mod timer {
+    use super::{read, write};
+
+    pub fn init(clock_hz: u32) {
+        // Timer1 in CTC mode, clock divided by 8. Write 16-bit registers high byte first.
+        let [low, high] = ((clock_hz / 8_000 - 1) as u16).to_le_bytes();
+        write(0x81, 0); // TCCR1B, stop clock.
+        write(0x80, 0); // TCCR1A.
+        write(0x85, 0); // TCNT1H.
+        write(0x84, 0); // TCNT1L.
+        write(0x89, high); // OCR1AH.
+        write(0x88, low); // OCR1AL.
+        write(0x36, 1 << 1); // Clear OCF1A in TIFR1.
+        write(0x81, (1 << 3) | (1 << 1)); // WGM12 | CS11.
+    }
+
+    pub fn tick() -> bool {
+        if read(0x36) & (1 << 1) == 0 {
+            return false;
+        }
+        write(0x36, 1 << 1);
+        true
+    }
+}
+
+#[cfg(feature = "atmega4809")]
+mod timer {
+    use super::{read, write};
+
+    pub fn init(clock_hz: u32) {
+        // TCA0 in normal 16-bit mode, clock divided by 16. Write low byte first.
+        let [low, high] = ((clock_hz / 16_000 - 1) as u16).to_le_bytes();
+        write(0x0a00, 0); // CTRLA, stop clock.
+        write(0x0a03, 0); // CTRLD, single mode.
+        write(0x0a01, 0); // CTRLB, normal waveform mode.
+        write(0x0a20, 0); // CNTL.
+        write(0x0a21, 0); // CNTH.
+        write(0x0a26, low); // PERL.
+        write(0x0a27, high); // PERH.
+        write(0x0a0b, 1); // Clear OVF in INTFLAGS.
+        write(0x0a00, (4 << 1) | 1); // DIV16 | ENABLE.
+    }
+
+    pub fn tick() -> bool {
+        if read(0x0a0b) & 1 == 0 {
+            return false;
+        }
+        write(0x0a0b, 1);
+        true
+    }
 }
 
 #[cfg(not(feature = "atmega4809"))]
@@ -68,15 +106,20 @@ mod console {
         write(BASE + 5, (ubrr >> 8) as u8);
         write(BASE + 4, ubrr as u8);
         write(BASE + 2, 0x06); // 8N1.
-        write(BASE + 1, 1 << 3); // Enable TX.
+        write(BASE + 1, (1 << 4) | (1 << 3)); // Enable RX and TX.
         hz
     }
 
-    pub fn send(bytes: &[u8]) {
-        for &byte in bytes {
-            while read(BASE) & (1 << 5) == 0 {}
-            write(BASE + 6, byte);
+    pub fn receive() -> Option<u8> {
+        (read(BASE) & (1 << 7) != 0).then(|| read(BASE + 6))
+    }
+
+    pub fn send(byte: u8) -> bool {
+        if read(BASE) & (1 << 5) == 0 {
+            return false;
         }
+        write(BASE + 6, byte);
+        true
     }
 }
 
@@ -101,23 +144,29 @@ mod console {
         } else {
             16_000_000
         };
-        // USART3 ALT1 on PB4 is wired to the Nano Every USB bridge.
+        // USART3 ALT1 on PB4/PB5 is wired to the Nano Every USB bridge.
         write(0x05e2, (read(0x05e2) & !0xc0) | 0x40);
         write(0x0425, 1 << 4); // Idle high before enabling the output.
         write(0x0421, 1 << 4);
+        write(0x0422, 1 << 5); // RX pin as input.
         let baud = ((4 * hz + pattern::BAUD / 2) / pattern::BAUD) as u16;
         write(0x0868, baud as u8);
         write(0x0869, (baud >> 8) as u8);
         write(0x0867, 0x03); // 8N1.
-        write(0x0866, 1 << 6); // Enable TX.
+        write(0x0866, (1 << 7) | (1 << 6)); // Enable RX and TX.
         hz
     }
 
-    pub fn send(bytes: &[u8]) {
-        for &byte in bytes {
-            while read(0x0864) & (1 << 5) == 0 {}
-            write(0x0862, byte);
+    pub fn receive() -> Option<u8> {
+        (read(0x0864) & (1 << 7) != 0).then(|| read(0x0860))
+    }
+
+    pub fn send(byte: u8) -> bool {
+        if read(0x0864) & (1 << 5) == 0 {
+            return false;
         }
+        write(0x0862, byte);
+        true
     }
 }
 
@@ -139,16 +188,28 @@ pub extern "C" fn main() -> ! {
     };
     set_led(false);
     write(direction, read(direction) | mask);
-    let mut trace = pattern::Console::default();
+    timer::init(clock_hz);
+    let mut now_ms = 0u32;
+    let mut fixture = pattern::Fixture::new(now_ms);
+    let mut commands = pattern::CommandReader::default();
+    let mut output = pattern::UartOutput::default();
     loop {
-        for (on_ms, off_ms) in pattern::PULSES {
-            set_led(true);
-            console::send(trace.frame(true).as_bytes());
-            delay_ms(on_ms, clock_hz);
-            set_led(false);
-            console::send(trace.frame(false).as_bytes());
-            delay_ms(off_ms, clock_hz);
+        if let Some(byte) = console::receive()
+            && commands.push(byte)
+        {
+            fixture.start_plotting(now_ms);
         }
+        if timer::tick() {
+            now_ms = now_ms.wrapping_add(1);
+            let (led, frame) = fixture.update(now_ms);
+            if let Some(on) = led {
+                set_led(on);
+            }
+            if let Some(frame) = frame {
+                output.queue(frame);
+            }
+        }
+        output.poll(console::send);
     }
 }
 

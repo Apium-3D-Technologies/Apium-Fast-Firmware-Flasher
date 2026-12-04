@@ -78,23 +78,25 @@ pub fn init() {
 
 pub fn console_init(baud: u32) {
     write(PMC + 0x10, (1 << 8) | (1 << 11)); // UART and PIOA clocks.
-    let tx = 1 << 9; // PA9, peripheral A, connected to the Programming USB bridge.
-    write(PIOA + 0x70, read(PIOA + 0x70) & !tx);
-    write(PIOA + 0x04, tx);
-    write(UART, (1 << 3) | (1 << 7)); // Reset and disable TX while configuring it.
+    let pins = (1 << 8) | (1 << 9); // PA8/PA9, peripheral A, to the Programming USB bridge.
+    write(PIOA + 0x70, read(PIOA + 0x70) & !pins);
+    write(PIOA + 0x04, pins);
+    write(UART, (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7)); // Reset and disable RX/TX.
     write(UART + 0x04, 4 << 9); // No parity, normal mode.
     write(UART + 0x20, (CORE_HZ + 8 * baud) / (16 * baud));
-    write(UART, 1 << 6); // Enable TX.
+    write(UART, (1 << 4) | (1 << 6)); // Enable RX and TX.
 }
 
-pub fn console_send(bytes: &[u8]) -> &[u8] {
-    if let Some((&byte, rest)) = bytes.split_first()
-        && read(UART + 0x14) & (1 << 1) != 0
-    {
-        write(UART + 0x1c, byte.into());
-        return rest;
+pub fn console_receive() -> Option<u8> {
+    (read(UART + 0x14) & 1 != 0).then(|| read(UART + 0x18) as u8)
+}
+
+pub fn console_send(byte: u8) -> bool {
+    if read(UART + 0x14) & (1 << 1) == 0 {
+        return false;
     }
-    bytes
+    write(UART + 0x1c, byte.into());
+    true
 }
 
 // STUI temporarily maps the unique ID over flash bank 0. The entire function,

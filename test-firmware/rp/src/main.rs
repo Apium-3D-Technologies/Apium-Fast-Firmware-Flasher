@@ -7,12 +7,31 @@ mod usb;
 
 #[cfg(not(feature = "skr-pico"))]
 use embassy_rp::gpio::{Level, Output};
-use embassy_time::Timer;
+use embassy_time::{Duration, Instant, Ticker};
 
 #[cfg(any(feature = "pico-2", feature = "pico-2-w"))]
 #[unsafe(link_section = ".start_block")]
 #[used]
 static IMAGE_DEF: embassy_rp::block::ImageDef = embassy_rp::block::ImageDef::secure_exe();
+
+async fn run_fixture(console: &usb::Console, mut set_led: impl AsyncFnMut(bool)) -> ! {
+    let mut fixture = pattern::Fixture::new(Instant::now().as_millis() as u32);
+    let mut ticker = Ticker::every(Duration::from_millis(1));
+    loop {
+        let now_ms = Instant::now().as_millis() as u32;
+        if console.start_plotting.take() {
+            fixture.start_plotting(now_ms);
+        }
+        let (led, frame) = fixture.update(now_ms);
+        if let Some(on) = led {
+            set_led(on).await;
+        }
+        if frame.is_some() {
+            console.output.set(frame);
+        }
+        ticker.next().await;
+    }
+}
 
 #[cfg(not(feature = "skr-pico"))]
 #[cortex_m_rt::entry]
@@ -26,19 +45,13 @@ fn main() -> ! {
     let pin = p.PIN_6;
     let mut led = Output::new(pin, Level::Low);
     let console = usb::Console::default();
-    usb::run(p.USB, &console, async {
-        let mut trace = pattern::Console::default();
-        loop {
-            for (on_ms, off_ms) in pattern::PULSES {
-                led.set_high();
-                console.set(Some(trace.frame(true)));
-                Timer::after_millis(on_ms.into()).await;
-                led.set_low();
-                console.set(Some(trace.frame(false)));
-                Timer::after_millis(off_ms.into()).await;
-            }
-        }
-    })
+    usb::run(
+        p.USB,
+        &console,
+        run_fixture(&console, async |on| {
+            led.set_level(if on { Level::High } else { Level::Low });
+        }),
+    )
 }
 
 #[cfg(feature = "skr-pico")]
@@ -67,19 +80,13 @@ fn main() -> ! {
         &program,
     );
     let console = usb::Console::default();
-    usb::run(p.USB, &console, async {
-        let mut trace = pattern::Console::default();
-        loop {
-            for (on_ms, off_ms) in pattern::PULSES {
-                led.write(&[RGB8::new(12, 0, 0)]).await;
-                console.set(Some(trace.frame(true)));
-                Timer::after_millis(on_ms.into()).await;
-                led.write(&[RGB8::new(0, 0, 0)]).await;
-                console.set(Some(trace.frame(false)));
-                Timer::after_millis(off_ms.into()).await;
-            }
-        }
-    })
+    usb::run(
+        p.USB,
+        &console,
+        run_fixture(&console, async |on| {
+            led.write(&[RGB8::new(if on { 12 } else { 0 }, 0, 0)]).await;
+        }),
+    )
 }
 
 #[panic_handler]
