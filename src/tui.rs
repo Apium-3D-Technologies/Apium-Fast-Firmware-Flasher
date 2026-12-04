@@ -22,8 +22,10 @@ use ratatui::{
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    text::{Line, Span, Text},
+    widgets::{
+        Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
+    },
 };
 
 use crate::{
@@ -52,6 +54,7 @@ use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, 
 const ACCENT: Color = Color::Rgb(0xBA, 0x07, 0x13);
 const ON_ACCENT: Color = Color::White;
 const BAR_BACKGROUND: Color = ACCENT;
+const BAR_SIDE_PADDING: u16 = 1;
 const ACTION_KEY: Color = Color::Rgb(255, 209, 102);
 const ENTER_CONFIRM: &str = "Press [ENTER] to confirm";
 const ENTER_CONTINUE: &str = "Press [ENTER] to continue";
@@ -2193,11 +2196,13 @@ impl App {
         };
         let full = home::ITEMS[index];
         let side_width = (VERSION.len() + 2).max(DISPLAY_NAME.len() + 1);
-        Some(if full.len() + 4 + 2 * side_width <= usize::from(width) {
-            full
-        } else {
-            home::COMPACT_ITEMS[index]
-        })
+        Some(
+            if full.len() + 4 + 2 * side_width <= usize::from(bar_content_width(width)) {
+                full
+            } else {
+                home::COMPACT_ITEMS[index]
+            },
+        )
     }
 
     fn render(&self, frame: &mut Frame<'_>) {
@@ -2218,7 +2223,8 @@ impl App {
                 Vec::new()
             };
             let shortcut_width = keys.first().map_or(self.quit_shortcut(), |key| *key).len() as u16;
-            let show_shortcuts = area.width >= shortcut_width && area.height >= 2;
+            let show_shortcuts =
+                bar_content_width(area.width) >= shortcut_width && area.height >= 2;
             let [header, message, _, footer] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Min(0),
@@ -2832,9 +2838,11 @@ impl App {
     }
 }
 
-fn render_header(frame: &mut Frame<'_>, area: Rect, mode: Option<&str>) {
+fn render_header(frame: &mut Frame<'_>, bar_area: Rect, mode: Option<&str>) {
     let style = Style::new().fg(ON_ACCENT).bg(BAR_BACKGROUND).bold();
-    frame.render_widget(Block::default().style(style), area);
+    let bar = bar_block().style(style);
+    let area = bar.inner(bar_area);
+    frame.render_widget(bar, bar_area);
     let version = format!("v{VERSION}");
     let title_width = DISPLAY_NAME.len() as u16;
     let version_width = if area.width > title_width + version.len() as u16 {
@@ -2876,12 +2884,22 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, mode: Option<&str>) {
     }
 }
 
-fn shortcut_bar(lines: Vec<Line<'static>>) -> Paragraph<'static> {
-    Paragraph::new(lines).style(Style::new().fg(ON_ACCENT).bg(BAR_BACKGROUND))
+fn bar_content_width(width: u16) -> u16 {
+    width.saturating_sub(2 * BAR_SIDE_PADDING)
+}
+
+fn bar_block() -> Block<'static> {
+    Block::default()
+        .style(Style::new().fg(ON_ACCENT).bg(BAR_BACKGROUND))
+        .padding(Padding::horizontal(BAR_SIDE_PADDING))
+}
+
+fn shortcut_bar<'a>(content: impl Into<Text<'a>>) -> Paragraph<'a> {
+    Paragraph::new(content).block(bar_block())
 }
 
 fn shortcut_lines(shortcuts: &[&str], width: u16, quit: &str, help: bool) -> Vec<Line<'static>> {
-    let width = usize::from(width);
+    let width = usize::from(bar_content_width(width));
     let right = if help && HELP_SHORTCUT.len() + 2 + quit.len() <= width {
         format!("{HELP_SHORTCUT}  {quit}")
     } else {
@@ -3378,6 +3396,8 @@ mod tests {
             (40, 15),
             (22, 8),
             (3, 1),
+            (2, 2),
+            (1, 1),
         ] {
             let (sender, _) = mpsc::channel();
             let mut app = App::new(sender);
@@ -3418,13 +3438,13 @@ mod tests {
                         cell.symbol() == " " && cell.bg == Color::Reset
                     }));
                     assert_eq!(
-                        first.starts_with("[ESC]"),
+                        first.starts_with(" [ESC]"),
                         !matches!(screen, Screen::Home | Screen::Upload)
                     );
                     let last = (0..columns)
                         .map(|column| buffer[(column, rows - 1)].symbol())
                         .collect::<String>();
-                    assert!(last.ends_with(app.quit_shortcut()));
+                    assert!(last.ends_with(&format!("{} ", app.quit_shortcut())));
                     assert_eq!(last.contains(HELP_SHORTCUT), app.help_available());
                     for shortcut in app.shortcuts() {
                         assert!((footer_start..rows).any(|row| {
@@ -3501,9 +3521,12 @@ mod tests {
             let top = (0..columns)
                 .map(|column| buffer[(column, 0)].symbol())
                 .collect::<String>();
-            assert!(top.starts_with(DISPLAY_NAME));
-            if columns > 3 {
-                assert!(top.ends_with(&format!("v{VERSION}")));
+            let content_width = usize::from(bar_content_width(columns));
+            let name = DISPLAY_NAME.chars().take(content_width).collect::<String>();
+            assert!(top.starts_with(&format!(" {name}")));
+            assert!(top.ends_with(' '));
+            if content_width > DISPLAY_NAME.len() + VERSION.len() + 1 {
+                assert!(top.ends_with(&format!("v{VERSION} ")));
             }
             assert!(
                 (0..columns).all(|column| buffer[(column, 0)].bg == BAR_BACKGROUND
@@ -3514,7 +3537,7 @@ mod tests {
                     .map(|column| buffer[(column, rows - 1)].symbol())
                     .collect::<String>();
                 assert!(!footer.contains("[ESC]"));
-                assert!(footer.ends_with(QUIT_SHORTCUT));
+                assert!(footer.ends_with(&format!("{QUIT_SHORTCUT} ")));
                 assert!(!footer.contains(HELP_SHORTCUT));
                 assert_eq!(buffer[(columns - 1, rows - 1)].bg, BAR_BACKGROUND);
                 assert_eq!(buffer[(0, rows - 1)].fg, ON_ACCENT);
@@ -3522,8 +3545,12 @@ mod tests {
                 app.set_screen(Screen::Devices);
                 terminal.draw(|frame| app.render(frame))?;
                 let buffer = terminal.backend().buffer();
+                let footer_rows = (1..rows)
+                    .rev()
+                    .take_while(|&row| buffer[(0, row)].bg == BAR_BACKGROUND)
+                    .collect::<Vec<_>>();
                 for shortcut in app.shortcuts() {
-                    assert!((rows - 3..rows).any(|row| {
+                    assert!(footer_rows.iter().any(|&row| {
                         (0..columns)
                             .map(|column| buffer[(column, row)].symbol())
                             .collect::<String>()
@@ -3648,7 +3675,12 @@ mod tests {
                     Terminal::new(ratatui::backend::TestBackend::new(width, 25)).unwrap();
                 terminal.draw(|frame| app.render(frame)).unwrap();
                 let buffer = terminal.backend().buffer();
-                let mode = format!("> {mode} <");
+                let expected = if width == 40 && index == home::RENAME {
+                    home::COMPACT_ITEMS[index]
+                } else {
+                    mode
+                };
+                let mode = format!("> {expected} <");
                 let start = (width - mode.len() as u16) / 2;
                 let title = (start..start + mode.len() as u16)
                     .map(|column| buffer[(column, 0)].symbol())
@@ -3832,6 +3864,12 @@ mod tests {
                 .iter()
                 .all(|cell| cell.fg == ON_ACCENT && cell.bg == BAR_BACKGROUND)
         );
+        for row in 0..height {
+            assert_eq!(buffer[(0, row)].symbol(), " ");
+            assert_eq!(buffer[(width - 1, row)].symbol(), " ");
+        }
+        assert_eq!(buffer[(1, 0)].symbol(), "[");
+        assert_eq!(buffer[(width - 2, height - 1)].symbol(), "t");
         Ok(())
     }
 
@@ -3917,7 +3955,13 @@ mod tests {
             let result = snapshot(&terminal);
             assert!(result.contains("14336 B"));
             assert!(result.contains("Verified"));
-            assert!(result.lines().last().unwrap().ends_with(QUIT_SHORTCUT));
+            assert!(
+                result
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .ends_with(&format!("{QUIT_SHORTCUT} "))
+            );
             println!("{result}");
         }
         Ok(())
@@ -4097,7 +4141,7 @@ mod command_center_tests {
                 let last = (0..width)
                     .map(|x| buffer[(x, height - 1)].symbol())
                     .collect::<String>();
-                assert!(last.ends_with(app.quit_shortcut()));
+                assert!(last.ends_with(&format!("{} ", app.quit_shortcut())));
             }
         }
     }

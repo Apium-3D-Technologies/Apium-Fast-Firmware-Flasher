@@ -710,13 +710,36 @@ impl App {
                 status,
             );
         }
-        frame.render_widget(Paragraph::new(keys).wrap(Wrap { trim: true }), footer);
+        frame.render_widget(shortcut_bar(keys).wrap(Wrap { trim: true }), footer);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_wizard_keeps_red_margins_on_both_bars() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.set_screen(Screen::Devices);
+        app.can_wizard = Some(Wizard::default());
+        let width = 80;
+        let height = 20;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let buffer = terminal.backend().buffer();
+        for row in [0, height - 2, height - 1] {
+            for column in [0, width - 1] {
+                let cell = &buffer[(column, row)];
+                assert_eq!(cell.symbol(), " ");
+                assert_eq!(cell.bg, BAR_BACKGROUND);
+            }
+        }
+        assert_eq!(buffer[(1, 0)].symbol(), "F");
+        assert_eq!(buffer[(1, height - 1)].symbol(), "[");
+        Ok(())
+    }
 
     #[test]
     fn choosing_can_opens_the_existing_file_browser_and_keeps_review_explicit() -> Result<()> {
