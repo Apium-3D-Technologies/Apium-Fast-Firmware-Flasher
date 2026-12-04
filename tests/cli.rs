@@ -3,6 +3,84 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+fn new_board_profiles_preflight_images_at_the_documented_application_addresses()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let flash = |board: &str, path: &str| {
+        Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(directory.path())
+            .args([
+                "flash",
+                board,
+                path,
+                "--dry-run",
+                "--json",
+                "--allow-unverified",
+            ])
+            .output()
+    };
+    for (board, protocol, start) in [
+        ("arduino-uno-r4-minima", "arduino-dfu", 0x4000_u32),
+        ("btt-skr-mini-e3-v3.0", "swd", 0x0800_2000),
+        ("btt-ebb36-42-v1.2-rom", "stm32-dfu", 0x0800_0000),
+        ("btt-ebb36-42-v1.2-katapult", "stm32-dfu", 0x0800_2000),
+        ("btt-octopus-pro-f429", "stm32-dfu", 0x0800_8000),
+        ("btt-octopus-pro-h723", "stm32-dfu", 0x0802_0000),
+        ("btt-manta-m8p-v2.0", "stm32-dfu", 0x0802_0000),
+    ] {
+        let mut data = [0; 256];
+        data[..4].copy_from_slice(&0x2000_8000_u32.to_le_bytes());
+        data[4..8].copy_from_slice(&(start + 9).to_le_bytes());
+        std::fs::write(directory.path().join("app.bin"), data)?;
+        let output = flash(board, "app.bin")?;
+        assert!(
+            output.status.success(),
+            "{board}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout)?;
+        let report = &value["result"];
+        assert_eq!(report["protocol"], protocol);
+        assert_eq!(report["write_ranges"][0]["start"], start);
+        assert_eq!(report["erase_ranges"][0]["start"], start);
+    }
+
+    for (board, family, start) in [
+        ("adafruit-feather-m0-express", 0x68ed_2b88_u32, 0x2000_u32),
+        ("adafruit-feather-m4-express", 0x5511_4460, 0x4000),
+        ("adafruit-feather-nrf52840-express", 0xada5_2840, 0x26000),
+    ] {
+        let mut uf2 = [0u8; 512];
+        for (index, word) in [
+            0x0a32_4655_u32,
+            0x9e5d_5157,
+            0x2000,
+            start,
+            256,
+            0,
+            1,
+            family,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            uf2[index * 4..(index + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        uf2[508..].copy_from_slice(&0x0ab1_6f30_u32.to_le_bytes());
+        std::fs::write(directory.path().join("app.uf2"), uf2)?;
+        let output = flash(board, "app.uf2")?;
+        assert!(
+            output.status.success(),
+            "{board}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(value["result"]["write_ranges"][0]["start"], start);
+    }
+    Ok(())
+}
+
+#[test]
 #[cfg(windows)]
 fn serial_touch_worker_returns_errors_without_starting_background_maintenance() {
     let directory = tempfile::tempdir().unwrap();

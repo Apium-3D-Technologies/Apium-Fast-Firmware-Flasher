@@ -623,8 +623,9 @@ fn target_failure(error: anyhow::Error) -> Failure {
 }
 
 fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
-    let pico_flash =
-        plan.erase_only.is_none() && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
+    let pico_flash = plan.erase_only.is_none()
+        && plan.board.supports(Protocol::Picoboot)
+        && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
     let is_boot_volume = matches!(
         plan.protocol,
         Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu

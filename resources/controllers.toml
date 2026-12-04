@@ -250,3 +250,33 @@ flash_size = 33554432
 architecture = "esp"
 alignment = 4
 erase_size = 4096
+
+[[controller]]
+id = "samd21g18a"
+flash_start = 0
+flash_size = 0x40000
+architecture = "arm"
+alignment = 256
+erase_size = 256
+ram_start = 0x20000000
+ram_size = 0x8000
+
+[[controller]]
+id = "samd51j19a"
+flash_start = 0
+flash_size = 0x80000
+architecture = "arm"
+alignment = 256
+erase_size = 8192
+ram_start = 0x20000000
+ram_size = 0x30000
+
+[[controller]]
+id = "nrf52840"
+flash_start = 0
+flash_size = 0x100000
+architecture = "arm"
+alignment = 256
+erase_size = 4096
+ram_start = 0x20000000
+ram_size = 0x40000

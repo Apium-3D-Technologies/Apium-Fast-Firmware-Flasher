@@ -95,6 +95,7 @@ pub struct Board {
     pub flash_start: u32,
     pub flash_end: u32,
     pub family: Option<u32>,
+    pub uf2_board_id: Option<String>,
     pub chip_id: Option<u16>,
     pub elf_machine: Option<u16>,
     #[serde(default)]

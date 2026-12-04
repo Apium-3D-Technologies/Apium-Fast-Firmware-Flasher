@@ -6,6 +6,10 @@ use super::{Job, Prepared, Stage, Verification};
 use crate::devices::{self, Device};
 
 pub(super) fn check_automatic_ranges(plan: &Prepared) -> Result<()> {
+    if !plan.board.supports(crate::boards::Protocol::Picoboot) {
+        // The general planner already bounds all touched erase units to application flash.
+        return Ok(());
+    }
     for segment in &plan.firmware.segments {
         let start = segment.address & !4095;
         let end = u64::from(segment.end()?).next_multiple_of(4096);
@@ -61,7 +65,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             Some(written as f64 / bytes.len() as f64),
         );
     }
-    file.sync_all().context("Could not confirm the UF2 flush; upload result is unknown. Re-enter BOOTSEL before retrying")?;
+    file.sync_all().context("Could not confirm the UF2 flush; upload result is unknown. Re-enter the bootloader before retrying")?;
     job.evidence.restart_requested = true;
     job.emit(
         Stage::Restarting,

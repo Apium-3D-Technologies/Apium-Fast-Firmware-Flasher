@@ -971,7 +971,18 @@ pub fn volume_mcu(path: &Path) -> Option<&'static str> {
         .read_to_string(&mut text)
         .ok()?;
     let text = text.to_ascii_lowercase();
-    if text.contains("rp2350") || text.contains("pico 2") {
+    let board_id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("board-id:").map(str::trim));
+    if let Some(board) = boards::all().iter().find(|board| {
+        board
+            .uf2_board_id
+            .as_deref()
+            .zip(board_id)
+            .is_some_and(|(expected, detected)| expected.eq_ignore_ascii_case(detected))
+    }) {
+        Some(&board.mcu)
+    } else if text.contains("rp2350") || text.contains("pico 2") {
         Some("rp2350")
     } else if text.contains("rpi-rp2")
         || text.contains("rp2040")
@@ -981,6 +992,21 @@ pub fn volume_mcu(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+#[cfg(test)]
+#[test]
+fn feather_volume_requires_a_known_uf2_board_id() -> Result<()> {
+    let mount = tempfile::tempdir()?;
+    let info = mount.path().join("INFO_UF2.TXT");
+    fs::write(&info, "Model: Feather M4\r\nBoard-ID: SAMD51J19A-other\r\n")?;
+    assert_eq!(volume_mcu(mount.path()), None);
+    fs::write(
+        &info,
+        "Model: Feather M4\r\nBoard-ID: SAMD51J19A-FeatherM4-v0\r\n",
+    )?;
+    assert_eq!(volume_mcu(mount.path()), Some("samd51j19a"));
+    Ok(())
 }
 
 pub fn by_id<'a>(devices: &'a [Device], id: &str) -> Result<&'a Device> {

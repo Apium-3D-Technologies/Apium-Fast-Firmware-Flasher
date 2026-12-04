@@ -255,6 +255,9 @@ pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
             .and_then(|family| match family {
                 0xe48b_ff56 => Some("rp2040"),
                 0xe48b_ff59..=0xe48b_ff5b => Some("rp2350"),
+                0x68ed_2b88 => Some("samd21g18a"),
+                0x5511_4460 => Some("samd51j19a"),
+                0xada5_2840 => Some("nrf52840"),
                 _ => None,
             })
             .map(str::to_owned));
@@ -572,7 +575,7 @@ fn uf2_segments(bytes: &[u8], board: &Board) -> Result<Vec<Segment>> {
             let length = field(16) as usize;
             ensure!(
                 length == 256 && address.is_multiple_of(256),
-                "Pico UF2 blocks require a 256-byte aligned flash page."
+                "UF2 blocks require a 256-byte aligned flash page."
             );
             segments.push(Segment {
                 address,
@@ -739,7 +742,7 @@ fn validate_arm_attributes(bytes: &[u8], mcu: &str) -> Result<()> {
         );
     }
     if let Some(arch) = architecture {
-        let compatible = if mcu == "rp2040" || mcu.starts_with("stm32g0") {
+        let compatible = if mcu == "rp2040" || mcu == "samd21g18a" || mcu.starts_with("stm32g0") {
             matches!(arch, 0..=6 | 11 | 12)
         } else if mcu == "sam3x8e" || mcu.starts_with("stm32f103") {
             matches!(arch, 0..=6 | 10 | 11 | 12)
@@ -753,7 +756,7 @@ fn validate_arm_attributes(bytes: &[u8], mcu: &str) -> Result<()> {
             "ELF ARM instruction set is incompatible with {mcu}"
         );
     }
-    if matches!(mcu, "rp2040" | "sam3x8e")
+    if matches!(mcu, "rp2040" | "sam3x8e" | "samd21g18a")
         || mcu.starts_with("stm32f103")
         || mcu.starts_with("stm32g0")
     {

@@ -72,9 +72,11 @@ impl FlashCheck {
             warnings: if plan.protocol == Protocol::AvrProgrammer {
                 vec!["Chip erase removes the bootloader and may erase EEPROM according to existing fuse settings".into(),
                     "Existing boot and clock fuses remain; an application-only image may require a reviewed fuse configuration to boot".into()]
-            } else if plan.protocol == Protocol::Uf2 {
+            } else if plan.protocol == Protocol::Uf2 && plan.board.supports(Protocol::Picoboot) {
                 vec!["UF2 drive transport provides no flash readback or application-start confirmation".into(),
                     "Unwritten pages in each touched 4 KiB sector are not preserved by the ROM UF2 loader".into()]
+            } else if plan.protocol == Protocol::Uf2 {
+                vec!["UF2 drive transport provides no flash readback or application-start confirmation".into()]
             } else if plan.protocol == Protocol::Picoboot {
                 vec![
                     "Flash capacity is not independently measured; select the exact board profile"

@@ -19,6 +19,7 @@ fff info --device DEVICE_ID --json
 | STM32 | BTT SKR Mini E3 v3.0, EBB36/42 v1.2, Octopus Pro F429/H723, Manta M8P v2.0 | SWD for SKR Mini E3 and ROM USB DFU for the other boards · BIN, HEX, ELF |
 | ESP | ESP8266, ESP32, S2, S3, C3, C5, C6, H2, P4 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
+| SAMD21 / SAMD51 / nRF52840 | Adafruit Feather M0 Express, Feather M4 Express, Feather nRF52840 Express (S140 v6) | UF2 bootloader drive · UF2 |
 
 - Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `fff boards <id>`.
 - Due uploads clear both flash banks as part of the flash command. A separate erase still requires confirmation.
@@ -27,5 +28,6 @@ fff info --device DEVICE_ID --json
 - External AVR full erase removes flash bootloaders. EEPROM handling depends on existing fuses.
 - The new BTT profiles, Uno R4 Minima, ESP32-C5 and ESP32-P4 still need hardware validation. Choose the exact MCU, board revision and bootloader layout. EBB ROM DFU profiles cover firmware linked at flash base or after an existing 8 KiB Katapult. The update runs through USB ROM DFU.
 - On the Uno R4 Minima, double-tap RESET to enter Arduino DFU and run `fff flash arduino-uno-r4-minima sketch.bin --allow-unverified`. Arduino DFU finishes the write by restarting the board. Readback is available through `fff extract` when the bootloader advertises DFU upload. On Windows, the DFU interface needs WinUSB access.
+- The Adafruit Feather profiles need hardware validation. Double-tap RESET to mount the UF2 drive and use `fff flash BOARD sketch.uf2 --allow-unverified`. FFF checks the bootloader identity, UF2 family and application bounds.
 
 [Recovery](../resources/help/recovery.md) · [Hardware validation](../resources/package/hardware-validation.md)

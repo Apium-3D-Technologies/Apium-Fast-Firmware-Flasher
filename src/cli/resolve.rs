@@ -16,10 +16,11 @@ pub(super) fn flash_target(
     let uf2 = source.as_ref().is_some_and(crate::firmware::is_uf2);
     let pico_upload = source.is_some()
         && explicit.is_some_and(|board| {
-            matches!(
-                crate::detection::transport(board, None, settings.protocol),
-                Protocol::Picoboot | Protocol::Uf2
-            )
+            board.supports(Protocol::Picoboot)
+                && matches!(
+                    crate::detection::transport(board, None, settings.protocol),
+                    Protocol::Picoboot | Protocol::Uf2
+                )
         });
     let selected = manual_selection(&args.selector, snapshot, explicit)?;
     let selected = if let Some(selected) = selected {

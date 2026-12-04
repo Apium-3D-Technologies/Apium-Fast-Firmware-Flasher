@@ -508,6 +508,48 @@ elf_machine = 40
 reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html"
 
 [[board]]
+id = "adafruit-feather-m0-express"
+name = "Adafruit Feather M0 Express (SAMD21G18A)"
+mcu = "samd21g18a"
+protocol = "uf2"
+reset = "manual"
+instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume."
+boot_usb = [{ vid = 0x239a, pid = 0x0015 }]
+family = 0x68ed2b88
+uf2_board_id = "SAMD21G18A-Feather-v0"
+flash_start = 0x2000
+flash_end = 0x40000
+reference = "https://github.com/adafruit/uf2-samdx1/blob/master/boards/feather_m0/board_config.h"
+
+[[board]]
+id = "adafruit-feather-m4-express"
+name = "Adafruit Feather M4 Express (SAMD51J19A)"
+mcu = "samd51j19a"
+protocol = "uf2"
+reset = "manual"
+instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume."
+boot_usb = [{ vid = 0x239a, pid = 0x0022 }]
+family = 0x55114460
+uf2_board_id = "SAMD51J19A-FeatherM4-v0"
+flash_start = 0x4000
+flash_end = 0x80000
+reference = "https://github.com/adafruit/uf2-samdx1/blob/master/boards/feather_m4/board_config.h"
+
+[[board]]
+id = "adafruit-feather-nrf52840-express"
+name = "Adafruit Feather nRF52840 Express (S140 v6)"
+mcu = "nrf52840"
+protocol = "uf2"
+reset = "manual"
+instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume. Use an application linked for S140 v6 at 0x26000."
+boot_usb = [{ vid = 0x239a, pid = 0x0029 }]
+family = 0xada52840
+uf2_board_id = "nRF52840-Feather-revE"
+flash_start = 0x26000
+flash_end = 0xed000
+reference = "https://github.com/adafruit/Adafruit_nRF52_Arduino/blob/master/cores/nRF5/linker/nrf52840_s140_v6.ld"
+
+[[board]]
 id = "arduino-leonardo"
 name = "Arduino Leonardo"
 mcu = "atmega32u4"
