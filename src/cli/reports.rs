@@ -18,23 +18,22 @@ use super::terminal::{self, TITLE};
 const DEVICE_COLUMNS: [&str; 4] = ["Device ID", "Device", "Endpoint", "Board profile"];
 
 pub(super) fn devices(devices: &[&Device], aliases: &Aliases, concise: bool) -> String {
+    if devices.is_empty() {
+        return "No firmware targets detected.".into();
+    }
     if concise {
-        return if devices.is_empty() {
-            "No firmware targets detected.".into()
-        } else {
-            devices
-                .iter()
-                .map(|device| {
-                    [
-                        clean_cell(&device.id),
-                        clean_cell(&display_cell(device.board_candidates.join(", "))),
-                        clean_cell(&endpoints(device)),
-                    ]
-                    .join("\t")
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        return devices
+            .iter()
+            .map(|device| {
+                [
+                    clean_cell(&device.id),
+                    clean_cell(&display_cell(device.board_candidates.join(", "))),
+                    clean_cell(&endpoints(device)),
+                ]
+                .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     let rows = devices
         .iter()
@@ -64,9 +63,6 @@ pub(super) fn devices(devices: &[&Device], aliases: &Aliases, concise: bool) -> 
         })
         .collect::<Vec<_>>();
     let mut text = table(DEVICE_COLUMNS, rows);
-    if devices.is_empty() {
-        text.push_str("\nNo firmware targets detected.");
-    }
     for device in devices {
         for issue in &device.access {
             let _ = write!(
@@ -464,6 +460,17 @@ mod tests {
     fn narrow_tables_wrap_prose_at_words_and_keep_long_identifiers() {
         assert_eq!(wrap_cell("Isolate the loads", 10), ["Isolate", "the loads"]);
         assert_eq!(wrap_cell("serial:COM30", 8).concat(), "serial:COM30");
+    }
+
+    #[test]
+    fn empty_device_list_shows_only_the_status_message() {
+        let aliases = Aliases::default();
+        for concise in [false, true] {
+            assert_eq!(
+                devices(&[], &aliases, concise),
+                "No firmware targets detected."
+            );
+        }
     }
 
     #[test]
