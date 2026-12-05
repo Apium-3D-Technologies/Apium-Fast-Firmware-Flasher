@@ -19,7 +19,7 @@ use object::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION};
+use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION, checksum};
 
 #[path = "xtask/blink.rs"]
 mod blink;
@@ -412,29 +412,26 @@ impl Workspace {
         } else {
             include_bytes!("../../scripts/build-avrdude.sh").as_slice()
         };
-        let build_key = format!(
-            "{:x}",
-            Sha256::digest(
-                [
-                    self.manifest.source.sha256.as_bytes(),
-                    script,
-                    self.manifest
-                        .dependencies
-                        .values()
-                        .flat_map(|a| a.sha256.as_bytes().iter().copied())
-                        .collect::<Vec<_>>()
-                        .as_slice(),
-                    include_bytes!("../../scripts/zig-cc.sh"),
-                    include_bytes!("../../scripts/zig-cxx.sh"),
-                    include_bytes!("../../scripts/zig-ar.sh"),
-                    include_bytes!("../../scripts/zig-ranlib.sh"),
-                    self.manifest
-                        .upstream
-                        .get(target)
-                        .map_or(&[] as &[u8], |artifact| artifact.sha256.as_bytes()),
-                ]
-                .concat()
-            )
+        let build_key = checksum::sha256(
+            [
+                self.manifest.source.sha256.as_bytes(),
+                script,
+                self.manifest
+                    .dependencies
+                    .values()
+                    .flat_map(|a| a.sha256.as_bytes().iter().copied())
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                include_bytes!("../../scripts/zig-cc.sh"),
+                include_bytes!("../../scripts/zig-cxx.sh"),
+                include_bytes!("../../scripts/zig-ar.sh"),
+                include_bytes!("../../scripts/zig-ranlib.sh"),
+                self.manifest
+                    .upstream
+                    .get(target)
+                    .map_or(&[] as &[u8], |artifact| artifact.sha256.as_bytes()),
+            ]
+            .concat(),
         );
         let checksum_file = |path: &Path| -> Result<String> {
             Ok(format!(
@@ -1252,9 +1249,18 @@ fn helper_name(target: &str) -> &'static str {
 }
 
 fn sha(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
     let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hash.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(checksum::hex(&hash.finalize()))
 }
 
 fn download(artifact: &Artifact, path: &Path) -> Result<()> {

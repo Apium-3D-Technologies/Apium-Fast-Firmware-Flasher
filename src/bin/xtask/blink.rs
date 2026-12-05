@@ -12,9 +12,9 @@ use espflash::{
 };
 use fff::{
     boards::{self, Board, Protocol},
+    checksum::sha256,
     firmware::{self, Segment, Source},
 };
-use sha2::{Digest, Sha256};
 
 #[path = "blink/toolchain.rs"]
 mod toolchain;
@@ -273,7 +273,7 @@ fn build_one(
         flags
     } else {
         let memory = memory_layout(target, board);
-        let digest = format!("{:x}", Sha256::digest(memory.as_bytes()));
+        let digest = sha256(memory.as_bytes());
         let linker = build_dir.join("linker").join(digest);
         fs::create_dir_all(&linker)?;
         let memory_file = linker.join("memory.x");
