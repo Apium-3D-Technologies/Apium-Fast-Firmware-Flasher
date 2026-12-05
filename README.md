@@ -3,8 +3,6 @@
 # Apium Fast Firmware Flasher
 `fff` is a command-line and terminal utility for identifying, flashing, erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
-For Klipper targets, see the [CAN and Katapult guide](resources/help/katapult.md) or run `fff guide katapult`.
-
 
 ### Quick Install
 **Linux & macOS:**
