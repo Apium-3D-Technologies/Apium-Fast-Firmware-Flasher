@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     boards::{Board, Protocol},
+    checksum::sha256,
     devices::{self, Device},
     flash::{self, Cancel, Progress, Stage},
 };
@@ -919,14 +920,13 @@ pub(crate) fn save_boot_backup_manifest(
     uuid: Uuid,
     bytes: &[u8],
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
     let data = BootBackup {
         version: 1,
         board: board.id.clone(),
         uuid,
         offset: board.flash_start,
         bytes: bytes.len(),
-        sha256: format!("{:x}", Sha256::digest(bytes)),
+        sha256: sha256(bytes),
     };
     let manifest = path.with_extension("json");
     let mut file =
@@ -943,7 +943,6 @@ pub(crate) fn restore_boot_backup(
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<(Uuid, PathBuf)> {
-    use sha2::{Digest, Sha256};
     use std::io::Read;
 
     let manifest: BootBackup = serde_json::from_reader(
@@ -962,7 +961,7 @@ pub(crate) fn restore_boot_backup(
         .take(len as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() == len && manifest.sha256 == format!("{:x}", Sha256::digest(&bytes)),
+        bytes.len() == len && manifest.sha256 == sha256(&bytes),
         "The backup image does not match its saved SHA-256"
     );
     let services = Services::discover();

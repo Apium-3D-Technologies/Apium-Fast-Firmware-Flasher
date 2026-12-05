@@ -12,7 +12,10 @@ use object::{
 };
 use serde::Serialize;
 
-use crate::boards::{Board, Protocol};
+use crate::{
+    boards::{Board, Protocol},
+    checksum,
+};
 
 pub(crate) mod backup;
 mod esp_manifest;
@@ -64,7 +67,7 @@ impl Firmware {
             hash.update((segment.data.len() as u64).to_le_bytes());
             hash.update(&segment.data);
         }
-        format!("{:x}", hash.finalize())
+        checksum::hex(&hash.finalize())
     }
 
     pub fn ranges(&self) -> Vec<Range> {
@@ -90,10 +93,7 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                 let backup = backup::from_bytes(path, bytes, None)?;
                 return load(&Source::Backup(backup), board, protocol);
             }
-            let source_sha256 = {
-                use sha2::{Digest, Sha256};
-                format!("{:x}", Sha256::digest(&bytes))
-            };
+            let source_sha256 = checksum::sha256(&bytes);
             let extension = format(&bytes).unwrap_or_else(|| {
                 match extension(path).as_str() {
                     "elf" => "elf",

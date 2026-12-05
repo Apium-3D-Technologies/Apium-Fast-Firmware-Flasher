@@ -97,7 +97,7 @@ pub(super) fn identify(connection: &mut Connection) -> Result<bool> {
 
 fn load_stub(connection: &mut Connection, job: &Job<'_>) -> Result<()> {
     ensure!(
-        format!("{:x}", sha2::Sha256::digest(STUB)) == STUB_SHA256,
+        crate::checksum::sha256(STUB) == STUB_SHA256,
         "Embedded ESP8266 stub checksum mismatch"
     );
     let stub: Stub<'_> = serde_json::from_slice(STUB)?;

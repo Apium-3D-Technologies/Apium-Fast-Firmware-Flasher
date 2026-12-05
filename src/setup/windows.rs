@@ -10,7 +10,6 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use sha2::{Digest, Sha256};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
     Security::WinTrust::{
@@ -278,7 +277,7 @@ fn prepare(
         }
         let data = fs::read(&archive)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&data)) == cab.hash,
+            crate::checksum::sha256(&data) == cab.hash,
             "The driver archive does not match the SHA-256 pin for {} {}",
             driver.manufacturer,
             driver.version

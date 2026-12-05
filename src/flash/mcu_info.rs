@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
+pub(super) use crate::checksum::hex;
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Reading {
@@ -280,15 +282,6 @@ pub(crate) fn display_value(value: &serde_json::Value) -> String {
             .join(" · "),
         _ => value.to_string(),
     }
-}
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
 }
 
 pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protocol> {

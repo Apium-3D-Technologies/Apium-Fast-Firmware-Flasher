@@ -9,9 +9,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 
-use crate::flash::{Cancel, Progress};
+use crate::{
+    checksum::sha256,
+    flash::{Cancel, Progress},
+};
 
 use super::{Connection, Inventory, Report, Request, Target};
 
@@ -91,7 +93,7 @@ impl Payload {
         };
         Ok(Self {
             extension,
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            sha256: sha256(&bytes),
             data: STANDARD.encode(bytes),
         })
     }
@@ -104,8 +106,7 @@ impl Payload {
         );
         let bytes = STANDARD.decode(self.data)?;
         ensure!(
-            bytes.len() as u64 <= MAX_SOURCE
-                && self.sha256 == format!("{:x}", Sha256::digest(&bytes)),
+            bytes.len() as u64 <= MAX_SOURCE && self.sha256 == sha256(&bytes),
             "Uploaded file failed its size or SHA-256 check"
         );
         let path = folder.join(format!("{name}.{}", self.extension));

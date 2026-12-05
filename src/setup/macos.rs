@@ -1,9 +1,8 @@
 //! Vendor-signed macOS bridge drivers. OS extension/accessory approval remains
 //! with macOS; FFF never changes SIP or accessory-security policy.
 use super::{Options, Step};
-use crate::{cli::progress::Bar, devices::Device};
+use crate::{checksum::sha256, cli::progress::Bar, devices::Device};
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -100,7 +99,7 @@ fn archive(id: &str, offline: bool) -> Result<PathBuf> {
     }
     if id == "ch340" {
         ensure!(
-            format!("{:x}", Sha256::digest(fs::read(&path)?)) == WCH_HASH,
+            sha256(fs::read(&path)?) == WCH_HASH,
             "WCH archive changed; expected the reviewed macOS 2.1 package. Remove {} and run fff setup again after updating the pin.",
             path.display()
         );

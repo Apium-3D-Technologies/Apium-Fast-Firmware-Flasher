@@ -1,8 +1,10 @@
 use super::{MAX_FILE_BYTES, extension, read};
-use crate::boards::{self, Board, Protocol};
+use crate::{
+    boards::{self, Board, Protocol},
+    checksum::sha256,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -42,7 +44,7 @@ impl Manifest {
             protocol,
             offset,
             bytes: data.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(data)),
+            sha256: sha256(data),
         }
     }
 
@@ -139,7 +141,7 @@ pub(super) fn from_bytes(
         "FFF backup size differs from the manifest"
     );
     ensure!(
-        format!("{:x}", Sha256::digest(&data)) == manifest.sha256,
+        sha256(&data) == manifest.sha256,
         "FFF backup SHA-256 does not match the manifest"
     );
     Ok(Backup {

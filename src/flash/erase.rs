@@ -42,10 +42,9 @@ pub(crate) fn inactive_image(board: &Board, protocol: Protocol) -> Option<&'stat
 }
 
 fn inactive_hash(plan: &Prepared) -> Option<String> {
-    use sha2::{Digest, Sha256};
     plan.settings.allow_inactive_firmware.then(|| {
         let image = inactive_image(plan.board, plan.protocol).expect("validated inactive image");
-        format!("{:x}", Sha256::digest(image))
+        crate::checksum::sha256(image)
     })
 }
 

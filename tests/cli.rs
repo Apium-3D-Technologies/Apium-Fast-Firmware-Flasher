@@ -53,7 +53,6 @@ fn katapult_preview_checks_image_before_opening_ssh_or_hardware() -> anyhow::Res
 
 #[test]
 fn flash_uses_fff_backup_and_sidecar_settings_before_hardware_access() -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
     use std::fs;
 
     let directory = tempfile::tempdir()?;
@@ -65,7 +64,7 @@ fn flash_uses_fff_backup_and_sidecar_settings_before_hardware_access() -> anyhow
         "protocol": "picoboot",
         "offset": 0x1000_0400,
         "bytes": payload.len(),
-        "sha256": format!("{:x}", Sha256::digest(&payload)),
+        "sha256": fff::checksum::sha256(&payload),
     });
     let json = serde_json::to_string_pretty(&manifest)?;
     let mut container = format!("FFF BACKUP\n{}\n{json}\n", json.len()).into_bytes();

@@ -1,6 +1,7 @@
 pub mod access;
 pub mod aliases;
 pub mod boards;
+pub mod checksum;
 pub mod cli;
 pub mod detection;
 pub mod devices;
