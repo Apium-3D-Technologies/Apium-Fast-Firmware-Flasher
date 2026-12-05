@@ -32,7 +32,7 @@ param([string]$LocalBinary)
 
     # Read GitHub's latest-release redirect once. Pin both downloads to its tag
     # so publishing another release mid-install cannot mix their versions.
-    $releaseUrl = 'https://github.com/Apium-3D-Technologies/Apium-Firmware-Kit/releases'
+    $releaseUrl = 'https://github.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/releases'
     $tagPrefix = "$releaseUrl/tag/"
     $releasePage = Invoke-GitHubCurl --head --output NUL --write-out '%{redirect_url}' "$releaseUrl/latest"
     if (-not $releasePage -or -not $releasePage.StartsWith($tagPrefix, [StringComparison]::Ordinal)) {

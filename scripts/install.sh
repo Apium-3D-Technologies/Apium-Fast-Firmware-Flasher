@@ -31,7 +31,7 @@
   trap cleanup EXIT
 
   download_release() {
-    release_url=https://github.com/Apium-3D-Technologies/Apium-Firmware-Kit/releases
+    release_url=https://github.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/releases
     os=$(uname -s)
     arch=$(uname -m)
 

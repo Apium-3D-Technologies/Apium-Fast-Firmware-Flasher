@@ -1,17 +1,32 @@
 # Build FFF on Linux
 
-- Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), and put [Zig 0.15.2](https://ziglang.org/download/#0.15.2) on `PATH`.
-- On Debian/Ubuntu, install the packages below. Cross-architecture bundle checks also need `qemu-user-static`.
+## Prerequisites
+
+- Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), [Zig 0.15.2](https://ziglang.org/download/#0.15.2), and [cargo-zigbuild 0.24.1](https://github.com/rust-cross/cargo-zigbuild/releases/tag/v0.24.1).
+- The commands below apply to Debian and Ubuntu, including WSL. Cross-architecture bundle checks also need `qemu-user-static`.
 
 ```sh
-sudo apt install build-essential curl cmake flex bison pkg-config
+sudo apt update
+sudo apt install build-essential curl cmake flex bison pkg-config xz-utils
+curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh
+mkdir -p "$HOME/.local/bin"
+sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b "$HOME/.local/bin"
+. "$HOME/.cargo/env"
+export PATH="$HOME/.local/bin:$PATH"
+
+# Static musl builds on x86_64 or ARM64
+zig_archive="zig-$(uname -m)-linux-0.15.2"
+curl -fsSL "https://ziglang.org/download/0.15.2/$zig_archive.tar.xz" | tar -xJf - -C "$HOME/.local"
+export PATH="$HOME/.local/$zig_archive:$PATH"
+cargo install cargo-zigbuild --version 0.24.1 --locked
 ```
 
-From the repository root:
+## Build
+
+Run the build from the repository root.
 
 ```sh
 rustup toolchain install
-cargo install cargo-zigbuild --version 0.24.1 --locked
 rustup target add x86_64-unknown-linux-musl
 task setup -- --app-only --target x86_64-unknown-linux-musl
 task build -- --target x86_64-unknown-linux-musl

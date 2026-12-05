@@ -1,13 +1,19 @@
 # Build FFF on macOS
 
-- Install [Rustup](https://rust-lang.org/install/) and [Task](https://taskfile.dev/docs/installation).
-- Run `xcode-select --install`. For native AVRDUDE builds, install these packages with Homebrew.
+## Prerequisites
+
+- Install [Rustup](https://rust-lang.org/install/), [Task](https://taskfile.dev/docs/installation), and the [Xcode Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/).
+- Native AVRDUDE builds also need CMake, pkgconf, flex, and bison. The commands below use [Homebrew](https://brew.sh/) for Task and those packages.
 
 ```sh
-brew install cmake pkgconf flex bison
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh
+brew install go-task cmake pkgconf flex bison
 ```
 
-From the repository root:
+## Build
+
+Run the build from the repository root.
 
 ```sh
 rustup toolchain install
