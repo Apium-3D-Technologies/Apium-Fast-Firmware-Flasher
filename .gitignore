@@ -48,6 +48,8 @@
 !resources/*.toml
 !doc/
 !doc/*.md
+!doc/wiki/
+!doc/wiki/*.md
 !doc/agents/
 !doc/agents/**/
 !doc/agents/**/*.md

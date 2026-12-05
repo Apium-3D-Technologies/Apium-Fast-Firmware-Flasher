@@ -1,0 +1,73 @@
+# Fast Firmware Flasher command overview
+
+```sh
+fff
+fff list
+fff help flash
+```
+
+Run `fff` in a terminal to open the interactive interface, or choose a command below. FFF runs on Windows, macOS, and Linux. See the [installation instructions](../../README.md#quick-install).
+
+## Get started
+
+| Command | Use it to |
+| --- | --- |
+| [`fff`](tui.md) | Open the interactive terminal interface. |
+| [`fff setup`](setup.md) | Configure drivers and device permissions. |
+| [`fff help`](help.md) | Show command syntax and options. |
+| [`fff version`](version.md) | Print the installed version. |
+| [`fff guide`](guide.md) | Read a built-in reference topic. |
+
+## Find and inspect devices
+
+| Command | Use it to |
+| --- | --- |
+| [`fff list`](list.md) | List connected targets and their IDs. |
+| [`fff detect`](detect.md) | Identify a newly connected board or actively probe one target. |
+| [`fff info`](info.md) | Read MCU information from a connected target. |
+| [`fff boards`](boards.md) | List board profiles or show one profile's flash layout. |
+| [`fff programmers`](programmers.md) | List AVRDUDE programmer IDs. |
+| [`fff doctor`](doctor.md) | Diagnose USB, serial, probe, and programmer access. |
+
+## Work with firmware and serial ports
+
+| Command | Use it to |
+| --- | --- |
+| [`fff flash`](flash.md) | Upload firmware or restore a firmware backup. |
+| [`fff erase`](erase.md) | Erase application flash or the full chip where supported. |
+| [`fff extract`](extract.md) | Read firmware into a new backup file. |
+| [`fff reset`](reset.md) | Reset a controller. |
+| [`fff bootloader`](bootloader.md) | Enter bootloader or onboard programming mode. |
+| [`fff monitor`](monitor.md) | Receive and send serial data. |
+
+## Manage device names
+
+| Command | Use it to |
+| --- | --- |
+| [`fff alias`](alias.md) | Find the commands for managing saved device names. |
+| [`fff alias list`](alias-list.md) | Show saved aliases. |
+| [`fff alias set`](alias-set.md) | Save an alias for a device. |
+| [`fff alias rename`](alias-rename.md) | Change a saved alias. |
+| [`fff alias remove`](alias-remove.md) | Remove a saved alias. |
+| [`fff alias export-udev`](alias-export-udev.md) | Generate a Linux serial symlink rule. |
+| [`fff alias help`](alias-help.md) | Display help for alias commands. |
+| [`fff rename`](rename.md) | Change the USB product name of a supported Klipper device. |
+
+## Maintain Klipper and Katapult
+
+| Command | Use it to |
+| --- | --- |
+| [`fff list --can`](list.md) | Discover Klipper CAN and Katapult targets. |
+| [`fff flash --can`](flash.md) | Update Klipper or install Katapult. |
+| [`fff can-status`](can-status.md) | Check an existing remote job. |
+| [`fff can-restore`](can-restore.md) | Restore the board's saved boot region in STM32 ROM DFU. |
+
+## Command notation
+
+Replace `<board>`, `<port>`, and similar placeholders with your own values. Square brackets in argument tables indicate optional arguments. Quote a file path that contains spaces.
+
+Use one of `--device`, `--port`, and `--alias` where supported. Select the physical device with an ID or port from `fff list`. Use `--board` to specify the board profile when FFF needs one.
+
+## Protocol values
+
+`--protocol` accepts `avr109`, `avr-programmer`, `swd`, `jtag`, `stk500v1`, `stk500v2`, `jtag2updi`, `stm32-dfu`, `arduino-dfu`, `stm32-uart`, `sam-ba`, `esp`, `uf2`, and `picoboot`. The available transports depend on the command, board, and connection.

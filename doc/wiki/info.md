@@ -1,0 +1,50 @@
+# `fff info`
+
+```sh
+fff info <board>
+```
+
+Read MCU information from a connected target.
+
+## Arguments
+
+| Argument | Value / type | Example | Description |
+| --- | --- | --- | --- |
+| `[BOARD]` | Board profile, device ID, alias, or native path | `pico` | Select a target by exact ID or unique path suffix. Matching ignores case when unique. |
+
+## Flags
+
+| Flag | Value / type | Example | Description |
+| --- | --- | --- | --- |
+| `--auto` | — | `--auto` | Allow a clear close match, or select the only readable device. |
+| `--device` | Device ID | `--device DEVICE_ID` | Select the exact ID shown by `fff list` or `fff detect`. |
+| `--port` | Port name or path | `--port COM4` | Select a serial endpoint. |
+| `--alias` | Alias name | `--alias workbench` | Select a saved device alias. |
+| `--board` | Board profile ID | `--board pico` | Use a specific profile from `fff boards`. |
+| `--probe` | VID:PID:SERIAL | `--probe 0d28:0204:ABC123` | Select a debug probe reported by `fff list`. |
+| `--protocol` | [Protocol](overview.md#protocol-values) | `--protocol picoboot` | Override the programming transport. |
+| `--programmer` | AVRDUDE programmer ID | `--programmer usbasp` | Use an external AVR programmer. Requires `--board` and `--port`. |
+| `--no-reset` | — | `--no-reset` | Skip resets and temporary probes. Connect in Pico BOOTSEL or STM32 DFU first. |
+| `--allow-reset` | — | `--allow-reset` | Explicit spelling for the default reset behavior. Conflicts with `--no-reset`. |
+| `--json` | — | `--json` | Write one JSON result to standard output. |
+| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
+| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `-h`, `--help` | — | `fff info --help` | Print command help. |
+
+## Examples
+
+```sh
+fff info pico
+fff info pico --no-reset
+fff info COM4 --board esp8266
+fff info --auto --no-reset
+```
+
+## Notes
+
+FFF may reset the board or leave it in the bootloader. Use `--board` or `--protocol` if a generic adapter leaves the controller unidentified.
+
+Use `--probe` with `--board` and, if overriding the transport, with SWD or JTAG. With an explicit AVR programmer protocol, use `--programmer` and `--protocol avr-programmer` together.
+
+[Back to the command overview](overview.md)
