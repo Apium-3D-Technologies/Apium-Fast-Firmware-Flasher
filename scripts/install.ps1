@@ -41,10 +41,16 @@ param([string]$LocalBinary)
     $tag = $releasePage.Substring($tagPrefix.Length)
     if ($tag -cnotmatch '\Av[0-9][0-9A-Za-z.+-]*\z') { throw 'GitHub did not return an expected release tag.' }
     $assetUrl = "$releaseUrl/download/$tag"
-    $asset = 'fff_windows_amd64.exe'
-
-    $manifest = Join-Path $workDir 'checksums.json'
-    Invoke-GitHubCurl --location --output "$manifest" "$assetUrl/checksums.json"
+    $manifest = Join-Path $workDir 'checksum.json'
+    $status = Invoke-GitHubCurl --no-fail --location --output "$manifest" --write-out '%{http_code}' "$assetUrl/checksum.json"
+    switch ($status) {
+      '200' { $asset = "fff_${tag}_windows_amd64.exe" }
+      '404' {
+        $asset = 'fff_windows_amd64.exe'
+        Invoke-GitHubCurl --location --output "$manifest" "$assetUrl/checksums.json"
+      }
+      default { throw "Could not download the release checksums (HTTP $status)." }
+    }
     $checksums = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
     $entry = $checksums.PSObject.Properties[$asset]
     if ($null -eq $entry -or $entry.Value -cnotmatch '\A[0-9a-fA-F]{64}\z') {

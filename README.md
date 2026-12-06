@@ -18,7 +18,7 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Fast-Fir
 ```
 
 > [!WARNING]
-> Review the [Unix installer](scripts/install.sh) or the [Windows installer](scripts/install.ps1) before running it.
+> Review the [Unix installer script](scripts/install.sh) or the [Windows installer script](scripts/install.ps1) before running it.
 > The install commands will execute the scripts directly on your machine!
 
 

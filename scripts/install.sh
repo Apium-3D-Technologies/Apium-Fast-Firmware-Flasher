@@ -83,7 +83,15 @@
 
     download_dir=$(mktemp -d)
 
-    github_curl --location --output "$download_dir/checksums.json" "$asset_url/checksums.json"
+    legacy_asset=$asset
+    manifest="$download_dir/checksum.json"
+    status=$(github_curl --no-fail --location --output "$manifest" --write-out '%{http_code}' \
+      "$asset_url/checksum.json") || fail 'Could not download the release checksums.'
+    case "$status" in
+      200) asset="fff_${tag}_${asset#fff_}" ;;
+      404) github_curl --location --output "$manifest" "$asset_url/checksums.json" ;;
+      *) fail "Could not download the release checksums (HTTP $status)." ;;
+    esac
 
     # The release workflow writes a flat JSON map with one filename and hash per
     # line. Require exactly one well-formed SHA-256 entry for the selected asset.
@@ -100,7 +108,7 @@
         if (matches != 1 || invalid) exit 1
         print checksum
       }
-    ' "$download_dir/checksums.json") || fail "Missing or invalid SHA-256 entry for $asset."
+    ' "$manifest") || fail "Missing or invalid SHA-256 entry for $asset."
 
     binary="$download_dir/$asset"
     github_curl --location --output "$binary" "$asset_url/$asset"
@@ -115,7 +123,7 @@
     if [[ "$os" == Darwin ]]; then
       mkdir -- "$download_dir/macos"
       ditto -x -k "$download_dir/$asset" "$download_dir/macos"
-      mac_bundle="$download_dir/macos/${asset%.zip}"
+      mac_bundle="$download_dir/macos/${legacy_asset%.zip}"
       codesign --verify --strict "$mac_bundle" || fail 'The macOS bundle failed signature verification.'
     fi
   }
