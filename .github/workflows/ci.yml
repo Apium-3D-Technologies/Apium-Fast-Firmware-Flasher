@@ -3,13 +3,14 @@ name: CI
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   checks:
-    if: github.event.created
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     name: Checks on ${{ matrix.platform }} ${{ matrix.arch }}
     strategy:
       fail-fast: false
