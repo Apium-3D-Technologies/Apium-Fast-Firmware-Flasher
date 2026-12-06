@@ -1132,7 +1132,7 @@ fn dispatch(
                 devices::scan_with_diagnostics().map_err(|error| Error::from_anyhow(3, error))?;
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
             let devices: Vec<_> = devices.iter().filter(|device| relevant(device)).collect();
-            let text = reports::devices(&devices, &aliases, concise);
+            let text = reports::devices(&devices, &aliases, concise, cfg!(target_os = "linux"));
             let entries: Vec<_> = if options.json {
                 devices
                     .iter()
@@ -1178,7 +1178,7 @@ fn dispatch(
                 return Ok(Output::new(Value::Null, selector));
             }
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
-            let text = reports::devices(&[&device], &aliases, concise);
+            let text = reports::devices(&[&device], &aliases, concise, false);
             let data = if options.json {
                 device_json(&device, &aliases)
             } else {

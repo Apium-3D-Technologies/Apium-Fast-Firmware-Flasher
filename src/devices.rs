@@ -63,6 +63,8 @@ pub struct Device {
     pub usb_revision: Option<u16>,
     pub serial: Option<String>,
     pub ports: Vec<PathBuf>,
+    #[serde(skip)]
+    pub(crate) serial_by_id: Vec<PathBuf>,
     pub volume: Option<PathBuf>,
     pub board_candidates: Vec<String>,
     pub boot_protocol: Option<Protocol>,
@@ -873,9 +875,14 @@ fn add_linux_serial_links(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
         }) else {
             continue;
         };
-        if !devices[index].matches_port(&path) {
-            add_port(&mut devices[index], path);
+        let device = &mut devices[index];
+        if !device.matches_port(&path) {
+            add_port(device, path.clone());
         }
+        device.serial_by_id.push(path);
+    }
+    for device in devices {
+        device.serial_by_id.sort_unstable();
     }
 }
 

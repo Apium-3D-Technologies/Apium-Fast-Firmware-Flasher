@@ -11,13 +11,19 @@ use crate::{
 use std::{
     fmt::Write,
     io::{self, IsTerminal},
+    path::{Path, PathBuf},
 };
 
 use super::terminal::{self, TITLE};
 
 const DEVICE_COLUMNS: [&str; 4] = ["Device ID", "Device", "Endpoint", "Board profile"];
 
-pub(super) fn devices(devices: &[&Device], aliases: &Aliases, concise: bool) -> String {
+pub(super) fn devices(
+    devices: &[&Device],
+    aliases: &Aliases,
+    concise: bool,
+    separate_tty: bool,
+) -> String {
     if devices.is_empty() {
         return "No firmware targets detected.".into();
     }
@@ -35,34 +41,46 @@ pub(super) fn devices(devices: &[&Device], aliases: &Aliases, concise: bool) -> 
             .collect::<Vec<_>>()
             .join("\n");
     }
-    let rows = devices
-        .iter()
-        .map(|device| {
-            let aliases = aliases
-                .labels(device)
-                .map(|(name, kind)| {
-                    if kind == "device" {
-                        name.to_owned()
-                    } else {
-                        format!("{name} ({kind})")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let name = if aliases.is_empty() {
-                device.name.clone()
-            } else {
-                format!("{} ({aliases})", device.name)
-            };
-            [
-                device.id.clone(),
-                display_cell(name),
-                endpoints(device),
-                display_cell(device.board_candidates.join(", ")),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let mut text = table(DEVICE_COLUMNS, rows);
+    let rows = devices.iter().map(|&device| {
+        let aliases = aliases
+            .labels(device)
+            .map(|(name, kind)| {
+                if kind == "device" {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({kind})")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = if aliases.is_empty() {
+            device.name.clone()
+        } else {
+            format!("{} ({aliases})", device.name)
+        };
+        (
+            device,
+            device.id.clone(),
+            display_cell(name),
+            display_cell(device.board_candidates.join(", ")),
+        )
+    });
+    let mut text = if separate_tty {
+        table(
+            ["Device ID", "Device", "TTY", "Endpoint", "Board profile"],
+            rows.map(|(device, id, name, profile)| {
+                let (tty, endpoint) = linux_listed_endpoints(device);
+                [id, name, tty, endpoint, profile]
+            })
+            .collect(),
+        )
+    } else {
+        table(
+            DEVICE_COLUMNS,
+            rows.map(|(device, id, name, profile)| [id, name, listed_endpoints(device), profile])
+                .collect(),
+        )
+    };
     for device in devices {
         for issue in &device.access {
             let _ = write!(
@@ -74,6 +92,42 @@ pub(super) fn devices(devices: &[&Device], aliases: &Aliases, concise: bool) -> 
         }
     }
     text
+}
+
+fn listed_endpoints(device: &Device) -> String {
+    let mut paths = endpoints(device);
+    for path in &device.serial_by_id {
+        if !device.ports.contains(path) {
+            let _ = write!(paths, "\n{}", clean_cell(&path.to_string_lossy()));
+        }
+    }
+    paths
+}
+
+fn linux_listed_endpoints(device: &Device) -> (String, String) {
+    let (tty, mut other): (Vec<_>, Vec<_>) = device.ports.iter().partition(|path| {
+        path.parent() == Some(Path::new("/dev"))
+            && path
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"tty"))
+    });
+    other.extend(device.volume.iter());
+    other.extend(
+        device
+            .serial_by_id
+            .iter()
+            .filter(|path| !device.ports.contains(path)),
+    );
+    let cell = |paths: Vec<&PathBuf>| {
+        display_cell(
+            paths
+                .into_iter()
+                .map(|path| clean_cell(&path.to_string_lossy()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    };
+    (cell(tty), cell(other))
 }
 
 fn endpoints(device: &Device) -> String {
@@ -467,10 +521,52 @@ mod tests {
         let aliases = Aliases::default();
         for concise in [false, true] {
             assert_eq!(
-                devices(&[], &aliases, concise),
+                devices(&[], &aliases, concise, false),
                 "No firmware targets detected."
             );
         }
+    }
+
+    #[test]
+    fn linux_device_table_shows_tty_ports_in_their_own_column() {
+        let mut device = Device::explicit_port(Path::new("/dev/ttyACM0"));
+        let serial_id = "/dev/serial/by-id/usb-Klipper_sam3x8e_0123-if00";
+        device.serial_by_id.push(serial_id.into());
+        let aliases = Aliases::default();
+        let tty_only = Device::explicit_port(Path::new("/dev/ttyUSB0"));
+        let mass_storage = Device {
+            volume: Some("/media/RPI-RP2".into()),
+            ..Device::default()
+        };
+        let text = devices(&[&device, &tty_only, &mass_storage], &aliases, false, true);
+        let cells = |line: usize| {
+            text.lines()
+                .nth(line)
+                .unwrap()
+                .trim_matches('│')
+                .split('│')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            cells(1),
+            ["Device ID", "Device", "TTY", "Endpoint", "Board profile"]
+        );
+        assert_eq!(cells(3)[2..4], ["/dev/ttyACM0", serial_id]);
+        assert_eq!(cells(4)[2..4], ["/dev/ttyUSB0", "-"]);
+        assert_eq!(cells(5)[2..4], ["-", "/media/RPI-RP2"]);
+        device.ports.push(serial_id.into());
+        assert_eq!(
+            devices(&[&device], &aliases, false, true)
+                .matches(serial_id)
+                .count(),
+            1
+        );
+        device.ports.pop();
+        assert_eq!(
+            devices(&[&device], &aliases, true, true),
+            "explicit:/dev/ttyACM0\t-\t/dev/ttyACM0"
+        );
     }
 
     #[test]
@@ -485,7 +581,8 @@ mod tests {
         let other = Device::explicit_port(std::path::Path::new("COM31"));
         let aliases = Aliases::default();
         let text =
-            clap::builder::StyledStr::from(devices(&[&mega, &other], &aliases, false)).to_string();
+            clap::builder::StyledStr::from(devices(&[&mega, &other], &aliases, false, false))
+                .to_string();
         let cells = |line: &str| {
             line.trim_matches('│')
                 .split('│')
@@ -515,7 +612,7 @@ mod tests {
         let bottom = lines.next().unwrap();
         assert!(bottom.starts_with('╰') && bottom.ends_with('╯'));
         assert_eq!(
-            devices(&[&mega, &other], &aliases, true),
+            devices(&[&mega, &other], &aliases, true, false),
             "serial:COM30\tarduino-mega-2560\tCOM30\nexplicit:COM31\t-\tCOM31"
         );
 

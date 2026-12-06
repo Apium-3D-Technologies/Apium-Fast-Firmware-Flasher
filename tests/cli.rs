@@ -483,13 +483,18 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     }
     assert!(list.starts_with('╭'));
     let header = list.lines().nth(1).unwrap();
+    let columns: &[&str] = if cfg!(target_os = "linux") {
+        &["Device ID", "Device", "TTY", "Endpoint", "Board profile"]
+    } else {
+        &["Device ID", "Device", "Endpoint", "Board profile"]
+    };
     assert_eq!(
         header
             .trim_matches('│')
             .split('│')
             .map(str::trim)
             .collect::<Vec<_>>(),
-        ["Device ID", "Device", "Endpoint", "Board profile"]
+        columns
     );
     let json: Value =
         serde_json::from_str(&run(&["erase", "arduino-uno-r3", "--dry-run", "--json"])).unwrap();
