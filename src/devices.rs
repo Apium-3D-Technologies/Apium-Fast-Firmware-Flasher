@@ -17,6 +17,8 @@ use serde::Serialize;
 
 use crate::boards::{self, Board, Protocol, Reset};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -336,6 +338,11 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
         .map(|info| {
             let location = usb_location(info);
             let attachment = format!("{:?}", info.id());
+            #[cfg(target_os = "macos")]
+            let product = macos::usb_product(info.registry_entry_id());
+            #[cfg(target_os = "macos")]
+            let product = product.as_deref();
+            #[cfg(not(target_os = "macos"))]
             let product = info.product_string();
             let (profiles, boot_protocol) =
                 usb_profiles(info.vendor_id(), info.product_id(), product);
@@ -355,8 +362,7 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                     .unwrap_or_else(|| format!("usb:{attachment}")),
                 attachment,
                 location,
-                name: info
-                    .product_string()
+                name: product
                     .filter(|s| !s.is_empty())
                     .map(clean_label)
                     .unwrap_or_else(|| {

@@ -53,6 +53,10 @@ toml = "1.2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+io-kit-sys = "0.5"
+
 [target.'cfg(windows)'.dependencies]
 # Use Win32 HID directly for probe-rs CMSIS-DAP v1 support.
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
