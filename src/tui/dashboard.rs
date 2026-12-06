@@ -325,10 +325,25 @@ impl App {
             return;
         }
         let wide = area.width >= 100;
+        let has_serial_ids = devices.iter().any(|device| !device.serial_by_id.is_empty());
+        let selected = devices.get(self.index).copied();
+        let compact_connection = if wide {
+            None
+        } else {
+            selected.map(board_connection)
+        };
         let [list, detail] = if wide {
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(35)]).areas(area)
         } else {
-            Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area)
+            let connection_height = compact_connection.as_ref().map_or(1, |connection| {
+                Paragraph::new(connection.as_str())
+                    .wrap(Wrap { trim: true })
+                    .line_count(area.width)
+                    .max(1)
+                    .min(usize::from(area.height.saturating_sub(3))) as u16
+            });
+            Layout::vertical([Constraint::Min(3), Constraint::Length(connection_height)])
+                .areas(area)
         };
         let rows = devices
             .iter()
@@ -342,8 +357,8 @@ impl App {
                     .device_processor(device)
                     .map_or("Unknown", |(mcu, _)| mcu);
                 let port = match self.device_availability(device) {
-                    Ok(()) => endpoint(device),
-                    Err(reason) => format!("{} · {reason}", endpoint(device)),
+                    Ok(()) => board_connection(device),
+                    Err(reason) => format!("{} · {reason}", board_connection(device)),
                 };
                 if wide {
                     vec![name, processor.into(), port]
@@ -359,7 +374,7 @@ impl App {
         };
         let widths = if wide {
             vec![
-                Constraint::Fill(2),
+                Constraint::Fill(if has_serial_ids { 1 } else { 2 }),
                 Constraint::Length(13),
                 Constraint::Fill(1),
             ]
@@ -379,53 +394,54 @@ impl App {
                 .map(|d| self.device_availability(d).is_err())
                 .collect(),
         );
-        if !wide && let Some(device) = devices.get(self.index) {
+        if !wide && let Some(connection) = compact_connection {
             frame.render_widget(
-                Paragraph::new(endpoint(device)).style(Style::new().fg(MUTED)),
+                Paragraph::new(connection)
+                    .wrap(Wrap { trim: true })
+                    .style(Style::new().fg(MUTED)),
                 detail,
             );
         }
-        if wide && let Some(device) = devices.get(self.index) {
-            self.render_details(
-                frame,
-                detail,
-                "Connection",
-                vec![
-                    (
-                        "Availability",
-                        self.device_availability(device)
-                            .map_or_else(|reason| reason, |()| "Available".into()),
+        if wide && let Some(device) = selected {
+            let mut rows = vec![
+                (
+                    "Availability",
+                    self.device_availability(device)
+                        .map_or_else(|reason| reason, |()| "Available".into()),
+                ),
+                ("Board", self.device_name(device)),
+                (
+                    "Processor",
+                    self.device_processor(device).map_or_else(
+                        || "Unknown".into(),
+                        |(mcu, source)| format!("{mcu} · {source}"),
                     ),
-                    ("Board", self.device_name(device)),
-                    (
-                        "Processor",
-                        self.device_processor(device).map_or_else(
-                            || "Unknown".into(),
-                            |(mcu, source)| format!("{mcu} · {source}"),
-                        ),
-                    ),
-                    (
-                        "USB",
-                        match (device.vid, device.pid) {
-                            (Some(vid), Some(pid)) => format!("{vid:04x}:{pid:04x}"),
-                            _ => "—".into(),
-                        },
-                    ),
-                    (
-                        "Serial",
-                        device.serial.clone().unwrap_or_else(|| "—".into()),
-                    ),
-                    (
-                        "Mode",
-                        if device.boot_protocol.is_some() {
-                            "Bootloader"
-                        } else {
-                            "Connected"
-                        }
-                        .into(),
-                    ),
-                ],
-            );
+                ),
+                (
+                    "USB",
+                    match (device.vid, device.pid) {
+                        (Some(vid), Some(pid)) => format!("{vid:04x}:{pid:04x}"),
+                        _ => "—".into(),
+                    },
+                ),
+                (
+                    "Serial",
+                    device.serial.clone().unwrap_or_else(|| "—".into()),
+                ),
+                (
+                    "Mode",
+                    if device.boot_protocol.is_some() {
+                        "Bootloader"
+                    } else {
+                        "Connected"
+                    }
+                    .into(),
+                ),
+            ];
+            if let Some(serial_id) = serial_by_id_label(device) {
+                rows.insert(1, ("Serial by ID", serial_id));
+            }
+            self.render_details(frame, detail, "Connection", rows);
         }
     }
 
@@ -998,6 +1014,18 @@ fn endpoint(device: &Device) -> String {
         || "USB".into(),
         |path| clean_path_label(&path.to_string_lossy()),
     )
+}
+
+fn board_connection(device: &Device) -> String {
+    serial_by_id_label(device).unwrap_or_else(|| endpoint(device))
+}
+
+fn serial_by_id_label(device: &Device) -> Option<String> {
+    device
+        .serial_by_id
+        .first()
+        .and_then(|path| path.file_name())
+        .map(|name| clean_path_label(&name.to_string_lossy()))
 }
 
 fn byte_count(bytes: u64) -> String {

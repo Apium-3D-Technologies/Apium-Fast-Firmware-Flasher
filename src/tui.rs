@@ -3189,6 +3189,42 @@ mod tests {
     }
 
     #[test]
+    fn device_picker_shows_distinct_serial_ids_for_identical_boards() -> Result<()> {
+        let mut app = verification_app();
+        app.purpose = Purpose::McuInfo;
+        let ids = [
+            "usb-Klipper_sam3x8e_203220444D3547503231303030303134-if00",
+            "usb-Klipper_sam3x8e_203220444D3547503138303231303134-if00",
+        ];
+        for (device, id) in app.devices.iter_mut().zip(ids) {
+            device.serial_by_id = vec![PathBuf::from(format!("/dev/serial/by-id/{id}"))];
+        }
+        let render = |app: &App, width| -> Result<String> {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 25))?;
+            terminal.draw(|frame| app.render_devices(frame, frame.area()))?;
+            let buffer = terminal.backend().buffer();
+            Ok((0..25)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        };
+        let wide = render(&app, 180)?;
+        for id in ids {
+            assert!(wide.contains(id));
+        }
+        for (index, id) in ids.into_iter().enumerate() {
+            app.index = index;
+            assert!(render(&app, 80)?.contains(id));
+            assert_eq!(app.devices[index].ports.len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn setup_guidance_resumes_only_the_selected_attachment() {
         let mut app = verification_app();
         let other = app.devices[1].clone();
