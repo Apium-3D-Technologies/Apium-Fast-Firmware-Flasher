@@ -152,6 +152,7 @@ struct App {
     profile_back: Screen,
     index: usize,
     home_index: usize,
+    logo_corners: logo::Corners,
     devices: Vec<Device>,
     scan_ready: bool,
     aliases: aliases::Aliases,
@@ -224,6 +225,7 @@ impl App {
             profile_back: Screen::Devices,
             index: 0,
             home_index: 0,
+            logo_corners: logo::Corners::Rounded,
             devices: Vec::new(),
             scan_ready: false,
             aliases,
@@ -3078,7 +3080,9 @@ pub fn run() -> Result<()> {
         }
     });
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    event_loop(&mut terminal, &receiver, App::new(sender))
+    let mut app = App::new(sender);
+    app.logo_corners = logo::Corners::detect();
+    event_loop(&mut terminal, &receiver, app)
 }
 
 fn event_loop(

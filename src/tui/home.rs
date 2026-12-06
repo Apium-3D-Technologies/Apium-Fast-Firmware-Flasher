@@ -165,7 +165,7 @@ impl App {
             free_height.saturating_sub(1).min(2)
         };
         let hint_gap = u16::from(hint_height > 0);
-        // An odd-width column gives both logo variants and the box the same center cell.
+        // An odd-width column gives the logo and the box the same center cell.
         let menu_width = area.width.saturating_sub(3).min(43);
         let column_width = menu_width.saturating_sub(u16::from(menu_width.is_multiple_of(2)));
         let column_x = area.x + (area.width - column_width) / 2;
@@ -192,6 +192,7 @@ impl App {
         logo::render(
             frame,
             Rect::new(column_x, logo.y, column_width, logo.height),
+            self.logo_corners,
         );
         self.render_home_menu(
             frame,
@@ -229,6 +230,56 @@ impl App {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn home_logo_uses_linux_console_fallback_and_honors_overrides() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.status.clear();
+        for (term, preference, top, second) in [
+            (
+                "linux",
+                "",
+                "┌─────┐ ┌─────┐ ┌─────┐",
+                "│ ┌───┘ └───┐ │ │ ┌───┘",
+            ),
+            (
+                "linux-16color",
+                "",
+                "┌─────┐ ┌─────┐ ┌─────┐",
+                "│ ┌───┘ └───┐ │ │ ┌───┘",
+            ),
+            (
+                "xterm-256color",
+                "",
+                "╭─────╮ ╭─────╮ ╭─────╮",
+                "│ ╭───╯ ╰───╮ │ │ ╭───╯",
+            ),
+            (
+                "xterm-256color",
+                "square",
+                "┌─────┐ ┌─────┐ ┌─────┐",
+                "│ ┌───┘ └───┐ │ │ ┌───┘",
+            ),
+            (
+                "linux",
+                "rounded",
+                "╭─────╮ ╭─────╮ ╭─────╮",
+                "│ ╭───╯ ╰───╮ │ │ ╭───╯",
+            ),
+        ] {
+            app.logo_corners = logo::Corners::for_terminal(term, preference);
+            let mut terminal = Terminal::new(TestBackend::new(80, 25))?;
+            terminal.draw(|frame| app.render(frame))?;
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            let logo_y = (1..25)
+                .find(|&y| !row(y).trim().is_empty())
+                .expect("logo above the operations box");
+            assert_eq!(row(logo_y).trim(), top, "{term} {preference}");
+            assert_eq!(row(logo_y + 1).trim(), second, "{term} {preference}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn short_home_keeps_blank_rows_and_prioritizes_operations_over_the_logo() -> Result<()> {
