@@ -40,7 +40,9 @@ tasks:
     desc: Prepare build tools and dependencies for FFF and test firmware
     summary: |
       Prepare this checkout for building. Run fff setup to configure host driver and USB access for an installed FFF.
+      On Linux and WSL, setup without --target prepares all Rust release targets and fetches the macOS SDK.
 
+      task setup
       task setup -- --app-only
       task setup -- --firmware-only
       task setup -- --help
@@ -48,10 +50,17 @@ tasks:
       - cargo xtask setup {{.CLI_ARGS}}
 
   build:
-    desc: Build the release executable for the selected target
+    desc: Build one release executable or copy all six to dist with --all
     cmds:
       - cargo update --workspace --offline
-      - cargo xtask build {{.CLI_ARGS}}
+      - cargo xtask build {{default .CLI_ARGS .BUILD_ARGS}}
+
+  build:all:
+    desc: Build all six release executables and copy them to dist
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --all
 
   install:
     desc: Build the native release executable and install fff on the user PATH
@@ -67,7 +76,7 @@ tasks:
       - cargo xtask build-firmware -- {{default "--all" .CLI_ARGS}}
 
   bundle:
-    desc: Build, verify, and package the executable, man pages, and licenses
+    desc: Build and verify release packages for one target or all targets with --all
     cmds:
       - cargo xtask bundle {{.CLI_ARGS}}
 

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use object::{
     Architecture, BinaryFormat, Object, elf,
@@ -25,6 +25,8 @@ use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION, checksum};
 mod blink;
 #[path = "xtask/dev.rs"]
 mod dev;
+#[path = "xtask/macos_sdk.rs"]
+mod macos_sdk;
 #[path = "xtask/profile.rs"]
 mod profile;
 
@@ -41,6 +43,16 @@ const TARGETS: &[&str] = &[
 struct Arguments {
     #[command(subcommand)]
     action: Action,
+}
+
+#[derive(Args)]
+struct ReleaseTargets {
+    /// Select a Rust target triple (defaults to the host's release target).
+    #[arg(long)]
+    target: Option<String>,
+    /// Select all supported release targets.
+    #[arg(long, conflicts_with = "target")]
+    all: bool,
 }
 
 #[derive(Subcommand)]
@@ -62,14 +74,14 @@ enum Action {
         debug: bool,
     },
     Build {
-        #[arg(long)]
-        target: Option<String>,
+        #[command(flatten)]
+        targets: ReleaseTargets,
     },
     /// Build and install the native release executable for the current user.
     Install,
     Bundle {
-        #[arg(long)]
-        target: Option<String>,
+        #[command(flatten)]
+        targets: ReleaseTargets,
         /// Defer the checksum manifest until all CI artifacts have been downloaded.
         #[arg(long)]
         skip_checksums: bool,
@@ -214,8 +226,20 @@ impl Workspace {
                 debug,
             } => {
                 if !firmware_only {
+                    let all_release_targets = target.is_none() && self.host.contains("linux");
                     let target = self.target(target)?;
-                    run(Command::new("rustup").args(["target", "add", &target]))?;
+                    let rust_targets = if all_release_targets {
+                        TARGETS
+                    } else {
+                        &[target.as_str()]
+                    };
+                    run(Command::new("rustup")
+                        .args(["target", "add"])
+                        .args(rust_targets))?;
+                    if all_release_targets || self.macos_cross_build(&target) {
+                        let sdk = macos_sdk::setup(&self.root)?;
+                        println!("Prepared macOS SDK at {}.", sdk.display());
+                    }
                     self.check_tools(&target, false)?;
                     let helper = self.prepare(&target)?;
                     if nodebug || debug {
@@ -228,12 +252,21 @@ impl Workspace {
                     blink::setup()?;
                 }
             }
-            Action::Build { target } => {
-                let target = self.target(target)?;
-                self.check_tools(&target, false)?;
-                let helper = self.prepare(&target)?;
-                let executable = self.build(&target, &helper)?;
-                println!("{}", executable.display());
+            Action::Build { targets } => {
+                let all = targets.all;
+                let mut executables = Vec::new();
+                for target in self.release_targets(targets)? {
+                    let helper = self.prepare(&target)?;
+                    let executable = self.build(&target, &helper)?;
+                    if all {
+                        executables.push(executable);
+                    } else {
+                        println!("{}", executable.display());
+                    }
+                }
+                if all {
+                    self.publish_executables(&executables)?;
+                }
             }
             Action::Install => {
                 let target = self.target(None)?;
@@ -243,16 +276,16 @@ impl Workspace {
                 self.install(&target, &executable)?;
             }
             Action::Bundle {
-                target,
+                targets,
                 skip_checksums,
             } => {
-                let target = self.target(target)?;
-                self.check_tools(&target, false)?;
-                let helper = self.prepare(&target)?;
-                let executable = self.build(&target, &helper)?;
-                self.smoke(&target, &executable, Some(&helper))?;
-                let binary = self.package(&target, &executable, &helper, skip_checksums)?;
-                println!("{}", binary.display());
+                for target in self.release_targets(targets)? {
+                    let helper = self.prepare(&target)?;
+                    let executable = self.build(&target, &helper)?;
+                    self.smoke(&target, &executable, Some(&helper))?;
+                    let binary = self.package(&target, &executable, &helper, skip_checksums)?;
+                    println!("{}", binary.display());
+                }
             }
             Action::Smoke { target, binary } => {
                 let target = self.target(Some(target))?;
@@ -303,6 +336,28 @@ impl Workspace {
             _ => unreachable!("this action does not need build tools"),
         }
         Ok(())
+    }
+
+    fn release_targets(&self, selection: ReleaseTargets) -> Result<Vec<String>> {
+        let targets = if selection.all {
+            TARGETS
+                .iter()
+                .map(|&target| {
+                    self.target(Some(target.to_owned())).with_context(|| {
+                        format!(
+                            "Cannot build {target} on {} with --all. Use Linux or WSL with the cross-build tools.",
+                            self.host
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            vec![self.target(selection.target)?]
+        };
+        for target in &targets {
+            self.check_tools(target, false)?;
+        }
+        Ok(targets)
     }
 
     fn target(&self, target: Option<String>) -> Result<String> {
@@ -369,16 +424,7 @@ impl Workspace {
             }
         }
         if self.macos_cross_build(target) {
-            let sdk = env::var_os("SDKROOT")
-                .map(PathBuf::from)
-                .context("Set SDKROOT to the macOS SDK before building macOS binaries on Linux.")?;
-            ensure!(
-                sdk.join("System/Library/Frameworks/IOKit.framework")
-                    .is_dir()
-                    && sdk.join("usr/lib/libSystem.tbd").is_file(),
-                "SDKROOT does not contain a usable macOS SDK: {}",
-                sdk.display()
-            );
+            macos_sdk::resolve(&self.root)?;
             output(Command::new("rcodesign").arg("--version"))
                 .context("Install rcodesign to sign macOS bundles on Linux.")?;
         }
@@ -512,6 +558,9 @@ impl Workspace {
             if !target.contains("windows") {
                 command.env("FFF_AVR_DEPS", self.native_sources()?);
             }
+            if self.macos_cross_build(target) {
+                command.env("SDKROOT", macos_sdk::resolve(&self.root)?);
+            }
             run(command
                 .arg(script)
                 .arg(build.path().join(&self.manifest.source_root))
@@ -565,7 +614,9 @@ impl Workspace {
             cargo.arg("build");
         }
         if self.macos_cross_build(target) {
-            cargo.env("MACOSX_DEPLOYMENT_TARGET", "11.0");
+            cargo
+                .env("MACOSX_DEPLOYMENT_TARGET", "11.0")
+                .env("SDKROOT", macos_sdk::resolve(&self.root)?);
         }
         let outputs = env::var_os("CARGO_TARGET_DIR")
             .map(|path| self.root.join(path))
@@ -593,6 +644,25 @@ impl Workspace {
         let executable = outputs.join(BundleNames::new(target).executable);
         copy_executable(&cargo_executable, &executable)?;
         Ok(executable)
+    }
+
+    fn publish_executables(&self, executables: &[PathBuf]) -> Result<()> {
+        let out = self.root.join("dist");
+        fs::create_dir_all(&out)?;
+        let _lock = dist_lock(&self.work)?;
+        let refresh_checksums = out.join("checksums.json").try_exists()?;
+        let copied = executables.iter().try_for_each(|executable| -> Result<()> {
+            let name = executable.file_name().context("Missing executable name")?;
+            let destination = out.join(name);
+            copy_executable(executable, &destination)
+                .with_context(|| format!("Could not copy {}", destination.display()))?;
+            println!("{}", destination.display());
+            Ok(())
+        });
+        if refresh_checksums {
+            write_checksums(&out, false)?;
+        }
+        copied
     }
 
     fn install(&self, target: &str, executable: &Path) -> Result<()> {
@@ -846,7 +916,7 @@ impl Workspace {
         let _dist_lock = dist_lock(&self.work)?;
         let binary = out.join(&names.binary);
         if names.platform == "macos" {
-            replace_app(&direct, &binary, staging)?;
+            replace_directory(&direct, &binary, staging)?;
         } else {
             fs::rename(&direct, &binary)?;
         }
@@ -1131,17 +1201,22 @@ fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace_app(staged: &Path, destination: &Path, staging: &Path) -> Result<()> {
-    let previous = staging.join("previous.app");
-    if destination.exists() {
+fn replace_directory(staged: &Path, destination: &Path, staging: &Path) -> Result<()> {
+    let previous = staging.join("previous");
+    let had_previous = match destination.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if had_previous {
         fs::rename(destination, &previous)?;
     }
     if let Err(error) = fs::rename(staged, destination) {
-        if previous.exists() {
+        if had_previous {
             fs::rename(&previous, destination)
-                .context("Could not restore the previous macOS app")?;
+                .with_context(|| format!("Could not restore {}", destination.display()))?;
         }
-        return Err(error).context("Could not install the staged macOS app in dist");
+        return Err(error).with_context(|| format!("Could not install {}", destination.display()));
     }
     Ok(())
 }

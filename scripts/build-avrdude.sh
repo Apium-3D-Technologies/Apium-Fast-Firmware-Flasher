@@ -14,6 +14,7 @@ prefix=$(CDPATH= cd -- "$build_dir/native-prefix" && pwd)
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 darwin_cross=false
+native_headers="-I$prefix/include -I$prefix/include/libusb-1.0"
 case "$target" in
   *-unknown-linux-musl|*-unknown-linux-musleabihf)
     case "$target" in
@@ -32,8 +33,8 @@ case "$target" in
   *-apple-darwin)
     export MACOSX_DEPLOYMENT_TARGET=11.0
     case "$target" in x86_64-*) dep_arch=x86_64; zig_arch=x86_64 ;; *) dep_arch=arm64; zig_arch=aarch64 ;; esac
-    set -- -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_OSX_ARCHITECTURES=$dep_arch" \
-      "-DCMAKE_EXE_LINKER_FLAGS=-framework IOKit -framework CoreFoundation -framework Security -framework Foundation"
+    macos_linker_flags="-framework IOKit -framework CoreFoundation -framework Security -framework Foundation"
+    set -- -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_OSX_ARCHITECTURES=$dep_arch"
     if [ "$(uname -s)" = Darwin ]; then
       export CFLAGS="${CFLAGS:-} -arch $dep_arch"
       export LDFLAGS="${LDFLAGS:-} -arch $dep_arch"
@@ -42,10 +43,20 @@ case "$target" in
       : "${SDKROOT:?Set SDKROOT to the macOS SDK for a Darwin cross-build}"
       export FFF_ZIG_TARGET="$zig_arch-macos.11.0"
       export CC="$script_dir/zig-cc.sh" CXX="$script_dir/zig-cxx.sh" AR="$script_dir/zig-ar.sh" RANLIB="$script_dir/zig-ranlib.sh"
-      export CFLAGS="${CFLAGS:-} -isysroot \"$SDKROOT\""
-      export LDFLAGS="${LDFLAGS:-} -isysroot \"$SDKROOT\""
-      set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" "-DCMAKE_OSX_SYSROOT=$SDKROOT"
+      # Zig needs explicit framework and library search paths when cross-building Darwin.
+      sdk_framework_dir="$SDKROOT/System/Library/Frameworks"
+      # The release helper does not link the UBSan runtime used by unoptimized Zig C builds.
+      sdk_compile_flags="-fno-sanitize=undefined -isystem \"$SDKROOT/usr/include\" -iframework \"$sdk_framework_dir\""
+      sdk_linker_flags="-F\"$sdk_framework_dir\" -L\"$SDKROOT/usr/lib\""
+      export CFLAGS="${CFLAGS:-} -isysroot \"$SDKROOT\" $sdk_compile_flags"
+      export CXXFLAGS="${CXXFLAGS:-} -isysroot \"$SDKROOT\" $sdk_compile_flags"
+      export LDFLAGS="${LDFLAGS:-} -isysroot \"$SDKROOT\" $sdk_linker_flags"
+      native_headers="$native_headers $sdk_compile_flags"
+      macos_linker_flags="$sdk_linker_flags $macos_linker_flags"
+      set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" \
+        "-DCMAKE_OSX_SYSROOT=$SDKROOT" "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB"
     fi
+    set -- "$@" "-DCMAKE_EXE_LINKER_FLAGS=$macos_linker_flags"
     dep_host="$target"
     (cd "$build_dir/libusb"; "$FFF_AVR_DEPS/libusb/configure" --prefix="$prefix" --host="$dep_host" --disable-shared --enable-static; make -j4; make install) >&2
     ;;
@@ -72,21 +83,14 @@ set -- -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
   -DUSE_EXTERNAL_LIBS=OFF -DBUILD_DOC=OFF -DBUILD_SHARED_LIBS=OFF \
   -DHAVE_LIBELF=0 -DHAVE_LIBUSB=0 -DHAVE_LIBUSB_WIN32=0 -DHAVE_LIBFTDI=0 \
   -DHAVE_LIBREADLINE=0 -DHAVE_LIBSERIALPORT=0 \
-  "-DCMAKE_PREFIX_PATH=$prefix" "-DCMAKE_C_FLAGS=-I$prefix/include -I$prefix/include/libusb-1.0" \
+  "-DCMAKE_PREFIX_PATH=$prefix" "-DCMAKE_C_FLAGS=$native_headers" \
   "-DHAVE_LIBUSB_1_0=$prefix/lib/libusb-1.0.a" "-DHAVE_LIBFTDI1=$prefix/lib/libftdi1.a"
 
 case "$target" in
-  aarch64-apple-darwin)
-    set -- "$@" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-      "-DCMAKE_PREFIX_PATH=$prefix" "-DCMAKE_C_FLAGS=-I$prefix/include -I$prefix/include/libusb-1.0" \
-      "-DHAVE_LIBUSB_1_0=$prefix/lib/libusb-1.0.a" "-DHAVE_LIBHIDAPI=$prefix/lib/libhidapi.a" \
-      "-DHAVE_LIBFTDI1=$prefix/lib/libftdi1.a" \
-      "-DCMAKE_EXE_LINKER_FLAGS=-framework IOKit -framework CoreFoundation -framework Security -framework Foundation"
-    ;;
-  x86_64-apple-darwin)
-    set -- "$@" -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+  *-apple-darwin)
+    set -- "$@" "-DCMAKE_OSX_ARCHITECTURES=$dep_arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
       "-DHAVE_LIBHIDAPI=$prefix/lib/libhidapi.a" \
-      "-DCMAKE_EXE_LINKER_FLAGS=-framework IOKit -framework CoreFoundation -framework Security -framework Foundation"
+      "-DCMAKE_EXE_LINKER_FLAGS=$macos_linker_flags"
     ;;
   *-unknown-linux-musl|*-unknown-linux-musleabihf)
     case "$target" in
@@ -109,7 +113,8 @@ case "$target" in
   *) printf 'Unsupported AVRDUDE build target: %s\n' "$target" >&2; exit 1 ;;
 esac
 if [ "$darwin_cross" = true ]; then
-  set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" "-DCMAKE_OSX_SYSROOT=$SDKROOT"
+  set -- "$@" -DCMAKE_SYSTEM_NAME=Darwin "-DCMAKE_SYSTEM_PROCESSOR=$dep_arch" \
+    "-DCMAKE_OSX_SYSROOT=$SDKROOT" "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB"
 fi
 
 cmake "$@" >&2

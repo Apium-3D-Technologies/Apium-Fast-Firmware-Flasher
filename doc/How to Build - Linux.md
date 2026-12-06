@@ -7,7 +7,7 @@
 
 ```sh
 sudo apt update
-sudo apt install build-essential curl cmake flex bison pkg-config xz-utils
+sudo apt install build-essential curl cmake flex bison pkg-config python3 xz-utils
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh
 mkdir -p "$HOME/.local/bin"
 sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b "$HOME/.local/bin"
@@ -37,21 +37,32 @@ For ARM, replace the target with `aarch64-unknown-linux-musl` or `armv7-unknown-
 
 ## Cross-build Windows and macOS
 
-- Windows x64 needs Clang, LLVM, LLD, and [cargo-xwin](https://github.com/rust-cross/cargo-xwin). The release workflow downloads the pinned AVRDUDE executable.
-- macOS needs Zig, cargo-zigbuild, [rcodesign](https://github.com/indygreg/apple-platform-rs), and a macOS SDK at `SDKROOT`. The SDK must include headers and framework stubs for both architectures.
+- Windows x64 needs Clang, LLVM, LLD, and [cargo-xwin](https://github.com/rust-cross/cargo-xwin). On Debian/Ubuntu, install the system packages with `sudo apt install clang lld llvm`.
+- macOS needs Zig, cargo-zigbuild, Python 3 for SDK extraction, and [rcodesign](https://github.com/indygreg/apple-platform-rs). Setup verifies the macOS 13.3 SDK from Apple and stores it in `~/.local/share/fff/` or `$XDG_DATA_HOME/fff/`. Set `SDKROOT` to use your own SDK with headers and framework stubs for both architectures.
 
 ```sh
 cargo install cargo-xwin --version 0.23.1 --locked
-rustup target add x86_64-pc-windows-msvc
+task setup -- --app-only --target x86_64-pc-windows-msvc
 task bundle -- --target x86_64-pc-windows-msvc
 ```
 
 ```sh
-export SDKROOT=/path/to/MacOSX.sdk
-rustup target add x86_64-apple-darwin aarch64-apple-darwin
+task setup -- --app-only --target x86_64-apple-darwin
+task setup -- --app-only --target aarch64-apple-darwin
 task bundle -- --target x86_64-apple-darwin
 task bundle -- --target aarch64-apple-darwin
 ```
+
+### Build all six release targets
+
+With the build tools above installed on Linux or WSL, run these commands from the repository root.
+
+```sh
+task setup
+task build:all
+```
+
+Setup installs all six Rust targets and prepares the local SDK. Use `task setup -- --app-only` to prepare just the application builds. Both `task build:all` and `task build -- --all` build the six executables in `target/fff/build/` and copy them to `dist/` with their platform and architecture in the filenames. Use `task bundle -- --all` for release archives in `dist/` and install `qemu-user-static` for bundle checks on Linux targets with a different CPU architecture from the host.
 
 ### GitHub Actions
 
