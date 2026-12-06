@@ -4,12 +4,18 @@
 fff list
 ```
 
-Show connected firmware targets, their device IDs and ports or drives, and any access problems.
+Show connected firmware targets in the Device ID, Device, and Endpoint columns.
+Use `--verbose` to add Owner Process and Board profile. On Linux, macOS, and Windows, FFF checks existing serial handles without opening the port. Owner Process shows the name and PID of each visible process that holds the endpoint. If the check is incomplete and finds no owner, the column shows Unknown.
+
+In a color terminal, yellow marks a serial endpoint with a visible owner and green marks a complete check with no holder. White indicates an unknown status. Red marks an access issue. These results are a snapshot. A process holding a port open may share it with others.
+
+The JSON result includes `port_usage` for each device. Each entry has a `port`, a `status` of `in_use`, `free`, or `unknown`, its visible `owners`, and a `complete` flag. The device-level `port_owners` list contains the same visible owners without duplicates.
 
 ## Flags
 
 | Flag | Value / type | Example | Description |
 | --- | --- | --- | --- |
+| `--verbose`, `--v` | — | `--verbose` | Show owner processes and board profiles. |
 | `--can` | — | `--can` | Use Klipper CAN and Katapult targets. |
 | `--host` | SSH host alias or user@hostname | `--host printer` | Connect to the Linux printer host using OpenSSH. |
 | `--can-interface` | SocketCAN interface or USB adapter ID | `--can-interface can0` | Select an exact CAN interface or adapter. IDs appear in `fff list --can`. |
@@ -24,6 +30,7 @@ Show connected firmware targets, their device IDs and ports or drives, and any a
 ## Examples
 
 ```sh
+fff list --verbose
 fff list --json
 fff list --can
 fff list --can --host printer

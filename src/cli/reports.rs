@@ -1,7 +1,8 @@
 use crate::{
+    access::{PortUsage, PortUsageMap},
     aliases::Aliases,
     boards::Board,
-    devices::Device,
+    devices::{AccessTransport, Device},
     firmware::Range,
     flash::{
         EraseCheck, FlashCheck, IdentityReport,
@@ -11,18 +12,29 @@ use crate::{
 use std::{
     fmt::Write,
     io::{self, IsTerminal},
-    path::{Path, PathBuf},
+    path::Path,
 };
+
+use clap::builder::styling::{AnsiColor, Style};
 
 use super::terminal::{self, TITLE};
 
 const DEVICE_COLUMNS: [&str; 4] = ["Device ID", "Device", "Endpoint", "Board profile"];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeviceTable {
+    List,
+    Verbose,
+    Detect,
+}
+
 pub(super) fn devices(
     devices: &[&Device],
     aliases: &Aliases,
     concise: bool,
-    separate_tty: bool,
+    layout: DeviceTable,
+    rich: bool,
+    usage: &PortUsageMap<'_>,
 ) -> String {
     if devices.is_empty() {
         return "No firmware targets detected.".into();
@@ -58,28 +70,55 @@ pub(super) fn devices(
         } else {
             format!("{} ({aliases})", device.name)
         };
+        let endpoint = listed_endpoints(device, |path| {
+            if rich {
+                let in_use = usage.get(path).and_then(PortUsage::in_use);
+                endpoint_style(device, path, in_use)
+            } else {
+                None
+            }
+        });
         (
             device,
-            device.id.clone(),
-            display_cell(name),
-            display_cell(device.board_candidates.join(", ")),
+            device.id.clone().into(),
+            display_cell(name).into(),
+            endpoint,
         )
     });
-    let mut text = if separate_tty {
-        table(
-            ["Device ID", "Device", "TTY", "Endpoint", "Board profile"],
-            rows.map(|(device, id, name, profile)| {
-                let (tty, endpoint) = linux_listed_endpoints(device);
-                [id, name, tty, endpoint, profile]
+    let profile = |device: &Device| Cell::from(display_cell(device.board_candidates.join(", ")));
+    let mut text = match layout {
+        DeviceTable::List => styled_table(
+            ["Device ID", "Device", "Endpoint"],
+            rows.map(|(_, id, name, endpoint)| [id, name, endpoint])
+                .collect(),
+            rich,
+        ),
+        DeviceTable::Verbose => styled_table(
+            [
+                "Device ID",
+                "Device",
+                "Endpoint",
+                "Owner Process",
+                "Board profile",
+            ],
+            rows.map(|(device, id, name, endpoint)| {
+                [
+                    id,
+                    name,
+                    endpoint,
+                    owner_processes(device, usage),
+                    profile(device),
+                ]
             })
             .collect(),
-        )
-    } else {
-        table(
+            rich,
+        ),
+        DeviceTable::Detect => styled_table(
             DEVICE_COLUMNS,
-            rows.map(|(device, id, name, profile)| [id, name, listed_endpoints(device), profile])
+            rows.map(|(device, id, name, endpoint)| [id, name, endpoint, profile(device)])
                 .collect(),
-        )
+            rich,
+        ),
     };
     for device in devices {
         for issue in &device.access {
@@ -94,40 +133,70 @@ pub(super) fn devices(
     text
 }
 
-fn listed_endpoints(device: &Device) -> String {
-    let mut paths = endpoints(device);
-    for path in &device.serial_by_id {
-        if !device.ports.contains(path) {
-            let _ = write!(paths, "\n{}", clean_cell(&path.to_string_lossy()));
-        }
+fn listed_endpoints(device: &Device, style: impl Fn(&Path) -> Option<Style>) -> Cell {
+    let mut cell = Cell::default();
+    for path in device.ports.iter().chain(device.volume.iter()) {
+        cell.push_endpoint(path, ", ", style(path));
     }
-    paths
+    let mut cell = cell.or_dash();
+    for path in device
+        .serial_by_id
+        .iter()
+        .filter(|p| !device.ports.contains(p))
+    {
+        cell.push_endpoint(path, "\n", style(path));
+    }
+    cell
 }
 
-fn linux_listed_endpoints(device: &Device) -> (String, String) {
-    let (tty, mut other): (Vec<_>, Vec<_>) = device.ports.iter().partition(|path| {
-        path.parent() == Some(Path::new("/dev"))
-            && path
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"tty"))
-    });
-    other.extend(device.volume.iter());
-    other.extend(
-        device
-            .serial_by_id
-            .iter()
-            .filter(|path| !device.ports.contains(path)),
-    );
-    let cell = |paths: Vec<&PathBuf>| {
-        display_cell(
-            paths
-                .into_iter()
-                .map(|path| clean_cell(&path.to_string_lossy()))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+fn owner_processes(device: &Device, usage: &PortUsageMap<'_>) -> Cell {
+    let mut lines = Vec::new();
+    for path in &device.ports {
+        let port = usage.get(path.as_path());
+        if port.and_then(PortUsage::in_use).is_none() {
+            let endpoint = clean_cell(&path.to_string_lossy());
+            lines.push(if device.ports.len() == 1 {
+                "Unknown".into()
+            } else {
+                format!("Unknown ({endpoint})")
+            });
+        }
+        for owner in port.into_iter().flat_map(|port| &port.owners) {
+            let program = clean_cell(&owner.program);
+            let pid = owner.pid;
+            let label = if device.ports.len() == 1 {
+                format!("{program} (PID {pid})")
+            } else {
+                let endpoint = clean_cell(&path.to_string_lossy());
+                format!("{program} (PID {pid}, {endpoint})")
+            };
+            lines.push(label);
+        }
+    }
+    display_cell(lines.join("\n")).into()
+}
+
+fn endpoint_style(device: &Device, path: &Path, in_use: Option<bool>) -> Option<Style> {
+    if in_use == Some(true) {
+        return Some(terminal::KEY);
+    }
+    let transport = if device.volume.as_deref() == Some(path) {
+        AccessTransport::Uf2Drive
+    } else {
+        AccessTransport::Serial
     };
-    (cell(tty), cell(other))
+    if device.access.iter().any(|issue| {
+        issue.transport == AccessTransport::Enumeration
+            || (issue.transport == transport
+                && issue.port.as_deref().is_none_or(|port| {
+                    port == path
+                        || (device.serial_by_id.iter().any(|alias| alias == path)
+                            && std::fs::canonicalize(path).is_ok_and(|target| target == port))
+                }))
+    }) {
+        return Some(AnsiColor::Red.on_default());
+    }
+    in_use.map(|_| AnsiColor::Green.on_default())
 }
 
 fn endpoints(device: &Device) -> String {
@@ -156,25 +225,84 @@ fn width(text: &str) -> usize {
     ratatui::text::Span::raw(text).width()
 }
 
+#[derive(Default)]
+struct Cell {
+    text: String,
+    styles: Vec<(std::ops::Range<usize>, Style)>,
+}
+
+impl From<String> for Cell {
+    fn from(text: String) -> Self {
+        Self {
+            text: text
+                .split('\n')
+                .map(clean_cell)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            styles: Vec::new(),
+        }
+    }
+}
+
+impl Cell {
+    fn or_dash(self) -> Self {
+        if self.text.is_empty() {
+            "-".to_owned().into()
+        } else {
+            self
+        }
+    }
+
+    fn push_endpoint(&mut self, path: &Path, separator: &str, style: Option<Style>) {
+        if !self.text.is_empty() {
+            self.text.push_str(separator);
+        }
+        let start = self.text.len();
+        self.text.push_str(&clean_cell(&path.to_string_lossy()));
+        if let Some(style) = style {
+            self.styles.push((start..self.text.len(), style));
+        }
+    }
+
+    fn render(&self, start: usize, line: &str) -> String {
+        let mut rendered = String::new();
+        let end = start + line.len();
+        let mut cursor = start;
+        // Apply color after wrapping so escape codes never count toward column widths.
+        for (span, style) in &self.styles {
+            let from = span.start.max(start);
+            let to = span.end.min(end);
+            if from < to {
+                rendered.push_str(&self.text[cursor..from]);
+                rendered.push_str(&terminal::highlight(&self.text[from..to], *style, true));
+                cursor = to;
+            }
+        }
+        rendered.push_str(&self.text[cursor..end]);
+        rendered
+    }
+}
+
 pub(super) fn table<const COLUMNS: usize>(
     headers: [&str; COLUMNS],
     rows: Vec<[String; COLUMNS]>,
 ) -> String {
-    let rows: Vec<_> = rows
-        .into_iter()
-        .map(|row| {
-            row.map(|cell| {
-                cell.split('\n')
-                    .map(clean_cell)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-        })
-        .collect();
+    styled_table(
+        headers,
+        rows.into_iter().map(|row| row.map(Cell::from)).collect(),
+        terminal::rich_output(false),
+    )
+}
+
+fn styled_table<const COLUMNS: usize>(
+    headers: [&str; COLUMNS],
+    rows: Vec<[Cell; COLUMNS]>,
+    rich: bool,
+) -> String {
     let minimum = headers.map(width);
     let mut widths: [usize; COLUMNS] = std::array::from_fn(|column| {
         rows.iter()
-            .flat_map(|row| row[column].split('\n').map(width))
+            .flat_map(|row| row[column].text.split('\n').map(width))
             .fold(minimum[column], usize::max)
     });
     if io::stdout().is_terminal()
@@ -203,37 +331,49 @@ pub(super) fn table<const COLUMNS: usize>(
         line.push(right);
         line
     };
-    let format_row = |text: &mut String, cells: [&str; COLUMNS], bold: bool| {
+    let format_row = |text: &mut String, cells: [(&str, String); COLUMNS]| {
         text.push_str("\n│");
-        for (cell, column_width) in cells.into_iter().zip(widths) {
+        for ((cell, rendered), column_width) in cells.into_iter().zip(widths) {
             let padding = column_width.saturating_sub(width(cell));
-            let cell = terminal::highlight(cell, TITLE, bold);
-            let _ = write!(text, " {cell}{:padding$} │", "");
+            let _ = write!(text, " {rendered}{:padding$} │", "");
         }
     };
-    let rich = terminal::rich_output(false);
     let mut text = rule('╭', '┬', '╮');
-    format_row(&mut text, headers, rich);
+    format_row(
+        &mut text,
+        headers.map(|header| (header, terminal::highlight(header, TITLE, rich))),
+    );
     let _ = write!(text, "\n{}", rule('├', '┼', '┤'));
     for row in rows {
         let mut columns = std::array::from_fn::<_, COLUMNS, _>(|i| {
-            row[i]
+            let cell = &row[i];
+            cell.text
                 .split('\n')
-                .flat_map(move |line| wrap_cell(line, widths[i]))
+                .scan(0, |offset, line| {
+                    let start = *offset;
+                    *offset += line.len() + 1;
+                    Some((start, line))
+                })
+                .flat_map(move |(start, line)| {
+                    wrap_cell(line, widths[i])
+                        .into_iter()
+                        .map(move |(offset, line)| (line, cell.render(start + offset, line)))
+                })
         });
         loop {
             let cells = std::array::from_fn(|i| columns[i].next());
             if cells.iter().all(Option::is_none) {
                 break;
             }
-            format_row(&mut text, cells.map(Option::unwrap_or_default), false);
+            format_row(&mut text, cells.map(Option::unwrap_or_default));
         }
     }
     let _ = write!(text, "\n{}", rule('╰', '┴', '╯'));
     text
 }
 
-fn wrap_cell(mut text: &str, limit: usize) -> Vec<&str> {
+fn wrap_cell(mut text: &str, limit: usize) -> Vec<(usize, &str)> {
+    let len = text.len();
     let mut lines = Vec::new();
     while width(text) > limit {
         let mut used = 0;
@@ -253,10 +393,10 @@ fn wrap_cell(mut text: &str, limit: usize) -> Vec<&str> {
         if split == 0 {
             break;
         }
-        lines.push(&text[..split]);
+        lines.push((len - text.len(), &text[..split]));
         text = text[split..].trim_start_matches(' ');
     }
-    lines.push(text);
+    lines.push((len - text.len(), text));
     lines
 }
 
@@ -508,12 +648,17 @@ pub(super) fn erase_preview(check: &EraseCheck, concise: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Owner;
     use crate::boards::Protocol;
+    use std::path::PathBuf;
 
     #[test]
     fn narrow_tables_wrap_prose_at_words_and_keep_long_identifiers() {
-        assert_eq!(wrap_cell("Isolate the loads", 10), ["Isolate", "the loads"]);
-        assert_eq!(wrap_cell("serial:COM30", 8).concat(), "serial:COM30");
+        assert_eq!(
+            wrap_cell("Isolate the loads", 10),
+            [(0, "Isolate"), (8, "the loads")]
+        );
+        assert_eq!(wrap_cell("serial:COM30", 8), [(0, "serial:C"), (8, "OM30")]);
     }
 
     #[test]
@@ -521,14 +666,21 @@ mod tests {
         let aliases = Aliases::default();
         for concise in [false, true] {
             assert_eq!(
-                devices(&[], &aliases, concise, false),
+                devices(
+                    &[],
+                    &aliases,
+                    concise,
+                    DeviceTable::List,
+                    false,
+                    &PortUsageMap::new()
+                ),
                 "No firmware targets detected."
             );
         }
     }
 
     #[test]
-    fn linux_device_table_shows_tty_ports_in_their_own_column() {
+    fn compact_list_shows_tty_ports_aliases_and_drives_as_endpoints() {
         let mut device = Device::explicit_port(Path::new("/dev/ttyACM0"));
         let serial_id = "/dev/serial/by-id/usb-Klipper_sam3x8e_0123-if00";
         device.serial_by_id.push(serial_id.into());
@@ -538,7 +690,14 @@ mod tests {
             volume: Some("/media/RPI-RP2".into()),
             ..Device::default()
         };
-        let text = devices(&[&device, &tty_only, &mass_storage], &aliases, false, true);
+        let text = devices(
+            &[&device, &tty_only, &mass_storage],
+            &aliases,
+            false,
+            DeviceTable::List,
+            false,
+            &PortUsageMap::new(),
+        );
         let cells = |line: usize| {
             text.lines()
                 .nth(line)
@@ -548,25 +707,144 @@ mod tests {
                 .map(str::trim)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            cells(1),
-            ["Device ID", "Device", "TTY", "Endpoint", "Board profile"]
-        );
-        assert_eq!(cells(3)[2..4], ["/dev/ttyACM0", serial_id]);
-        assert_eq!(cells(4)[2..4], ["/dev/ttyUSB0", "-"]);
-        assert_eq!(cells(5)[2..4], ["-", "/media/RPI-RP2"]);
+        assert_eq!(cells(1), ["Device ID", "Device", "Endpoint"]);
+        assert_eq!(cells(3)[2], "/dev/ttyACM0");
+        assert_eq!(cells(4)[2], serial_id);
+        assert_eq!(cells(5)[2], "/dev/ttyUSB0");
+        assert_eq!(cells(6)[2], "/media/RPI-RP2");
         device.ports.push(serial_id.into());
         assert_eq!(
-            devices(&[&device], &aliases, false, true)
-                .matches(serial_id)
-                .count(),
+            devices(
+                &[&device],
+                &aliases,
+                false,
+                DeviceTable::List,
+                false,
+                &PortUsageMap::new()
+            )
+            .matches(serial_id)
+            .count(),
             1
         );
         device.ports.pop();
         assert_eq!(
-            devices(&[&device], &aliases, true, true),
+            devices(
+                &[&device],
+                &aliases,
+                true,
+                DeviceTable::List,
+                false,
+                &PortUsageMap::new()
+            ),
             "explicit:/dev/ttyACM0\t-\t/dev/ttyACM0"
         );
+    }
+
+    #[test]
+    fn verbose_list_groups_processes_with_their_serial_ports() {
+        let device = Device {
+            ports: vec!["/dev/ttyACM0".into(), "/dev/ttyACM1".into()],
+            board_candidates: vec!["arduino-due".into()],
+            ..Device::default()
+        };
+        let aliases = Aliases::default();
+        let text = devices(
+            &[&device],
+            &aliases,
+            false,
+            DeviceTable::Verbose,
+            false,
+            &PortUsageMap::new(),
+        );
+        let columns: Vec<_> = text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .trim_matches('│')
+            .split('│')
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                "Device ID",
+                "Device",
+                "Endpoint",
+                "Owner Process",
+                "Board profile"
+            ]
+        );
+        assert!(text.contains("arduino-due"));
+
+        let owners = PortUsageMap::from([
+            (
+                device.ports[0].as_path(),
+                PortUsage {
+                    owners: vec![Owner {
+                        pid: 19,
+                        program: "python".into(),
+                        klipper: true,
+                    }],
+                    complete: false,
+                },
+            ),
+            (
+                device.ports[1].as_path(),
+                PortUsage {
+                    owners: vec![Owner {
+                        pid: 32,
+                        program: "monitor".into(),
+                        klipper: false,
+                    }],
+                    complete: true,
+                },
+            ),
+        ]);
+        assert_eq!(
+            owner_processes(&device, &owners).text,
+            "python (PID 19, /dev/ttyACM0)\nmonitor (PID 32, /dev/ttyACM1)"
+        );
+        assert_eq!(
+            owner_processes(&device, &PortUsageMap::new()).text,
+            "Unknown (/dev/ttyACM0)\nUnknown (/dev/ttyACM1)"
+        );
+    }
+
+    #[test]
+    fn endpoint_colors_follow_each_port_and_preserve_column_widths() {
+        let device = Device {
+            ports: ["COM30", "COM31", "COM32", "COM33"]
+                .map(PathBuf::from)
+                .to_vec(),
+            access: vec![crate::devices::AccessIssue {
+                transport: AccessTransport::Serial,
+                reason: crate::devices::AccessReason::PermissionDenied,
+                os_code: None,
+                interface: None,
+                port: Some("COM32".into()),
+                message: String::new(),
+                windows_instance: None,
+            }],
+            ..Device::default()
+        };
+        let usage = [Some(true), Some(false), None, None];
+        let cell = listed_endpoints(&device, |path| {
+            let index = device.ports.iter().position(|port| port == path).unwrap();
+            endpoint_style(&device, path, usage[index])
+        });
+        let text = styled_table(["Endpoint"], vec![[cell]], true);
+        assert!(text.contains("\x1b[33mCOM30\x1b[0m, \x1b[32mCOM31\x1b[0m"));
+        assert!(text.contains("\x1b[31mCOM32\x1b[0m, COM33"));
+        let plain = clap::builder::StyledStr::from(text).to_string();
+        let line_width = width(plain.lines().next().unwrap());
+        assert!(plain.lines().all(|line| width(line) == line_width));
+
+        let cell = listed_endpoints(&device, |_| Some(terminal::KEY));
+        let wrapped: Vec<_> = wrap_cell(&cell.text, 4)
+            .into_iter()
+            .map(|(offset, line)| cell.render(offset, line))
+            .collect();
+        assert_eq!(&wrapped[..2], ["\x1b[33mCOM3\x1b[0m", "\x1b[33m0\x1b[0m,"]);
     }
 
     #[test]
@@ -580,9 +858,15 @@ mod tests {
         };
         let other = Device::explicit_port(std::path::Path::new("COM31"));
         let aliases = Aliases::default();
-        let text =
-            clap::builder::StyledStr::from(devices(&[&mega, &other], &aliases, false, false))
-                .to_string();
+        let text = clap::builder::StyledStr::from(devices(
+            &[&mega, &other],
+            &aliases,
+            false,
+            DeviceTable::Detect,
+            false,
+            &PortUsageMap::new(),
+        ))
+        .to_string();
         let cells = |line: &str| {
             line.trim_matches('│')
                 .split('│')
@@ -612,7 +896,14 @@ mod tests {
         let bottom = lines.next().unwrap();
         assert!(bottom.starts_with('╰') && bottom.ends_with('╯'));
         assert_eq!(
-            devices(&[&mega, &other], &aliases, true, false),
+            devices(
+                &[&mega, &other],
+                &aliases,
+                true,
+                DeviceTable::Detect,
+                false,
+                &PortUsageMap::new()
+            ),
             "serial:COM30\tarduino-mega-2560\tCOM30\nexplicit:COM31\t-\tCOM31"
         );
 

@@ -22,6 +22,17 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    #[cfg(windows)]
+    if entry.as_deref()
+        == Some(std::ffi::OsStr::new(
+            fff::access::PORT_USAGE_WORKER_ARGUMENT,
+        ))
+    {
+        return match fff::access::port_usage_worker(std::env::args_os().skip(2)) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => std::process::ExitCode::FAILURE,
+        };
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--fff-refresh-groups")) {
         if let Err(error) = fff::access::resume_group_worker() {

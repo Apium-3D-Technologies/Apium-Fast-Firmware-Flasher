@@ -88,9 +88,15 @@ enum Command {
     /// Use fff detect to identify one board by plugging it in.
     #[command(
         display_order = 10,
-        after_long_help = "Examples\n  fff list\n  fff list --json"
+        after_long_help = "Examples\n  fff list\n  fff list --verbose\n  fff list --json"
     )]
-    List(CanArgs),
+    List {
+        /// Include owner processes and board profiles in the device table.
+        #[arg(long, visible_alias = "v")]
+        verbose: bool,
+        #[command(flatten)]
+        can: CanArgs,
+    },
     /// Read the progress or result of an existing remote Katapult job.
     #[command(display_order = 33)]
     CanStatus {
@@ -331,7 +337,7 @@ enum Command {
 impl Command {
     fn progress_label(&self) -> &'static str {
         match self {
-            Self::List(_) => "Scanning for devices",
+            Self::List { .. } => "Scanning for devices",
             Self::CanStatus { .. } => "Checking remote Katapult job",
             Self::CanRestore { .. } => "Restoring original bootloader",
             Self::Detect { active: true, .. } => "Identifying device",
@@ -1139,17 +1145,26 @@ fn dispatch(
                 "Device selectors for detect require --active",
             ))
         }
-        Command::List(can) if can.enabled() => katapult::list(&can),
-        Command::List(_) => {
+        Command::List { can, .. } if can.enabled() => katapult::list(&can),
+        Command::List { verbose, .. } => {
             let (devices, warnings) =
                 devices::scan_with_diagnostics().map_err(|error| Error::from_anyhow(3, error))?;
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
             let devices: Vec<_> = devices.iter().filter(|device| relevant(device)).collect();
-            let text = reports::devices(&devices, &aliases, concise, cfg!(target_os = "linux"));
+            let layout = if verbose && options.json.is_none() {
+                reports::DeviceTable::Verbose
+            } else {
+                reports::DeviceTable::List
+            };
+            let usage = listed_port_usage(
+                &devices,
+                options.json.is_some() || !concise && (verbose || rich),
+            );
+            let text = reports::devices(&devices, &aliases, concise, layout, rich, &usage);
             let entries: Vec<_> = if options.json.is_some() {
                 devices
                     .iter()
-                    .map(|device| device_json(device, &aliases))
+                    .map(|device| device_json(device, &aliases, &usage))
                     .collect()
             } else {
                 Vec::new()
@@ -1191,9 +1206,17 @@ fn dispatch(
                 return Ok(Output::new(Value::Null, selector));
             }
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
-            let text = reports::devices(&[&device], &aliases, concise, false);
+            let usage = listed_port_usage(&[&device], options.json.is_some() || rich);
+            let text = reports::devices(
+                &[&device],
+                &aliases,
+                concise,
+                reports::DeviceTable::Detect,
+                rich,
+                &usage,
+            );
             let data = if options.json.is_some() {
-                device_json(&device, &aliases)
+                device_json(&device, &aliases, &usage)
             } else {
                 Value::Null
             };
@@ -1496,12 +1519,57 @@ pub(crate) fn relevant(device: &Device) -> bool {
         || !device.access.is_empty()
 }
 
-fn device_json(device: &Device, aliases: &aliases::Aliases) -> Value {
+fn listed_port_usage<'a>(devices: &[&'a Device], inspect: bool) -> crate::access::PortUsageMap<'a> {
+    if !inspect {
+        return Default::default();
+    }
+    crate::access::port_usage(devices.iter().flat_map(|device| {
+        device
+            .ports
+            .iter()
+            .chain(&device.serial_by_id)
+            .map(PathBuf::as_path)
+    }))
+}
+
+fn device_json(
+    device: &Device,
+    aliases: &aliases::Aliases,
+    usage: &crate::access::PortUsageMap<'_>,
+) -> Value {
     let mut device_json = json!(device);
     device_json["identification"] = json!({"profile_evidence":if device.board_candidates.len()==1 {"usb-profile-match"} else if device.board_candidates.is_empty() {"connection-only"} else {"ambiguous"},"chip_identity":"not_probed","hardware_validation":"unconfirmed"});
     device_json["capabilities"] = json!(crate::detection::capabilities(device));
     device_json["operations"] = json!(crate::detection::operations(device));
-    device_json["port_owners"] = json!(crate::access::owners(device));
+    let mut owners: Vec<_> = device
+        .ports
+        .iter()
+        .filter_map(|path| usage.get(path.as_path()))
+        .flat_map(|port| &port.owners)
+        .collect();
+    owners.sort_by_key(|owner| owner.pid);
+    owners.dedup_by_key(|owner| owner.pid);
+    device_json["port_owners"] = json!(owners);
+    device_json["port_usage"] = json!(
+        device
+            .ports
+            .iter()
+            .map(|path| {
+                let port = usage.get(path.as_path());
+                let status = match port.and_then(|port| port.in_use()) {
+                    Some(true) => "in_use",
+                    Some(false) => "free",
+                    None => "unknown",
+                };
+                json!({
+                    "port": path,
+                    "status": status,
+                    "complete": port.is_some_and(|port| port.complete),
+                    "owners": port.map_or(&[][..], |port| port.owners.as_slice()),
+                })
+            })
+            .collect::<Vec<_>>()
+    );
     device_json["aliases"] = json!(
         aliases
             .labels(device)
@@ -1509,6 +1577,54 @@ fn device_json(device: &Device, aliases: &aliases::Aliases) -> Value {
             .collect::<Vec<_>>()
     );
     device_json
+}
+
+#[cfg(test)]
+#[test]
+fn list_json_distinguishes_in_use_free_and_unknown_endpoints() {
+    use crate::access::{Owner, PortUsage, PortUsageMap};
+
+    let device = Device {
+        ports: ["COM30", "COM31", "COM32", "COM33"]
+            .map(PathBuf::from)
+            .to_vec(),
+        ..Device::default()
+    };
+    let owner = Owner {
+        pid: 19,
+        program: "monitor".into(),
+        klipper: false,
+    };
+    let usage = PortUsageMap::from([
+        (
+            device.ports[0].as_path(),
+            PortUsage {
+                owners: vec![owner.clone()],
+                complete: false,
+            },
+        ),
+        (
+            device.ports[1].as_path(),
+            PortUsage {
+                owners: Vec::new(),
+                complete: true,
+            },
+        ),
+        (
+            device.ports[3].as_path(),
+            PortUsage {
+                owners: vec![owner],
+                complete: true,
+            },
+        ),
+    ]);
+    let output = device_json(&device, &aliases::Aliases::default(), &usage);
+    assert_eq!(output["port_usage"][0]["status"], "in_use");
+    assert_eq!(output["port_usage"][0]["complete"], false);
+    assert_eq!(output["port_usage"][1]["status"], "free");
+    assert_eq!(output["port_usage"][2]["status"], "unknown");
+    assert_eq!(output["port_owners"].as_array().unwrap().len(), 1);
+    assert_eq!(output["port_owners"][0]["pid"], 19);
 }
 
 fn list_boards(id: Option<&str>, options: RunOptions) -> Result<Output> {

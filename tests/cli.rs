@@ -477,25 +477,34 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     let guide = run(&["guide", "monitor"]);
     assert!(guide.starts_with('╭') && guide.contains("Serial monitor"));
     assert!(guide.contains("fff monitor --port COM4"));
-    let list = run(&["list"]);
-    if list.trim() == "No firmware targets detected." {
-        return;
+    let compact = ["Device ID", "Device", "Endpoint"];
+    let verbose = [
+        "Device ID",
+        "Device",
+        "Endpoint",
+        "Owner Process",
+        "Board profile",
+    ];
+    for (args, columns) in [
+        (&["list"][..], &compact[..]),
+        (&["list", "--verbose"][..], &verbose[..]),
+        (&["list", "--v"][..], &verbose[..]),
+    ] {
+        let list = run(args);
+        if list.trim() == "No firmware targets detected." {
+            continue;
+        }
+        assert!(list.starts_with('╭'));
+        let header = list.lines().nth(1).unwrap();
+        assert_eq!(
+            header
+                .trim_matches('│')
+                .split('│')
+                .map(str::trim)
+                .collect::<Vec<_>>(),
+            columns
+        );
     }
-    assert!(list.starts_with('╭'));
-    let header = list.lines().nth(1).unwrap();
-    let columns: &[&str] = if cfg!(target_os = "linux") {
-        &["Device ID", "Device", "TTY", "Endpoint", "Board profile"]
-    } else {
-        &["Device ID", "Device", "Endpoint", "Board profile"]
-    };
-    assert_eq!(
-        header
-            .trim_matches('│')
-            .split('│')
-            .map(str::trim)
-            .collect::<Vec<_>>(),
-        columns
-    );
     let json: Value =
         serde_json::from_str(&run(&["erase", "arduino-uno-r3", "--dry-run", "--json"])).unwrap();
     assert_eq!(json["result"]["ranges"][0]["end"], 32256);

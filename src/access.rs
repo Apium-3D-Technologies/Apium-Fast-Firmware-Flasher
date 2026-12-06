@@ -1,14 +1,33 @@
-//! Recover a selected Linux USB serial connection without terminating its owner.
+//! Inspect serial endpoint ownership and recover Linux USB serial connections.
 use crate::devices::Device;
 use anyhow::Result;
 use serde::Serialize;
+use std::{collections::HashMap, path::Path};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Owner {
     pub pid: u32,
     pub program: String,
     pub klipper: bool,
 }
+
+#[derive(Default)]
+pub(crate) struct PortUsage {
+    pub owners: Vec<Owner>,
+    pub complete: bool,
+}
+
+impl PortUsage {
+    pub fn in_use(&self) -> Option<bool> {
+        if !self.owners.is_empty() {
+            Some(true)
+        } else {
+            self.complete.then_some(false)
+        }
+    }
+}
+
+pub(crate) type PortUsageMap<'a> = HashMap<&'a Path, PortUsage>;
 
 pub fn owners(device: &Device) -> Vec<Owner> {
     #[cfg(target_os = "linux")]
@@ -21,6 +40,34 @@ pub fn owners(device: &Device) -> Vec<Owner> {
         Vec::new()
     }
 }
+
+/// Inspect existing handles without opening any serial port.
+pub(crate) fn port_usage<'a>(ports: impl Iterator<Item = &'a Path>) -> PortUsageMap<'a> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::port_usage_at(Path::new("/proc"), ports, linux::processes_visible())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::port_usage(ports)
+    }
+    #[cfg(windows)]
+    {
+        windows::port_usage(ports)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = ports;
+        HashMap::new()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{PORT_USAGE_WORKER_ARGUMENT, port_usage_worker};
 
 pub(crate) fn is_klipper_owned(device: &Device) -> bool {
     let owners = owners(device);
@@ -47,11 +94,14 @@ mod linux {
     #[cfg(target_os = "linux")]
     use anyhow::{Context, ensure};
     use std::{
+        collections::HashSet,
         fs,
         io::{Seek, Write},
         os::unix::fs::MetadataExt,
-        path::{Path, PathBuf},
+        path::PathBuf,
     };
+
+    type FileIdentity = (u64, u64);
 
     fn cycle_authorization(
         control: &mut (impl Write + Seek),
@@ -101,41 +151,127 @@ mod linux {
         false
     }
 
-    pub(super) fn owners_at(proc: &Path, ports: &[PathBuf]) -> Vec<Owner> {
-        let ports: Vec<_> = ports
-            .iter()
-            .filter_map(|p| fs::metadata(p).ok().map(|m| (m.dev(), m.ino())))
-            .collect();
-        let mut result = Vec::new();
-        let Ok(processes) = fs::read_dir(proc) else {
-            return result;
-        };
-        for process in processes.flatten() {
+    fn file_identity(path: &Path) -> Option<FileIdentity> {
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+
+    fn visit_port_owners(
+        proc: &Path,
+        ports: &HashSet<FileIdentity>,
+        mut visit: impl FnMut(u32, &Path, HashSet<FileIdentity>),
+    ) -> std::io::Result<bool> {
+        if ports.is_empty() {
+            return Ok(true);
+        }
+        let mut complete = true;
+        for process in fs::read_dir(proc)? {
+            let Ok(process) = process.inspect_err(|error| {
+                complete &= error.kind() == std::io::ErrorKind::NotFound;
+            }) else {
+                continue;
+            };
             let Ok(pid) = process.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
             if pid == std::process::id() {
                 continue;
             }
-            let Ok(fds) = fs::read_dir(process.path().join("fd")) else {
+            let path = process.path();
+            let Ok(fds) = fs::read_dir(path.join("fd")).inspect_err(|error| {
+                complete &= error.kind() == std::io::ErrorKind::NotFound;
+            }) else {
                 continue;
             };
-            if !fds.flatten().any(|fd| {
-                fs::metadata(fd.path()).is_ok_and(|m| ports.contains(&(m.dev(), m.ino())))
-            }) {
-                continue;
+            let matches: HashSet<_> = fds
+                .filter_map(|fd| {
+                    fd.and_then(|fd| fs::metadata(fd.path()))
+                        .inspect_err(|error| {
+                            complete &= error.kind() == std::io::ErrorKind::NotFound;
+                        })
+                        .ok()
+                        .map(|metadata| (metadata.dev(), metadata.ino()))
+                })
+                .filter(|identity| ports.contains(identity))
+                .collect();
+            if !matches.is_empty() {
+                visit(pid, &path, matches);
             }
-            let args = fs::read(process.path().join("cmdline")).unwrap_or_default();
-            let program = fs::read_to_string(process.path().join("comm"))
-                .unwrap_or_else(|_| "unknown".into())
-                .trim()
-                .to_owned();
-            result.push(Owner {
-                pid,
-                program,
-                klipper: is_klipper(&args),
-            });
         }
+        Ok(complete)
+    }
+
+    fn read_owner(pid: u32, path: &Path) -> Owner {
+        let args = fs::read(path.join("cmdline")).unwrap_or_default();
+        let program = fs::read_to_string(path.join("comm"))
+            .unwrap_or_else(|_| "unknown".into())
+            .trim()
+            .to_owned();
+        Owner {
+            pid,
+            program,
+            klipper: is_klipper(&args),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn processes_visible() -> bool {
+        // hidepid can omit entire PID directories, so a successful read_dir is insufficient.
+        fs::read_to_string("/proc/mounts").is_ok_and(|mounts| {
+            mounts.lines().any(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                fields.next() == Some("/proc")
+                    && fields.next() == Some("proc")
+                    && fields.next().is_some_and(|options| {
+                        !options.split(',').any(|option| {
+                            option.starts_with("hidepid=")
+                                && option != "hidepid=0"
+                                && option != "hidepid=off"
+                        })
+                    })
+            })
+        })
+    }
+
+    pub(super) fn port_usage_at<'a>(
+        proc: &Path,
+        ports: impl Iterator<Item = &'a Path>,
+        visible: bool,
+    ) -> PortUsageMap<'a> {
+        let ports: HashMap<_, _> = ports
+            .filter_map(|path| Some((path, file_identity(path)?)))
+            .collect();
+        let identities = ports.values().copied().collect();
+        let mut owners: HashMap<_, Vec<_>> = HashMap::new();
+        let scanned = visit_port_owners(proc, &identities, |pid, path, matches| {
+            let owner = read_owner(pid, path);
+            for identity in matches {
+                owners.entry(identity).or_default().push(owner.clone());
+            }
+        });
+        let Ok(complete) = scanned else {
+            return HashMap::new();
+        };
+        for processes in owners.values_mut() {
+            processes.sort_by_key(|owner| owner.pid);
+        }
+        ports
+            .into_iter()
+            .map(|(path, identity)| {
+                let usage = PortUsage {
+                    owners: owners.get(&identity).cloned().unwrap_or_default(),
+                    complete: visible && complete,
+                };
+                (path, usage)
+            })
+            .collect()
+    }
+
+    pub(super) fn owners_at(proc: &Path, ports: &[PathBuf]) -> Vec<Owner> {
+        let ports = ports.iter().filter_map(|p| file_identity(p)).collect();
+        let mut result = Vec::new();
+        let _ = visit_port_owners(proc, &ports, |pid, path, _| {
+            result.push(read_owner(pid, path));
+        });
         result.sort_by_key(|owner| owner.pid);
         result
     }
@@ -302,6 +438,42 @@ mod linux {
             assert_eq!(owners.len(), 2);
             assert!(owners[0].klipper);
             assert!(!owners[1].klipper);
+        }
+
+        #[test]
+        fn port_owners_distinguish_interfaces_and_match_serial_aliases() -> Result<()> {
+            let temp = tempfile::tempdir()?;
+            let free = temp.path().join("ttyACM0");
+            let held = temp.path().join("ttyACM1");
+            let alias = temp.path().join("serial-by-id");
+            let missing = temp.path().join("ttyACM2");
+            fs::write(&free, "")?;
+            fs::write(&held, "")?;
+            std::os::unix::fs::symlink(&held, &alias)?;
+            let pid = std::process::id() + 1;
+            let fds = temp.path().join(pid.to_string()).join("fd");
+            fs::create_dir_all(&fds)?;
+            std::os::unix::fs::symlink(&held, fds.join("3"))?;
+            fs::write(fds.with_file_name("comm"), "monitor\n")?;
+            let paths = [&free, &held, &alias, &missing];
+            let owners = port_usage_at(temp.path(), paths.into_iter().map(|p| p.as_path()), true);
+            assert_eq!(owners[free.as_path()].in_use(), Some(false));
+            for path in [&held, &alias] {
+                let processes = &owners[path.as_path()].owners;
+                assert_eq!(processes.len(), 1);
+                assert_eq!(processes[0].pid, pid);
+                assert_eq!(processes[0].program, "monitor");
+            }
+            assert!(!owners.contains_key(missing.as_path()));
+            assert!(port_usage_at(&missing, [free.as_path()].into_iter(), true).is_empty());
+            let partial = port_usage_at(
+                temp.path(),
+                [free.as_path(), alias.as_path()].into_iter(),
+                false,
+            );
+            assert_eq!(partial[free.as_path()].in_use(), None);
+            assert_eq!(partial[alias.as_path()].in_use(), Some(true));
+            Ok(())
         }
     }
 }
