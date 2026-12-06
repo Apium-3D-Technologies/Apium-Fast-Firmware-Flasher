@@ -45,6 +45,8 @@ fff info --auto --no-reset
 
 FFF may reset the board or leave it in the bootloader. Use `--board` or `--protocol` if a generic adapter leaves the controller unidentified.
 
+On Linux, if a visible process holds the selected serial connection, MCU Info reports the process name and PID before handing control back. JSON output includes these processes under `error.details.port_owners`.
+
 Use `--probe` with `--board` and, if overriding the transport, with SWD or JTAG. With an explicit AVR programmer protocol, use `--programmer` and `--protocol avr-programmer` together.
 
 [Back to the command overview](overview.md)

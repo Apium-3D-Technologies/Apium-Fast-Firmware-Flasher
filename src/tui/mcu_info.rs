@@ -111,6 +111,28 @@ impl App {
         let Some(protocol) = self.mcu_info_protocol() else {
             self.set_screen(Screen::McuInfo);
             self.status = "Choose a ROM transport or a board profile for this connection.".into();
+            if let Err(busy) = flash::mcu_info::check_port_owners(&target) {
+                let mut rows = vec![
+                    DetailRow::Heading("Connection"),
+                    DetailRow::Field("Device".into(), Text::raw(self.device_name(&target))),
+                ];
+                if let Ok(port) = target.serial_path() {
+                    rows.push(DetailRow::Field(
+                        "Serial port".into(),
+                        Text::raw(port.display().to_string()),
+                    ));
+                }
+                rows.push(DetailRow::Field(
+                    "Owner Process".into(),
+                    Text::from(
+                        busy.owners
+                            .iter()
+                            .map(|owner| Line::raw(owner.to_string()))
+                            .collect::<Vec<_>>(),
+                    ),
+                ));
+                self.mcu_info_result = Some(Ok(DetailPanel { rows, footer: None }));
+            }
             return;
         };
         let board = self.board;
@@ -221,6 +243,35 @@ mod tests {
         (0..buffer.area.width)
             .map(|x| buffer[(x, y)].symbol())
             .collect()
+    }
+
+    #[test]
+    fn busy_mcu_info_screen_shows_each_owner_process() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.purpose = Purpose::McuInfo;
+        app.finish_mcu_info(Err(flash::mcu_info::PortBusy {
+            owners: vec![
+                crate::access::Owner {
+                    pid: 31,
+                    program: "python".into(),
+                    klipper: true,
+                },
+                crate::access::Owner {
+                    pid: 42,
+                    program: "terminal".into(),
+                    klipper: false,
+                },
+            ],
+        }
+        .into()));
+
+        let mut terminal = Terminal::new(TestBackend::new(72, 10))?;
+        terminal.draw(|frame| app.render_mcu_info(frame, frame.area()))?;
+        let buffer = terminal.backend().buffer();
+        assert!((0..10).any(|y| row(buffer, y).contains("Owner Process: python (PID 31)")));
+        assert!((0..10).any(|y| row(buffer, y).contains("Owner Process: terminal (PID 42)")));
+        Ok(())
     }
 
     #[test]

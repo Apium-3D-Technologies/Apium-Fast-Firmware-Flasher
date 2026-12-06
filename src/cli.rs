@@ -810,10 +810,15 @@ impl Error {
     }
 
     fn from_anyhow(code: u8, error: anyhow::Error) -> Self {
+        let details = if let Some(busy) = error.downcast_ref::<flash::mcu_info::PortBusy>() {
+            Some(json!({"port_owners": busy.owners}))
+        } else {
+            crate::diagnostics::Remedy::for_error(&error).map(|r| json!({"remedy": r}))
+        };
         Self {
             code,
             message: format!("{error:#}"),
-            details: crate::diagnostics::Remedy::for_error(&error).map(|r| json!({"remedy": r})),
+            details,
         }
     }
 }
@@ -1814,6 +1819,30 @@ fn operation_target_with_refresh(
 #[cfg(test)]
 mod operation_arrival_tests {
     use super::*;
+
+    #[test]
+    fn busy_mcu_info_exposes_owner_names_and_pids_in_json_details() {
+        let error = flash::mcu_info::PortBusy {
+            owners: vec![
+                crate::access::Owner {
+                    pid: 31,
+                    program: "python".into(),
+                    klipper: true,
+                },
+                crate::access::Owner {
+                    pid: 42,
+                    program: "terminal".into(),
+                    klipper: false,
+                },
+            ],
+        };
+        let error = Error::from_anyhow(3, error.into());
+        assert!(error.message.contains("python (PID 31)"));
+        assert!(error.message.contains("terminal (PID 42)"));
+        let details = error.details.unwrap();
+        assert_eq!(details["port_owners"][0]["program"], "python");
+        assert_eq!(details["port_owners"][1]["pid"], 42);
+    }
 
     #[test]
     fn active_selection_waits_for_usb_arrival_and_does_not_pick_ambiguous_boards() -> Result<()> {

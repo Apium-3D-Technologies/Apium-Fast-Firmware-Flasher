@@ -2,7 +2,7 @@
 use crate::devices::Device;
 use anyhow::Result;
 use serde::Serialize;
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, fmt, path::Path};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Owner {
@@ -28,6 +28,13 @@ impl PortUsage {
 }
 
 pub(crate) type PortUsageMap<'a> = HashMap<&'a Path, PortUsage>;
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let program = self.program.replace(char::is_control, " ");
+        write!(f, "{program} (PID {})", self.pid)
+    }
+}
 
 pub fn owners(device: &Device) -> Vec<Owner> {
     #[cfg(target_os = "linux")]

@@ -1,7 +1,34 @@
 use super::*;
-use std::collections::BTreeMap;
+use crate::access::Owner;
+use std::{collections::BTreeMap, fmt};
 
 pub(super) use crate::checksum::hex;
+
+#[derive(Debug)]
+pub(crate) struct PortBusy {
+    pub(crate) owners: Vec<Owner>,
+}
+
+impl fmt::Display for PortBusy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The selected serial interface is in use. Close its monitor or host software before reading the MCU.")?;
+        for owner in &self.owners {
+            write!(f, "\nOwner Process: {owner}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for PortBusy {}
+
+pub(crate) fn check_port_owners(target: &Device) -> Result<(), PortBusy> {
+    let owners = crate::access::owners(target);
+    if owners.is_empty() {
+        Ok(())
+    } else {
+        Err(PortBusy { owners })
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -336,17 +363,15 @@ pub(crate) fn inspect(
         evidence: Evidence::default(),
     };
     job.check()?;
-    let _lock = lock_target(&target, protocol)?;
+    let lock = lock_target(&target, protocol);
     let mut target = if target.id.starts_with("explicit:") || target.id.starts_with("programmer:") {
         target
     } else {
         target.revalidate(&devices::scan()?)?
     };
     job.check()?;
-    ensure!(
-        crate::access::owners(&target).is_empty(),
-        "The selected serial interface is in use. Close its monitor or host software before reading the MCU."
-    );
+    check_port_owners(&target)?;
+    let _lock = lock?;
     if let Some(board) = board {
         ensure!(
             target.compatible_protocol(board, protocol),
