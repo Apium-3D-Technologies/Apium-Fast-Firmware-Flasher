@@ -556,8 +556,9 @@ impl Workspace {
 
     fn build(&self, target: &str, helper: &Helper) -> Result<PathBuf> {
         let mut cargo = Command::new("cargo");
-        if self.windows_cross_build(target) {
-            cargo.args(["xwin", "build"]);
+        let windows_cross_build = self.windows_cross_build(target);
+        if windows_cross_build {
+            cargo.args(["xwin", "rustc"]);
         } else if target.contains("linux") || self.macos_cross_build(target) {
             cargo.arg("zigbuild");
         } else {
@@ -569,7 +570,7 @@ impl Workspace {
         let outputs = env::var_os("CARGO_TARGET_DIR")
             .map(|path| self.root.join(path))
             .unwrap_or_else(|| self.work.join("build"));
-        run(cargo
+        cargo
             .current_dir(&self.root)
             .env("FFF_AVRDUDE_DIR", &helper.directory)
             .args([
@@ -581,7 +582,12 @@ impl Workspace {
                 target,
                 "--target-dir",
             ])
-            .arg(&outputs))?;
+            .arg(&outputs);
+        if windows_cross_build {
+            // The MSVC runtime libraries from xwin reference PDBs it does not ship.
+            cargo.args(["--", "-Clink-arg=/ignore:4099"]);
+        }
+        run(&mut cargo)?;
         let cargo_executable = outputs.join(target).join("release").join(fff_name(target));
         verify_binary(&cargo_executable, target)?;
         let executable = outputs.join(BundleNames::new(target).executable);
