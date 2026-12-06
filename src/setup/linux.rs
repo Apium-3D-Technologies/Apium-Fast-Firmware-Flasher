@@ -57,11 +57,16 @@ fn rules() -> String {
             );
         }
     }
-    // The test VID/PID is shared by other projects. Match the actual reset interface firmware.
-    let _ = writeln!(
-        rules,
-        "SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", ATTR{{idVendor}}==\"1209\", ATTR{{idProduct}}==\"0001\", ATTR{{product}}==\"FFF *Blink\", GROUP=\"{USB_GROUP}\", MODE=\"0660\", TAG+=\"uaccess\""
-    );
+    // These runtime USB IDs are shared with other firmware. Match the USB product as well.
+    for (vid, pid, product) in [
+        (0x1209, 0x0001, "FFF *Blink"),
+        (0x2e8a, 0x000a, "Pico SSR Control"),
+    ] {
+        let _ = writeln!(
+            rules,
+            "SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", ATTR{{idVendor}}==\"{vid:04x}\", ATTR{{idProduct}}==\"{pid:04x}\", ATTR{{product}}==\"{product}\", GROUP=\"{USB_GROUP}\", MODE=\"0660\", TAG+=\"uaccess\""
+        );
+    }
     rules
 }
 
@@ -314,6 +319,23 @@ mod tests {
                 .lines()
                 .filter(|line| line.contains("\"1209\""))
                 .all(|line| line.contains("ATTR{product}"))
+        );
+    }
+
+    #[test]
+    fn pico_ssr_rule_is_limited_to_its_usb_product() {
+        let rules = rules();
+        let matching_rules: Vec<_> = rules
+            .lines()
+            .filter(|line| line.contains("\"2e8a\"") && line.contains("\"000a\""))
+            .collect();
+        assert_eq!(
+            matching_rules,
+            [concat!(
+                "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ",
+                "ATTR{idVendor}==\"2e8a\", ATTR{idProduct}==\"000a\", ",
+                "ATTR{product}==\"Pico SSR Control\", GROUP=\"fff-usb\", MODE=\"0660\", TAG+=\"uaccess\""
+            )]
         );
     }
 }
