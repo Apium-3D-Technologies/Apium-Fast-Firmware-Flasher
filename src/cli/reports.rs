@@ -515,7 +515,12 @@ pub(crate) fn info(report: &Report) -> String {
 pub(super) fn info_concise(report: &Report) -> String {
     let mut lines: Vec<_> = report
         .connection_fields()
-        .filter(|(label, _)| matches!(*label, "Device" | "Transport" | "Selected profile"))
+        .filter(|(label, _)| {
+            matches!(
+                *label,
+                "Device" | "Transport" | "USB-Bridge s/n" | "Selected profile"
+            )
+        })
         .map(|(label, value)| format!("{label}: {value}"))
         .collect();
     lines.extend(

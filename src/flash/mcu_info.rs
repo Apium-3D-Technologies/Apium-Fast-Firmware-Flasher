@@ -47,6 +47,8 @@ pub(crate) struct Report {
     device: String,
     endpoint: String,
     serial_port: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usb_bridge_serial_number: Option<String>,
     protocol: Protocol,
     selected_profile: Option<String>,
     mode: &'static str,
@@ -56,13 +58,24 @@ pub(crate) struct Report {
 
 impl Report {
     pub(super) fn new(target: &Device, protocol: Protocol, board: Option<&Board>) -> Self {
+        let serial_port = target
+            .serial_path()
+            .ok()
+            .map(|path| path.display().to_string());
+        let usb_bridge_serial_number = if serial_port.is_some()
+            && matches!(
+                protocol,
+                Protocol::Stk500v1 | Protocol::Stk500v2 | Protocol::Jtag2Updi
+            ) {
+            target.serial.clone()
+        } else {
+            None
+        };
         Self {
             device: target.id.clone(),
             endpoint: target.id.clone(),
-            serial_port: target
-                .serial_path()
-                .ok()
-                .map(|path| path.display().to_string()),
+            serial_port,
+            usb_bridge_serial_number,
             protocol,
             selected_profile: board.map(|board| board.id.clone()),
             mode: match protocol {
@@ -176,6 +189,9 @@ impl Report {
             Some(("Mode", self.mode)),
             (self.endpoint != self.device).then_some(("Endpoint", self.endpoint.as_str())),
             self.serial_port.as_deref().map(|s| ("Serial port", s)),
+            self.usb_bridge_serial_number
+                .as_deref()
+                .map(|s| ("USB-Bridge s/n", s)),
             self.selected_profile
                 .as_deref()
                 .map(|s| ("Selected profile", s)),
@@ -598,6 +614,32 @@ pub(super) fn stm32_revision(word: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avr_usb_bridge_serial_is_connection_metadata() -> Result<()> {
+        let mut target = Device {
+            serial: Some("bridge123".into()),
+            ports: vec!["COM40".into()],
+            ..Device::default()
+        };
+        let mut report = Report::new(&target, Protocol::Stk500v2, None);
+        report.missing("serial_number", "Unavailable from the bootloader");
+        let json = serde_json::to_value(&report)?;
+        assert_eq!(json["usb_bridge_serial_number"], "bridge123");
+        assert_eq!(json["readings"]["serial_number"]["status"], "unavailable");
+        assert!(report.text().contains("USB-Bridge s/n: bridge123"));
+        let terminal = crate::cli::reports::info(&report);
+        let (connection, readings) = terminal.split_once("Chip readings").unwrap();
+        assert!(connection.contains("USB-Bridge s/n") && connection.contains("bridge123"));
+        assert!(!readings.contains("bridge123"));
+
+        let native = Report::new(&target, Protocol::Avr109, None);
+        assert!(!native.text().contains("USB-Bridge s/n"));
+        target.serial = None;
+        let no_serial = Report::new(&target, Protocol::Stk500v2, None);
+        assert!(!no_serial.text().contains("USB-Bridge s/n"));
+        Ok(())
+    }
 
     #[test]
     fn mixed_report_keeps_profiles_separate_and_preserves_read_sources() -> Result<()> {
