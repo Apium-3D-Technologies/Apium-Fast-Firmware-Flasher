@@ -504,10 +504,15 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
 #[test]
 fn global_concise_output_is_brief_and_json_remains_explicit() {
     let app = env!("CARGO_BIN_EXE_fff");
-    for args in [
-        ["--concise", "boards", "arduino-mega-2560"],
-        ["boards", "arduino-mega-2560", "--concise"],
-    ] {
+    for args in ["--concise", "--c", "--compact"]
+        .into_iter()
+        .flat_map(|flag| {
+            [
+                [flag, "boards", "arduino-mega-2560"],
+                ["boards", "arduino-mega-2560", flag],
+            ]
+        })
+    {
         let output = Command::new(app)
             .args(args)
             .env("CLICOLOR_FORCE", "1")

@@ -50,6 +50,8 @@ fff flash [OPTIONS] <BOARD> <FIRMWARE>\n       \
 fff flash [OPTIONS] <FIRMWARE>\n       \
 fff flash [OPTIONS] --segment <ADDRESS=FILE>...";
 
+const CONCISE_ALIASES: [&str; 2] = ["c", "compact"];
+
 #[derive(Parser)]
 #[command(name = NAME, bin_name = NAME, version = VERSION, about = DESCRIPTION, max_term_width = 100)]
 #[command(
@@ -66,7 +68,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     json_pretty: bool,
     /// Print brief plain text and hide the progress bar.
-    #[arg(long, global = true)]
+    #[arg(long, visible_aliases = CONCISE_ALIASES, global = true)]
     concise: bool,
     /// Accept confirmations and run without prompting for input.
     #[arg(long, visible_aliases = ["nqa", "force"], global = true)]
@@ -815,10 +817,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
     let has_flag = |flag: &str| {
         args.iter()
             .take_while(|arg| arg.as_os_str() != "--")
+            .filter_map(|arg| arg.to_str()?.strip_prefix("--"))
             .any(|arg| arg == flag)
     };
-    let json_requested = JsonFormat::from_flags(has_flag("--json"), has_flag("--json-pretty"));
-    let concise_requested = has_flag("--concise");
+    let json_requested = JsonFormat::from_flags(has_flag("json"), has_flag("json-pretty"));
+    let concise_requested = has_flag("concise") || CONCISE_ALIASES.into_iter().any(has_flag);
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => Cli {
