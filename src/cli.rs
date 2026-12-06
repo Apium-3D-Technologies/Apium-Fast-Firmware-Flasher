@@ -29,6 +29,8 @@ pub(crate) mod reports;
 mod resolve;
 mod terminal;
 
+use terminal::JsonFormat;
+
 const UNATTENDED_TIMEOUT: Duration = Duration::from_secs(30);
 
 const INFO_BEHAVIOR: &str = "\
@@ -60,6 +62,9 @@ pub struct Cli {
     /// Write one machine-readable result to stdout.
     #[arg(long, global = true)]
     json: bool,
+    /// Write indented JSON with syntax highlighting in a color terminal.
+    #[arg(long, global = true)]
+    json_pretty: bool,
     /// Print brief plain text and hide the progress bar.
     #[arg(long, global = true)]
     concise: bool,
@@ -748,7 +753,7 @@ struct Output {
 
 #[derive(Clone, Copy, Default)]
 struct RunOptions {
-    json: bool,
+    json: Option<JsonFormat>,
     concise: bool,
     unattended: bool,
     offline: bool,
@@ -756,7 +761,7 @@ struct RunOptions {
 
 impl RunOptions {
     fn plain(self) -> bool {
-        self.json || self.concise
+        self.json.is_some() || self.concise
     }
 
     fn rich(self) -> bool {
@@ -812,26 +817,27 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             .take_while(|arg| arg.as_os_str() != "--")
             .any(|arg| arg == flag)
     };
-    let json_requested = has_flag("--json");
+    let json_requested = JsonFormat::from_flags(has_flag("--json"), has_flag("--json-pretty"));
     let concise_requested = has_flag("--concise");
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => Cli {
-            json: json_requested,
+            json: matches!(json_requested, Some(JsonFormat::Compact)),
+            json_pretty: matches!(json_requested, Some(JsonFormat::Pretty)),
             concise: concise_requested,
             no_questions_asked: false,
             offline: false,
             command: Some(Command::Version),
         },
-        Err(error) if error.kind() == ErrorKind::DisplayHelp || !json_requested => {
+        Err(error) if error.kind() == ErrorKind::DisplayHelp || json_requested.is_none() => {
             let code = error.exit_code() as u8;
-            let _ = terminal::print_clap(&error, json_requested || concise_requested);
+            let _ = terminal::print_clap(&error, json_requested.is_some() || concise_requested);
             return code;
         }
         Err(error) => {
             return send_error(
                 RunOptions {
-                    json: true,
+                    json: json_requested,
                     ..RunOptions::default()
                 },
                 Error::new(2, error.to_string()),
@@ -839,7 +845,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         }
     };
     let options = RunOptions {
-        json: cli.json,
+        json: JsonFormat::from_flags(cli.json, cli.json_pretty),
         concise: cli.concise,
         unattended: cli.no_questions_asked,
         offline: cli.offline,
@@ -872,7 +878,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         };
     };
     // Both version spellings retain the single-line output used by scripts.
-    let json = cli.json && !matches!(command, Command::Version);
+    let json = options
+        .json
+        .filter(|_| !matches!(command, Command::Version));
     let raw = matches!(
         command,
         Command::Detect {
@@ -880,18 +888,24 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             ..
         }
     );
-    if raw && json {
+    if raw && let Some(format) = json {
         return send_error(
             options,
-            Error::new(2, "Choose either --raw-output or --json."),
+            Error::new(
+                2,
+                format!("Choose either --raw-output or {}.", format.flag()),
+            ),
         );
     }
     let mut progress = progress::Bar::start(command.progress_label(), !raw && !options.concise);
     if let Command::Monitor(args) = command {
-        let result = if options.json {
+        let result = if let Some(format) = options.json {
             Err(Error::new(
                 2,
-                "Monitor is a byte stream. Use --log instead of --json.",
+                format!(
+                    "Monitor is a byte stream. Use --log instead of {}.",
+                    format.flag()
+                ),
             ))
         } else {
             monitor_command(args, options, &mut progress)
@@ -906,8 +920,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
     progress.finish();
     match outcome {
         Ok(output) => {
-            let result = if json {
-                write_json(&json!({"schema_version": 2, "status": "ok", "result": output.data}))
+            let result = if let Some(format) = json {
+                format.write(&json!({"schema_version": 2, "status": "ok", "result": output.data}))
             } else {
                 writeln!(io::stdout().lock(), "{}", output.text.trim_end())
             };
@@ -970,10 +984,6 @@ fn shell_argument(value: &str) -> String {
     format!("'{escaped}'")
 }
 
-fn write_json(document: &Value) -> io::Result<()> {
-    writeln!(io::stdout().lock(), "{document}")
-}
-
 pub(crate) fn save_report(path: &std::path::Path, document: &Value) -> Result<()> {
     let parent = path
         .parent()
@@ -987,8 +997,8 @@ pub(crate) fn save_report(path: &std::path::Path, document: &Value) -> Result<()
 }
 
 fn send_error(options: RunOptions, error: Error) -> u8 {
-    if options.json {
-        let _ = write_json(&json!({
+    if let Some(format) = options.json {
+        let _ = format.write(&json!({
             "schema_version": 2,
             "status": "error",
             "error": { "exit_code": error.code, "message": error.message, "details":error.details }
@@ -1133,7 +1143,7 @@ fn dispatch(
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
             let devices: Vec<_> = devices.iter().filter(|device| relevant(device)).collect();
             let text = reports::devices(&devices, &aliases, concise, cfg!(target_os = "linux"));
-            let entries: Vec<_> = if options.json {
+            let entries: Vec<_> = if options.json.is_some() {
                 devices
                     .iter()
                     .map(|device| device_json(device, &aliases))
@@ -1179,7 +1189,7 @@ fn dispatch(
             }
             let aliases = aliases::load().map_err(|error| Error::from_anyhow(2, error))?;
             let text = reports::devices(&[&device], &aliases, concise, false);
-            let data = if options.json {
+            let data = if options.json.is_some() {
                 device_json(&device, &aliases)
             } else {
                 Value::Null
@@ -1690,7 +1700,7 @@ mod operation_arrival_tests {
     fn active_selection_waits_for_usb_arrival_and_does_not_pick_ambiguous_boards() -> Result<()> {
         let board = boards::get("arduino-uno-r3")?;
         let options = RunOptions {
-            json: true,
+            json: Some(JsonFormat::Compact),
             ..RunOptions::default()
         };
         let target = Device {

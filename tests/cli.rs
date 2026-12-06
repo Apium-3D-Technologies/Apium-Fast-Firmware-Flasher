@@ -951,6 +951,72 @@ fn json_stdout_contains_exactly_one_result() {
 }
 
 #[test]
+fn pretty_json_is_indented_and_colorless_when_stdout_is_redirected() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let compact = Command::new(app)
+        .args(["boards", "pico-2", "--json"])
+        .output()
+        .unwrap();
+    assert!(compact.status.success());
+    assert_eq!(String::from_utf8_lossy(&compact.stdout).lines().count(), 1);
+    let expected: Value = serde_json::from_slice(&compact.stdout).unwrap();
+    for args in [
+        &["--json-pretty", "boards", "pico-2"][..],
+        &["boards", "pico-2", "--json", "--json-pretty"][..],
+    ] {
+        let output = Command::new(app)
+            .args(args)
+            .env("CLICOLOR_FORCE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout, format!("{expected:#}\n").into_bytes());
+    }
+}
+
+#[test]
+fn pretty_json_formats_cli_errors_and_keeps_their_exit_codes() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for (args, code, message) in [
+        (
+            &["boards", "--json-pretty", "--unknown"][..],
+            2,
+            "--unknown",
+        ),
+        (
+            &["detect", "--json-pretty", "--timeout", "0"][..],
+            124,
+            "0 ms",
+        ),
+        (
+            &["detect", "--json-pretty", "--raw-output"][..],
+            2,
+            "--raw-output",
+        ),
+        (
+            &["monitor", "--json-pretty", "--port", "COM4"][..],
+            2,
+            "--log",
+        ),
+    ] {
+        let output = Command::new(app).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        assert!(output.stderr.is_empty());
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(document["status"], "error");
+        assert_eq!(document["error"]["exit_code"], code);
+        assert!(
+            document["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message)
+        );
+        assert_eq!(output.stdout, format!("{document:#}\n").into_bytes());
+    }
+}
+
+#[test]
 fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("pico.bin");
