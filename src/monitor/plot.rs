@@ -406,7 +406,7 @@ impl Separator {
     fn detect(line: &str) -> Self {
         let mut quoted = false;
         let mut delimiters = [false; 4];
-        let candidates = [b';', b'\t', b'|', b','];
+        let candidates = *b";\t|,";
         for byte in line.bytes() {
             if byte == b'"' {
                 quoted = !quoted;
