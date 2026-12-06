@@ -2,14 +2,32 @@ name: Release packages
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: release-${{ github.ref }}
 
 permissions:
   contents: read
 
 jobs:
-  winusb:
+  validate:
     if: github.event.created
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Match tag to Cargo version
+        env:
+          FFF_TAG: ${{ github.ref_name }}
+        run: cargo xtask check-tag "$FFF_TAG"
+
+  winusb:
+    needs: validate
     name: Build native offline WinUSB helper
     runs-on: windows-2025
     timeout-minutes: 20
@@ -36,10 +54,10 @@ jobs:
             target/winusb-helper/Release/libwdi-source.zip
             target/winusb-helper/Release/libwdi-LICENSE.txt
           if-no-files-found: error
+          overwrite: true
 
   bundle:
     needs: winusb
-    if: github.event.created
     name: Build ${{ matrix.platform }} ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -62,12 +80,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - name: Check release tag
-        if: github.ref_name != 'v0.0.0'
-        shell: bash
-        env:
-          FFF_TAG: ${{ github.ref_name }}
-        run: cargo xtask check-tag "$FFF_TAG"
       - run: rustup target add ${{ matrix.target }}
       - name: Install Zig build tools
         if: runner.os == 'Linux' && matrix.target != 'x86_64-pc-windows-msvc'
@@ -154,7 +166,7 @@ jobs:
       - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.FFF_ARTIFACT }}
+          name: ${{ matrix.platform == 'macos' && 'macos-input-' || '' }}${{ env.FFF_ARTIFACT }}
           path: |
             dist/${{ env.FFF_ARTIFACT }}.exe
             dist/${{ env.FFF_ARTIFACT }}.bin
@@ -162,6 +174,7 @@ jobs:
             dist/${{ env.FFF_ARTIFACT }}.app.zip
             dist/${{ env.FFF_ARTIFACT }}.tar.gz
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
 
   smoke-windows:
@@ -201,12 +214,12 @@ jobs:
       - run: rustup toolchain install
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ env.FFF_ARTIFACT }}
+          name: macos-input-${{ env.FFF_ARTIFACT }}
           path: dist
       - name: Unpack bundle
         run: ditto -x -k "dist/$FFF_ARTIFACT.app.zip" dist
       - name: Sign, notarize and staple the release
-        if: github.ref_name != 'v0.0.0' && vars.FFF_MACOS_SIGNING_IDENTITY != ''
+        if: vars.FFF_MACOS_SIGNING_IDENTITY != ''
         shell: bash
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.FFF_MACOS_CERTIFICATE_P12 }}
@@ -246,17 +259,19 @@ jobs:
           app="dist/$FFF_ARTIFACT.app"
           codesign --verify --strict "$app"
           cargo xtask smoke --target "$FFF_TARGET" "$app/Contents/MacOS/fff"
+          cp "$app/Contents/MacOS/fff" "dist/$FFF_ARTIFACT.bin"
       - uses: actions/upload-artifact@v7
-        if: github.ref_name != 'v0.0.0'
         with:
           name: ${{ env.FFF_ARTIFACT }}
-          path: dist/${{ env.FFF_ARTIFACT }}.app.zip
+          path: |
+            dist/${{ env.FFF_ARTIFACT }}.app.zip
+            dist/${{ env.FFF_ARTIFACT }}.bin
           overwrite: true
           if-no-files-found: error
           compression-level: 0
 
   assemble:
-    name: Assemble release metadata
+    name: Assemble release files
     needs: [bundle, smoke-windows, smoke-macos]
     if: >-
       ${{ !cancelled() && needs.bundle.result == 'success' &&
@@ -276,39 +291,52 @@ jobs:
           merge-multiple: true
       - name: Prepare release files
         run: |
-          cargo xtask prepare-release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > dist/release-notes.md
+          cargo xtask prepare-release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > release-notes.md
+          mv release-notes.md dist/release/
       - uses: actions/upload-artifact@v7
         with:
-          name: release-metadata
-          path: |
-            dist/checksums.json
-            dist/release-notes.md
+          name: release-files
+          path: dist/release/
           if-no-files-found: error
+          overwrite: true
+          compression-level: 0
 
   publish:
-    if: >-
-      ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') &&
-          github.ref_name != 'v0.0.0' }}
     needs: assemble
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
+          name: release-files
           path: dist
-          merge-multiple: true
+      - name: Verify release checksums
+        working-directory: dist
+        shell: bash
+        run: jq -r 'to_entries[] | "\(.value)  \(.key)"' checksum.json | sha256sum --check
       - name: Publish
+        working-directory: dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          cd dist
-          asset_list=$(jq -r 'keys[]' checksums.json)
+          asset_list=$(jq -r 'keys[]' checksum.json)
           mapfile -t assets <<< "$asset_list"
-          jq -r 'to_entries[] | "\(.value)  \(.key)"' checksums.json | sha256sum -c -
-          gh release create "$RELEASE_TAG" "${assets[@]}" checksums.json \
+          gh release create "$RELEASE_TAG" "${assets[@]}" checksum.json \
+            --title "Apium Fast-Firmware-Flasher - $RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --notes-file release-notes.md
+      - name: Verify the GitHub release attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable --jq .isImmutable)" != true ]]; then
+            echo '::error::Enable release immutability in the GitHub repository settings before publishing.'
+            exit 1
+          fi
+          gh release verify "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"

@@ -88,7 +88,7 @@ enum Action {
     },
     /// Refresh dist/checksums.json for the locally available downloads.
     Checksums,
-    /// Hash all expected release downloads and print the release notes to stdout.
+    /// Stage the versioned downloads in dist/release and print release notes to stdout.
     PrepareRelease {
         repository_url: String,
     },
@@ -171,9 +171,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Action::BuildFirmware { targets } => blink::build(&targets),
-        Action::Checksums => refresh_dist_checksums(false),
+        Action::Checksums => refresh_dist_checksums(),
         Action::PrepareRelease { repository_url } => {
-            refresh_dist_checksums(true)?;
+            prepare_release(&Path::new(env!("CARGO_MANIFEST_DIR")).join("dist"))?;
             let repository_url = repository_url.trim_end_matches('/');
             print_release_notes(&format!("{repository_url}/releases/download/v{VERSION}"));
             Ok(())
@@ -660,7 +660,7 @@ impl Workspace {
             Ok(())
         });
         if refresh_checksums {
-            write_checksums(&out, false)?;
+            write_checksums(&out)?;
         }
         copied
     }
@@ -922,7 +922,7 @@ impl Workspace {
         }
         fs::rename(&archive, out.join(&names.archive))?;
         if !skip_checksums {
-            write_checksums(&out, false)?;
+            write_checksums(&out)?;
         }
         Ok(binary)
     }
@@ -1161,6 +1161,16 @@ impl BundleNames {
             .into_iter()
             .chain([self.archive.as_str()])
     }
+
+    fn release_downloads(&self) -> impl Iterator<Item = (&str, &str, String)> {
+        [self.executable.as_str(), self.archive.as_str()]
+            .into_iter()
+            .map(|source| {
+                let extension = &source[self.base.len()..];
+                let name = format!("fff_v{VERSION}_{}_{}{extension}", self.platform, self.arch);
+                (source, extension, name)
+            })
+    }
 }
 
 fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
@@ -1231,15 +1241,15 @@ fn dist_lock(work: &Path) -> Result<File> {
     Ok(lock)
 }
 
-fn refresh_dist_checksums(require_all: bool) -> Result<()> {
+fn refresh_dist_checksums() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let work = root.join("target/fff");
     fs::create_dir_all(&work)?;
     let _lock = dist_lock(&work)?;
-    write_checksums(&root.join("dist"), require_all)
+    write_checksums(&root.join("dist"))
 }
 
-fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
+fn write_checksums(out: &Path) -> Result<()> {
     let mut checksums = BTreeMap::new();
     let bundles: Vec<_> = TARGETS
         .iter()
@@ -1248,9 +1258,10 @@ fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
     for name in bundles.iter().flat_map(BundleNames::downloads) {
         let path = out.join(name);
         if path.try_exists()? {
-            checksums.insert(name, sha(&path).with_context(|| format!("Hashing {name}"))?);
-        } else {
-            ensure!(!require_all, "Missing release download: {}", path.display());
+            checksums.insert(
+                name.to_owned(),
+                sha(&path).with_context(|| format!("Hashing {name}"))?,
+            );
         }
     }
     ensure!(
@@ -1259,10 +1270,7 @@ fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
         out.display()
     );
 
-    let mut manifest = tempfile::NamedTempFile::new_in(out)?;
-    serde_json::to_writer_pretty(&mut manifest, &checksums)?;
-    writeln!(manifest)?;
-    manifest.persist(out.join("checksums.json"))?;
+    write_checksum_manifest(out, "checksums.json", &checksums)?;
 
     for name in bundles.iter().flat_map(BundleNames::downloads) {
         match fs::remove_file(out.join(format!("{name}.sha256"))) {
@@ -1271,6 +1279,36 @@ fn write_checksums(out: &Path, require_all: bool) -> Result<()> {
             Err(error) => return Err(error).with_context(|| format!("Removing {name}.sha256")),
         }
     }
+    Ok(())
+}
+
+fn prepare_release(dist: &Path) -> Result<()> {
+    let staging = tempfile::tempdir_in(dist)?;
+    let out = staging.path().join("release");
+    fs::create_dir(&out)?;
+    let mut checksums = BTreeMap::new();
+    for target in TARGETS {
+        for (source, _, name) in BundleNames::new(target).release_downloads() {
+            let source = dist.join(source);
+            let destination = out.join(&name);
+            fs::copy(&source, &destination)
+                .with_context(|| format!("Staging release download {}", source.display()))?;
+            checksums.insert(name, sha(&destination)?);
+        }
+    }
+    write_checksum_manifest(&out, "checksum.json", &checksums)?;
+    replace_directory(&out, &dist.join("release"), staging.path())
+}
+
+fn write_checksum_manifest(
+    out: &Path,
+    filename: &str,
+    checksums: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut manifest = tempfile::NamedTempFile::new_in(out)?;
+    serde_json::to_writer_pretty(&mut manifest, checksums)?;
+    writeln!(manifest)?;
+    manifest.persist(out.join(filename))?;
     Ok(())
 }
 
@@ -1290,11 +1328,8 @@ fn print_release_notes(download_url: &str) {
                 .find(|names| names.arch == arch && names.platform == platform);
             if let Some(bundle) = bundle {
                 let links: Vec<_> = bundle
-                    .downloads()
-                    .map(|name| {
-                        let (_, extension) = name.split_once('.').expect("download extension");
-                        format!("[.{extension}]({download_url}/{name})")
-                    })
+                    .release_downloads()
+                    .map(|(_, extension, name)| format!("[{extension}]({download_url}/{name})"))
                     .collect();
                 print!(" {} |", links.join(" · "));
             } else {
@@ -1303,7 +1338,10 @@ fn print_release_notes(download_url: &str) {
         }
         println!();
     }
-    println!("\n[SHA-256 checksums]({download_url}/checksums.json)");
+    println!("\n[SHA-256 checksums]({download_url}/checksum.json)");
+    println!(
+        "[Verify the GitHub release attestation](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)"
+    );
 }
 
 fn copy_executable(source: &Path, destination: &Path) -> Result<()> {
@@ -1695,5 +1733,46 @@ mod tests {
             assert_eq!(names.binary, binary);
             assert_eq!(names.archive, archive);
         }
+    }
+
+    #[test]
+    fn release_manifest_covers_all_versioned_downloads() -> Result<()> {
+        let dist = tempfile::tempdir()?;
+        let sources = [
+            "windows_amd64.exe",
+            "windows_amd64.zip",
+            "macos_amd64.bin",
+            "macos_amd64.app.zip",
+            "macos_arm64.bin",
+            "macos_arm64.app.zip",
+            "linux_amd64.bin",
+            "linux_amd64.tar.gz",
+            "linux_arm64.bin",
+            "linux_arm64.tar.gz",
+            "linux_armv7.bin",
+            "linux_armv7.tar.gz",
+        ];
+        let release = dist.path().join("release");
+        let manifest = release.join("checksum.json");
+        for source in sources {
+            fs::write(dist.path().join(format!("fff_{source}")), source)?;
+        }
+        prepare_release(dist.path())?;
+        let checksums: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&manifest)?)?;
+        assert_eq!(checksums.len(), sources.len());
+        for source in sources {
+            let name = format!("fff_v{VERSION}_{source}");
+            let source_hash = sha(&dist.path().join(format!("fff_{source}")))?;
+            assert_eq!(checksums[&name], source_hash);
+            assert_eq!(sha(&release.join(name))?, source_hash);
+        }
+
+        fs::remove_file(dist.path().join("fff_macos_arm64.bin"))?;
+        assert!(prepare_release(dist.path()).is_err());
+        assert_eq!(
+            serde_json::from_slice::<BTreeMap<String, String>>(&fs::read(&manifest)?)?,
+            checksums
+        );
+        Ok(())
     }
 }

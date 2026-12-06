@@ -9,6 +9,28 @@ terminal offers the same setup as `fff setup`. Admin approval is requested
 for driver or permission changes. Device commands continue to run offline
 with the user's normal permissions after setup.
 
+## Publishing a GitHub release
+
+Push a new tag in the form `vX.Y.Z` to GitHub. The tagged commit's
+`Cargo.toml` must have version `X.Y.Z`. After the builds and smoke tests
+pass, GitHub Actions publishes `Apium Fast-Firmware-Flasher - vX.Y.Z`
+with binaries and archives named `fff_vX.Y.Z_<os>_<arch>.<ext>`.
+
+Before pushing the first release tag, enable **Release immutability**
+under **Settings → General → Releases** in the GitHub repository. GitHub
+signs the release attestation when it publishes the release and locks its
+tag and assets. The workflow verifies the attestation after publishing.
+[Enable release immutability](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+
+The `checksum.json` manifest contains the SHA-256 hash of every binary
+and archive. From the repository checkout, verify the release or a
+downloaded asset using the GitHub CLI.
+
+```sh
+gh release verify v1.0.0
+gh release verify-asset v1.0.0 fff_v1.0.0_windows_amd64.exe
+```
+
 ## Windows release inputs
 
 The default catalog offers the exact Silicon Labs CP210x and WCH CH340 CABs
@@ -30,11 +52,12 @@ reports the interface-specific binding instructions if a signed package
 is unavailable. Run `fff setup --prepare-all` to stage available packages
 before attaching a device.
 
-The [FFF WinUSB INF](../windows/fff-winusb.inf) targets only RP2040
-Picoboot interface 1 and STM32 ROM DFU. Submit the exact INF for a
-Windows-trusted catalog signature. Provide its matching
-`fff-winusb.cat` as `FFF_WINUSB_CATALOG_BASE64` for the release or place
-it in `FFF_WINDOWS_DRIVER_DIR` for a local Windows build. A deployment
+The Windows release includes the [offline WinUSB helper](../windows/winusb-helper/README.md).
+The optional [FFF WinUSB INF](../windows/fff-winusb.inf) targets only RP2040
+Picoboot interface 1 and STM32 ROM DFU. To ship that fallback, submit the
+exact INF for a Windows-trusted catalog signature and provide its matching
+`fff-winusb.cat` as `FFF_WINUSB_CATALOG_BASE64` for the release or place it
+in `FFF_WINDOWS_DRIVER_DIR` for a local Windows build. A deployment
 can also supply the exact INF with `--package winusb=PATH_TO_INF` and
 place the matching catalog beside it. Validate the package on a fresh
 Windows host with both BOOTSEL interfaces present before advertising
@@ -50,8 +73,7 @@ Set the repository secrets `FFF_MACOS_CERTIFICATE_P12` and
 certificate, and `FFF_MACOS_NOTARY_KEY` for the notarization API key.
 Supply the certificate and key as base64. Set the repository variables
 `FFF_MACOS_SIGNING_IDENTITY`, `FFF_MACOS_NOTARY_KEY_ID` and
-`FFF_MACOS_NOTARY_ISSUER`. The test tag `v0.0.0` exercises the native
-smoke tests with the build signature.
+`FFF_MACOS_NOTARY_ISSUER`.
 
 The release installer keeps the signed app intact and links its CLI into
 `~/.local/bin`. macOS accessory approval and any vendor driver approval

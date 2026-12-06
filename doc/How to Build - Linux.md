@@ -66,6 +66,6 @@ Setup installs all six Rust targets and prepares the local SDK. Use `task setup 
 
 ### GitHub Actions
 
-CI and release jobs run when a new `v*` tag is pushed. The release tag must match the package version in `Cargo.toml`.
+Release jobs run when a new `vX.Y.Z` tag is pushed. The release tag must match the package version in `Cargo.toml`. See [release publishing](../resources/package/host-setup.md#publishing-a-github-release) for signature verification.
 
 The release workflow builds both macOS bundles on native macOS runners by default. To cross-build those bundles on Ubuntu, set the repository secret `FFF_MACOS_SDK_URL` to the HTTPS URL of your SDK and the repository variable `FFF_MACOS_SDK_SHA256` to its SHA-256 digest. The workflow accepts the [pinned Apple macOS 13.3 SDK package](https://swcdn.apple.com/content/downloads/15/62/032-84673-A_7A1TG1RF8Z/xpc8q44ggn2pkn82iwr0fi1zeb9cxi8ath/CLTools_macOSNMOS_SDK.pkg) with SHA-256 `c33545d543a38911aee2a65d4bf7ff4932c12de1e6a042ae38e6415f65a10710`, or a tar.gz with `MacOSX.sdk/` at its root.
