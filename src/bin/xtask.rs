@@ -637,6 +637,9 @@ impl Workspace {
         if windows_cross_build {
             // The MSVC runtime libraries from xwin reference PDBs it does not ship.
             cargo.args(["--", "-Clink-arg=/ignore:4099"]);
+        } else if self.macos_cross_build(target) {
+            // Zig leaves no room for rcodesign to add LC_CODE_SIGNATURE on x86_64.
+            cargo.args(["--", "-Clink-arg=-Wl,-headerpad,0x1000"]);
         }
         run(&mut cargo)?;
         let cargo_executable = outputs.join(target).join("release").join(fff_name(target));
