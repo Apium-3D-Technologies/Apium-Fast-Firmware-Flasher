@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config cmake flex bison qemu-user-static
+          sudo apt-get install -y build-essential pkg-config cmake flex bison python3 qemu-user-static
           zig_archive=zig-x86_64-linux-0.15.2.tar.xz
           curl --fail --location --retry 3 "https://ziglang.org/download/0.15.2/$zig_archive" --output "$RUNNER_TEMP/$zig_archive"
           printf '%s  %s\n' '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239' "$RUNNER_TEMP/$zig_archive" | sha256sum --check
@@ -82,7 +82,7 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
           cargo install cargo-zigbuild --version 0.24.1 --locked
       - name: Install native macOS build tools
-        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
+        if: runner.os == 'macOS'
         run: brew install cmake flex bison pkgconf
       - name: Install Windows cross-build tools
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -101,18 +101,25 @@ jobs:
             echo "::error::Configure FFF_MACOS_SDK_URL and FFF_MACOS_SDK_SHA256 for macOS cross-builds."
             exit 1
           fi
-          sdk_archive="$RUNNER_TEMP/macos-sdk.tar.gz"
+          sdk_archive="$RUNNER_TEMP/macos-sdk-download"
           curl --proto '=https' --proto-redir '=https' --silent --show-error --fail --location --retry 3 "$SDK_URL" --output "$sdk_archive"
           printf '%s  %s\n' "$SDK_SHA256" "$sdk_archive" | sha256sum --check
-          tar -xzf "$sdk_archive" -C "$RUNNER_TEMP"
-          test -f "$RUNNER_TEMP/MacOSX.sdk/usr/lib/libSystem.tbd"
-          echo "SDKROOT=$RUNNER_TEMP/MacOSX.sdk" >> "$GITHUB_ENV"
+          if [[ "$SDK_URL" == *.pkg ]]; then
+            echo "FFF_MACOS_SDK_PKG=$sdk_archive" >> "$GITHUB_ENV"
+          else
+            tar -xzf "$sdk_archive" -C "$RUNNER_TEMP"
+            test -f "$RUNNER_TEMP/MacOSX.sdk/usr/lib/libSystem.tbd"
+            echo "SDKROOT=$RUNNER_TEMP/MacOSX.sdk" >> "$GITHUB_ENV"
+          fi
 
           signer=apple-codesign-0.29.0-x86_64-unknown-linux-musl
           curl --fail --location --retry 3 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$signer.tar.gz" --output "$RUNNER_TEMP/$signer.tar.gz"
           printf '%s  %s\n' 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002' "$RUNNER_TEMP/$signer.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$signer.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$signer" >> "$GITHUB_PATH"
+      - name: Extract the pinned Apple SDK package
+        if: runner.os == 'Linux' && endsWith(matrix.target, 'apple-darwin') && env.FFF_MACOS_SDK_PKG != ''
+        run: cargo xtask setup --app-only --target ${{ matrix.target }}
       - uses: actions/download-artifact@v8
         if: matrix.platform == 'windows'
         with:

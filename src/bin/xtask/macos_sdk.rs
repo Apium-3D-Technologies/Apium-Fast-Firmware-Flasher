@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Artifact, download, replace_directory, run};
+use super::{Artifact, download, output, replace_directory, run};
 
 // Package, checksum, and extraction path from Mozilla's macOS SDK toolchain configuration.
 const SDK_NAME: &str = "MacOSX13.3.sdk";
@@ -51,11 +51,23 @@ pub(super) fn setup(root: &Path) -> Result<PathBuf> {
         },
         &staging.path().join("mozpack/macpkg.py"),
     )?;
-    eprintln!("Downloading and verifying {SDK_NAME} from Apple.");
+    let sdk_url = if let Some(package) = env::var_os("FFF_MACOS_SDK_PKG") {
+        output(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    "from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())",
+                ])
+                .arg(package),
+        )?
+    } else {
+        SDK_URL.to_owned()
+    };
+    eprintln!("Preparing and verifying {SDK_NAME} from the Apple package.");
     run(Command::new("python3")
         .arg("-BE")
         .arg(extractor)
-        .args([SDK_URL, SDK_SHA512])
+        .args([sdk_url.trim(), SDK_SHA512])
         .arg(format!(
             "Library/Developer/CommandLineTools/SDKs/{SDK_NAME}"
         ))
