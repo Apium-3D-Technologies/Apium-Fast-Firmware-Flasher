@@ -617,6 +617,14 @@ impl Workspace {
             cargo
                 .env("MACOSX_DEPLOYMENT_TARGET", "11.0")
                 .env("SDKROOT", macos_sdk::resolve(&self.root)?);
+            // Zig leaves no room for rcodesign to add LC_CODE_SIGNATURE on x86_64.
+            cargo.env(
+                format!(
+                    "CARGO_TARGET_{}_RUSTFLAGS",
+                    target.replace('-', "_").to_uppercase()
+                ),
+                "-C link-arg=-Wl,-headerpad,0x1000",
+            );
         }
         let outputs = env::var_os("CARGO_TARGET_DIR")
             .map(|path| self.root.join(path))
@@ -637,9 +645,6 @@ impl Workspace {
         if windows_cross_build {
             // The MSVC runtime libraries from xwin reference PDBs it does not ship.
             cargo.args(["--", "-Clink-arg=/ignore:4099"]);
-        } else if self.macos_cross_build(target) {
-            // Zig leaves no room for rcodesign to add LC_CODE_SIGNATURE on x86_64.
-            cargo.args(["--", "-Clink-arg=-Wl,-headerpad,0x1000"]);
         }
         run(&mut cargo)?;
         let cargo_executable = outputs.join(target).join("release").join(fff_name(target));
