@@ -46,14 +46,8 @@ Follow the guide for your operating system for prerequisites and source build in
 > Prepare and build FFF from the repository root.
 > 
 > ```sh
-> task setup -- --app-only
+> task setup -- --app-only --nodebug
 > task build
-> ```
-
-> [!TIP]
-> To reduce local build storage:
-> ```sh
-> task setup -- --nodebug
 > ```
 
 
