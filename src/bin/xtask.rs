@@ -283,6 +283,14 @@ impl Workspace {
                     let helper = self.prepare(&target)?;
                     let executable = self.build(&target, &helper)?;
                     self.smoke(&target, &executable, Some(&helper))?;
+                    if self.windows_cross_build(&target) {
+                        self.publish_executables(&[executable])?;
+                        if !skip_checksums {
+                            refresh_dist_checksums()?;
+                        }
+                        eprintln!("Run `task bundle` on Windows to build the MSI.");
+                        continue;
+                    }
                     let binary = self.package(&target, &executable, &helper, skip_checksums)?;
                     println!("{}", binary.display());
                 }
@@ -890,7 +898,12 @@ impl Workspace {
             direct.join("Contents/Resources")
         } else {
             fs::copy(executable, &direct)?;
-            fs::copy(executable, package.join(&names.binary))?;
+            let filename = if names.platform == "windows" {
+                fff_name(target)
+            } else {
+                &names.binary
+            };
+            fs::copy(executable, package.join(filename))?;
             package.clone()
         };
 
@@ -908,18 +921,18 @@ impl Workspace {
             }
         }
         let archive = staging.join(&names.archive);
-        let mut archive_file = File::create(&archive)?;
-        if names.platform == "linux" {
-            let compression = GzEncoder::new(&mut archive_file, Compression::default());
+        if names.platform == "windows" {
+            self.build_windows_msi(&package, &archive, staging)?;
+        } else if names.platform == "linux" {
+            let compression = GzEncoder::new(File::create(&archive)?, Compression::default());
             let mut tar = tar::Builder::new(compression);
             tar.append_dir_all(&names.base, &package)?;
             tar.into_inner()?.finish()?;
         } else {
-            let mut zip = zip::ZipWriter::new(&mut archive_file);
+            let mut zip = zip::ZipWriter::new(File::create(&archive)?);
             zip_files(&mut zip, &package, &package)?;
             zip.finish()?;
         }
-        drop(archive_file);
 
         let _dist_lock = dist_lock(&self.work)?;
         let binary = out.join(&names.binary);
@@ -933,6 +946,40 @@ impl Workspace {
             write_checksums(&out)?;
         }
         Ok(binary)
+    }
+
+    fn build_windows_msi(&self, payload: &Path, msi: &Path, staging: &Path) -> Result<()> {
+        let branding = self.root.join("resources/package/windows");
+        let license = fs::read_to_string(self.root.join("LICENSE"))?;
+        let mut rtf = String::from(r"{\rtf1\ansi{\fonttbl{\f0 Segoe UI;}}\f0\fs20 ");
+        for line in license.lines() {
+            rtf.push_str(
+                &line
+                    .replace('\\', r"\\")
+                    .replace('{', r"\{")
+                    .replace('}', r"\}"),
+            );
+            rtf.push_str("\\par\n");
+        }
+        rtf.push('}');
+        let license_rtf = staging.join("license.rtf");
+        fs::write(&license_rtf, rtf)?;
+
+        run(Command::new("wix")
+            .current_dir(&self.root)
+            .args(["build", "-arch", "x64", "-ext", "WixToolset.UI.wixext"])
+            .arg("-d")
+            .arg(format!("Version={VERSION}"))
+            .arg("-d")
+            .arg(format!("LicenseRtf={}", license_rtf.display()))
+            .arg("-b")
+            .arg(format!("Branding={}", branding.display()))
+            .arg("-b")
+            .arg(format!("Payload={}", payload.display()))
+            .arg(branding.join("fff.wxs"))
+            .arg("-o")
+            .arg(msi))
+        .context("Building the Windows MSI requires WiX and its UI extension. See doc/How to Build - Windows.md.")
     }
 
     fn check_clean(&self) -> Result<()> {
@@ -1139,7 +1186,7 @@ impl BundleNames {
         };
         let (platform, executable_extension, archive_extension) =
             if target.ends_with("windows-msvc") {
-                ("windows", "exe", "zip")
+                ("windows", "exe", "msi")
             } else if target.ends_with("apple-darwin") {
                 ("macos", "bin", "app.zip")
             } else {
@@ -1506,7 +1553,7 @@ fn copy_entry(input: &mut impl Read, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn zip_files(zip: &mut zip::ZipWriter<&mut File>, base: &Path, directory: &Path) -> Result<()> {
+fn zip_files(zip: &mut zip::ZipWriter<File>, base: &Path, directory: &Path) -> Result<()> {
     let mut entries = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
@@ -1707,7 +1754,7 @@ mod tests {
             (
                 "fff_windows_amd64.exe",
                 "fff_windows_amd64.exe",
-                "fff_windows_amd64.zip",
+                "fff_windows_amd64.msi",
             ),
             (
                 "fff_macos_amd64.bin",
@@ -1748,7 +1795,7 @@ mod tests {
         let dist = tempfile::tempdir()?;
         let sources = [
             "windows_amd64.exe",
-            "windows_amd64.zip",
+            "windows_amd64.msi",
             "macos_amd64.bin",
             "macos_amd64.app.zip",
             "macos_arm64.bin",

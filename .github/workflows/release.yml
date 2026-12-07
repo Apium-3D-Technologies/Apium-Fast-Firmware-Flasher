@@ -76,7 +76,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl, platform: linux, arch: arm64 }
           - { target: armv7-unknown-linux-musleabihf, platform: linux, arch: armv7 }
     # macOS uses its native runner when a pinned SDK is unavailable.
-    runs-on: ${{ matrix.native_os && (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) == '' && matrix.native_os || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-2025' || (matrix.native_os && (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) == '' && matrix.native_os) || 'ubuntu-24.04' }}
     timeout-minutes: 75
     env:
       FFF_ARTIFACT: fff_${{ matrix.platform }}_${{ matrix.arch }}
@@ -88,7 +88,7 @@ jobs:
       - run: rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
       - name: Install Zig build tools
-        if: runner.os == 'Linux' && matrix.target != 'x86_64-pc-windows-msvc'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
@@ -102,13 +102,18 @@ jobs:
       - name: Install native macOS build tools
         if: runner.os == 'macOS'
         run: brew install cmake flex bison pkgconf
-      - name: Install Windows cross-build tools
-        if: matrix.target == 'x86_64-pc-windows-msvc'
+      - name: Install WiX and its UI extension
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm
-          cargo install cargo-xwin --version 0.23.1 --locked
-          echo 'XWIN_ARCH=x86_64' >> "$GITHUB_ENV"
+          $wixDir = Join-Path $env:RUNNER_TEMP 'wix'
+          $env:DOTNET_ROLL_FORWARD = 'Major'
+          dotnet tool install wix --tool-path $wixDir --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $wixDir 'wix.exe') extension add --global WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wixDir >> $env:GITHUB_PATH
+          'DOTNET_ROLL_FORWARD=Major' >> $env:GITHUB_ENV
       - name: Install macOS SDK and bundle signer
         if: runner.os == 'Linux' && endsWith(matrix.target, 'apple-darwin')
         env:
@@ -151,7 +156,7 @@ jobs:
           CH340_REDISTRIBUTABLE: ${{ vars.FFF_REDISTRIBUTE_CH340 }}
         shell: bash
         run: |
-          driver_dir="$RUNNER_TEMP/fff-windows-drivers"
+          driver_dir="$(cygpath -u "$RUNNER_TEMP")/fff-windows-drivers"
           mkdir -p "$driver_dir"
           if [[ -n "$WINUSB_CATALOG_BASE64" ]]; then
             printf '%s' "$WINUSB_CATALOG_BASE64" | base64 --decode > "$driver_dir/fff-winusb.cat"
@@ -167,7 +172,7 @@ jobs:
             printf '%s  %s\n' 'e0ad5d1fbca18e20b3a7a6befacabdc7238c95a6adbffa53e1b24614f2674929' "$driver_dir/ch340.cab" | sha256sum --check
           fi
           test -s "$driver_dir/fff-winusb.exe"
-          echo "FFF_WINDOWS_DRIVER_DIR=$driver_dir" >> "$GITHUB_ENV"
+          echo "FFF_WINDOWS_DRIVER_DIR=$(cygpath -w "$driver_dir")" >> "$GITHUB_ENV"
           echo "FFF_REQUIRE_WINUSB_HELPER=1" >> "$GITHUB_ENV"
       - run: cargo xtask bundle --target ${{ matrix.target }} --skip-checksums
       - uses: actions/upload-artifact@v7
@@ -176,7 +181,7 @@ jobs:
           path: |
             dist/${{ env.FFF_ARTIFACT }}.exe
             dist/${{ env.FFF_ARTIFACT }}.bin
-            dist/${{ env.FFF_ARTIFACT }}.zip
+            dist/${{ env.FFF_ARTIFACT }}.msi
             dist/${{ env.FFF_ARTIFACT }}.app.zip
             dist/${{ env.FFF_ARTIFACT }}.tar.gz
           if-no-files-found: error
@@ -198,6 +203,9 @@ jobs:
           name: fff_windows_amd64
           path: dist
       - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/fff_windows_amd64.exe
+      - name: Test MSI install and uninstall
+        shell: pwsh
+        run: ./scripts/smoke-windows-msi.ps1 dist/fff_windows_amd64.msi
 
   smoke-macos:
     name: Smoke test on macos ${{ matrix.arch }}

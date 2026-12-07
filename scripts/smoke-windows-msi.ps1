@@ -1,0 +1,64 @@
+param([Parameter(Mandatory = $true)][string]$Msi)
+
+$ErrorActionPreference = 'Stop'
+$package = (Resolve-Path -LiteralPath $Msi).Path
+$installDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Apium Fast Firmware Flasher'
+$exe = Join-Path $installDir 'fff.exe'
+$desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+$shortcut = Join-Path $desktop 'Apium Fast Firmware Flasher.lnk'
+$originalPath = $env:Path
+
+function Invoke-Installer($Action, $Options) {
+  $log = Join-Path $env:RUNNER_TEMP ("fff-msi-" + [Guid]::NewGuid() + ".log")
+  $arguments = "$Action `"$package`" /qn /norestart /l*v `"$log`" $Options"
+  $result = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+  if ($result.ExitCode -ne 0) {
+    Get-Content -LiteralPath $log
+    throw "msiexec $Action returned $($result.ExitCode)."
+  }
+}
+
+function Get-InstalledPathEntries {
+  ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') |
+    Where-Object { $_.TrimEnd('\') -eq $installDir }
+}
+
+foreach ($withShortcut in @($false, $true)) {
+  $options = if ($withShortcut) { 'ADDLOCAL=Cli,DesktopShortcut' } else { '' }
+  Invoke-Installer '/i' $options
+  try {
+    if (@(Get-InstalledPathEntries).Count -ne 1) {
+      throw "Expected one machine PATH entry for $installDir."
+    }
+
+    # A running shell does not inherit changes made to the machine PATH by MSI.
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+      [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ((Get-Command fff.exe -CommandType Application).Source -ne $exe) {
+      throw 'PATH did not resolve the installed fff.exe.'
+    }
+    if ((& fff.exe --version) -notmatch '^fff \d+\.\d+\.\d+$' -or $LASTEXITCODE -ne 0) {
+      throw 'The installed fff.exe could not report its version.'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'licenses/libwdi.txt') -PathType Leaf)) {
+      throw 'The installed package is missing the WinUSB license.'
+    }
+
+    if ((Test-Path -LiteralPath $shortcut -PathType Leaf) -ne $withShortcut) {
+      throw 'The desktop shortcut did not match the selected features.'
+    }
+    if ($withShortcut) {
+      $shell = New-Object -ComObject WScript.Shell
+      $link = $shell.CreateShortcut($shortcut)
+      if ($link.TargetPath -ne $exe -or $link.Arguments) {
+        throw 'The desktop shortcut must open fff.exe without arguments.'
+      }
+    }
+  } finally {
+    $env:Path = $originalPath
+    Invoke-Installer '/x'
+  }
+  if ((Get-InstalledPathEntries) -or (Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut)) {
+    throw 'Uninstall left the FFF executable, PATH entry, or shortcut behind.'
+  }
+}

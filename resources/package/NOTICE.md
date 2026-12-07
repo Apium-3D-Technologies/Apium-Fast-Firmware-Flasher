@@ -4,7 +4,7 @@ FFF is licensed under GPL-3.0-only. Third-party components retain their own lice
 
 ## Bundled components
 
-| Component | License | Files in the release archive |
+| Component | License | Files in the release package |
 | --- | --- | --- |
 | [AVRDUDE 8.3](https://github.com/avrdudes/avrdude/releases/tag/v8.3) and contributors | GPL-2.0-or-later | `licenses/avrdude.txt`, `avrdude-8.3-source.tar.gz`, `AVRDUDE-SHA256.txt` |
 | [Espressif ESP8266 RAM flasher stub v2.0.0](https://github.com/espressif/esp-flasher-stub/releases/expanded_assets/v2.0.0) · © 2025 Espressif Systems (Shanghai) CO LTD | MIT | `licenses/esp-flasher-stub.txt` |
@@ -31,6 +31,11 @@ FFF is licensed under GPL-3.0-only. Third-party components retain their own lice
 
 The release index records versions and licenses for direct and transitive crates.
 The source checkout pins them in `Cargo.lock`.
+
+## Windows installer artwork
+
+The MSI banner and dialog use Apium artwork from the [Apium 3D Viewer installer](https://github.com/Apium-3D-Technologies/Apium-3D-Viewer/tree/5e5e66acf7b26c098ee91c792b34707257f113bb/packaging/windows).
+The MSI and desktop shortcut use the FFF application icon.
 
 ## Test firmware and implementation references
 

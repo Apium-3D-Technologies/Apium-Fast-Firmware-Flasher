@@ -1,8 +1,9 @@
 # Host setup and release validation
 
 The app and its AVRDUDE helper are built for Windows x64, macOS Intel and
-Apple Silicon, and Linux amd64, ARM64 and ARMv7. Installers put `fff` on
-the user's PATH. Raspberry Pi OS Lite is a Linux host configuration.
+Apple Silicon, and Linux amd64, ARM64 and ARMv7. The Windows MSI puts
+`fff` on the system PATH. The install scripts update the user's PATH.
+Raspberry Pi OS Lite is a Linux host configuration.
 
 `fff setup --check --offline` inspects the host. The first launch in a
 terminal offers the same setup as `fff setup`. Admin approval is requested
@@ -28,7 +29,7 @@ downloaded asset using the GitHub CLI.
 
 ```sh
 gh release verify v1.0.0
-gh release verify-asset v1.0.0 fff_v1.0.0_windows_amd64.exe
+gh release verify-asset v1.0.0 fff_v1.0.0_windows_amd64.msi
 ```
 
 ## Windows release inputs

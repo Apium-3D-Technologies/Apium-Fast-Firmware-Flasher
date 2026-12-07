@@ -1,0 +1,50 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Apium Fast Firmware Flasher"
+           Manufacturer="Apium 3D Technologies GmbH"
+           Version="$(var.Version)"
+           UpgradeCode="94431901-C84B-412D-A140-80971ADA2A7B"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Apium Fast Firmware Flasher is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="FffIcon" SourceFile="!(bindpath.Branding)\fff.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FffIcon" />
+    <WixVariable Id="WixUIBannerBmp" Value="!(bindpath.Branding)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="!(bindpath.Branding)\dialog.bmp" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Apium Fast Firmware Flasher">
+        <Component Id="FffCli">
+          <File Id="FffExe" Source="!(bindpath.Payload)\fff.exe" KeyPath="yes" />
+          <Environment Id="FffPath" Name="PATH" Value="[INSTALLFOLDER]"
+                       Part="first" Action="set" System="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+    <Component Id="FffDesktopShortcut" Directory="INSTALLFOLDER" Guid="CA7EF253-B55F-48AA-9B2D-61B8603224DC">
+      <!-- Windows opens a console for fff.exe. With no arguments, fff opens the TUI. -->
+      <Shortcut Id="FffTui" Directory="DesktopFolder" Name="Apium Fast Firmware Flasher"
+                Description="Open the FFF terminal interface" Target="[#FffExe]"
+                WorkingDirectory="INSTALLFOLDER" Icon="FffIcon" />
+      <RegistryValue Root="HKLM" Key="Software\Apium\Fast Firmware Flasher"
+                     Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Cli" Title="FFF command-line tool"
+             Description="Install fff and add it to PATH." Level="1" AllowAbsent="no">
+      <ComponentRef Id="FffCli" />
+      <Files Directory="INSTALLFOLDER" Include="!(bindpath.Payload)\**">
+        <Exclude Files="!(bindpath.Payload)\fff.exe" />
+      </Files>
+      <Feature Id="DesktopShortcut" Title="Desktop shortcut"
+               Description="Open the FFF terminal interface from the desktop." Level="2">
+        <ComponentRef Id="FffDesktopShortcut" />
+      </Feature>
+    </Feature>
+  </Package>
+</Wix>

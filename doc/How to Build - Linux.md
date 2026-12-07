@@ -46,6 +46,9 @@ task setup -- --app-only --target x86_64-pc-windows-msvc
 task bundle -- --target x86_64-pc-windows-msvc
 ```
 
+The Windows cross-build puts the portable EXE in `dist/`. Build the MSI on
+Windows using the [Windows build guide](How%20to%20Build%20-%20Windows.md).
+
 ```sh
 task setup -- --app-only --target x86_64-apple-darwin
 task setup -- --app-only --target aarch64-apple-darwin
@@ -62,7 +65,7 @@ task setup
 task build:all
 ```
 
-Setup installs all six Rust targets and prepares the local SDK. Use `task setup -- --app-only` to prepare just the application builds. Both `task build:all` and `task build -- --all` build the six executables in `target/fff/build/` and copy them to `dist/` with their platform and architecture in the filenames. Use `task bundle -- --all` for release archives in `dist/` and install `qemu-user-static` for bundle checks on Linux targets with a different CPU architecture from the host.
+Setup installs all six Rust targets and prepares the local SDK. Use `task setup -- --app-only` to prepare just the application builds. Both `task build:all` and `task build -- --all` build the six executables in `target/fff/build/` and copy them to `dist/` with their platform and architecture in the filenames. Use `task bundle -- --all` for Linux and macOS release archives and the portable Windows EXE in `dist/`. Install `qemu-user-static` for bundle checks on Linux targets with a different CPU architecture from the host.
 
 ### GitHub Actions
 

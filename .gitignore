@@ -63,6 +63,10 @@
 !resources/package/
 !resources/package/*.md
 !resources/package/fff.icns
+!resources/package/windows/
+!resources/package/windows/*.bmp
+!resources/package/windows/fff.ico
+!resources/package/windows/fff.wxs
 !resources/esp8266/
 !resources/esp8266/esp8266.json
 !resources/esp8266/LICENSE-MIT
