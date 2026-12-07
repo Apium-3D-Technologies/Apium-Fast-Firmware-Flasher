@@ -4,6 +4,9 @@
 `fff` is a command-line and terminal utility for identifying, flashing, erasing, and monitoring microcontrollers on Windows, macOS, and Linux.
 
 
+![](doc/resource/showcase.gif)
+
+
 ### Quick Install
 **Linux & macOS:**
 

@@ -57,7 +57,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    pub(super) fn new(target: &Device, protocol: Protocol, board: Option<&Board>) -> Self {
+    pub(crate) fn new(target: &Device, protocol: Protocol, board: Option<&Board>) -> Self {
         let serial_port = target
             .serial_path()
             .ok()
@@ -95,7 +95,7 @@ impl Report {
         }
     }
 
-    pub(super) fn add(&mut self, key: &'static str, source: &'static str, value: impl Serialize) {
+    pub(crate) fn add(&mut self, key: &'static str, source: &'static str, value: impl Serialize) {
         self.readings.insert(
             key,
             Reading::Read {

@@ -94,6 +94,10 @@ impl App {
         work: impl FnOnce() -> R + Send + 'static,
         finished: fn(u64, R) -> Message,
     ) {
+        if self.is_showcase() {
+            // The recorder supplies progress and completion messages in place of hardware workers.
+            return;
+        }
         let sender = self.sender.clone();
         thread::spawn(move || {
             let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {

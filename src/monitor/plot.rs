@@ -35,7 +35,7 @@ pub(crate) struct Chunk {
     pub(super) boundary: Boundary,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "showcase"))]
 impl Chunk {
     pub(crate) fn contiguous(text: &str) -> Self {
         Self {

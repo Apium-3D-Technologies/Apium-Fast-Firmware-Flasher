@@ -36,6 +36,11 @@ tasks:
     cmds:
       - cargo xtask man {{.CLI_ARGS}}
 
+  showcase:
+    desc: Regenerate the README GIF with simulated hardware
+    cmds:
+      - python scripts/generate_showcase.py {{.CLI_ARGS}}
+
   setup:
     desc: Prepare build tools and dependencies for FFF and test firmware
     summary: |

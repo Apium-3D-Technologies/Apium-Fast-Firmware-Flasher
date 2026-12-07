@@ -9,11 +9,17 @@ default-run = "fff"
 
 [features]
 maintainer = ["dep:tar", "dep:zip", "object/macho", "object/pe"]
+showcase = []
 
 [[bin]]
 name = "xtask"
 path = "src/bin/xtask.rs"
 required-features = ["maintainer"]
+
+[[example]]
+name = "showcase"
+path = "scripts/showcase.rs"
+required-features = ["showcase"]
 
 [dependencies]
 probe-rs = { version = "=0.32.0", default-features = false, features = ["builtin-targets", "cmsisdap_v1"] }

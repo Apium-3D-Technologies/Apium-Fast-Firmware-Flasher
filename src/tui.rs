@@ -47,6 +47,11 @@ mod mcu_info;
 mod navigation;
 mod path_input;
 mod plotter;
+#[cfg(feature = "showcase")]
+mod showcase;
+#[cfg(feature = "showcase")]
+#[doc(hidden)]
+pub use showcase::record_showcase;
 
 use details::{DetailPanel, DetailRow};
 use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, visible_path};
@@ -138,6 +143,8 @@ enum Message {
 }
 
 struct App {
+    #[cfg(feature = "showcase")]
+    showcase: bool,
     screen: Screen,
     purpose: Purpose,
     erase_mode: flash::EraseMode,
@@ -210,7 +217,18 @@ impl App {
                 format!("Could not load device names: {error:#}"),
             ),
         };
+        Self::with_context(sender, aliases, status, explorer_directory())
+    }
+
+    fn with_context(
+        sender: Sender<Message>,
+        aliases: aliases::Aliases,
+        status: String,
+        directory: Option<PathBuf>,
+    ) -> Self {
         Self {
+            #[cfg(feature = "showcase")]
+            showcase: false,
             screen: Screen::Home,
             purpose: Purpose::Flash,
             erase_mode: flash::EraseMode::Application,
@@ -233,7 +251,7 @@ impl App {
             device: None,
             board: None,
             profiles: Vec::new(),
-            directory: explorer_directory(),
+            directory,
             files: Vec::new(),
             path_input: None,
             segments: Vec::new(),
@@ -608,7 +626,7 @@ impl App {
     }
 
     fn start_monitor(&mut self, target: Device) {
-        self.klipper_owns_target = crate::access::is_klipper_owned(&target);
+        self.klipper_owns_target = self.check_klipper_owner(Some(&target));
         if self.klipper_owns_target && !self.settings.allow_klipper_takeover {
             self.device = Some(target);
             self.set_screen(Screen::Review);
@@ -617,6 +635,11 @@ impl App {
             return;
         }
         let options = self.monitor_start_options();
+        #[cfg(feature = "showcase")]
+        if self.showcase {
+            showcase::start_monitor(self, &target, &options);
+            return;
+        }
         match crate::monitor::Monitor::start_plotting(target, options) {
             Ok(monitor) => {
                 self.monitor = Some(monitor);
@@ -878,7 +901,7 @@ impl App {
     fn select_device(&mut self, device: Option<Device>) {
         self.settings.allow_klipper_takeover = false;
         self.settings.allow_inactive_firmware = false;
-        self.klipper_owns_target = device.as_ref().is_some_and(crate::access::is_klipper_owned);
+        self.klipper_owns_target = self.check_klipper_owner(device.as_ref());
         self.device = device;
         if self
             .device
@@ -894,6 +917,21 @@ impl App {
             self.select_mcu_info_target();
         } else {
             self.choose_profile(true);
+        }
+    }
+
+    fn check_klipper_owner(&self, device: Option<&Device>) -> bool {
+        !self.is_showcase() && device.is_some_and(crate::access::is_klipper_owned)
+    }
+
+    fn is_showcase(&self) -> bool {
+        #[cfg(feature = "showcase")]
+        {
+            self.showcase
+        }
+        #[cfg(not(feature = "showcase"))]
+        {
+            false
         }
     }
 
@@ -1041,6 +1079,11 @@ impl App {
     fn open_firmware_explorer(&mut self) {
         self.set_screen(Screen::Files);
         self.files.clear();
+        #[cfg(feature = "showcase")]
+        if self.showcase {
+            showcase::list_firmware(self);
+            return;
+        }
         self.directory = explorer_directory();
         if let Some(directory) = self.directory.clone() {
             self.load_directory(directory);
@@ -1308,6 +1351,12 @@ impl App {
         self.prepared = None;
         self.set_screen(Screen::Review);
         self.status = "Validating firmware…".into();
+        #[cfg(feature = "showcase")]
+        if self.showcase {
+            let plan = showcase::prepare_firmware(board, device, settings, &source);
+            self.message(Message::Prepared(id, plan.map(Box::new)));
+            return;
+        }
         thread::spawn(move || {
             let _ = sender.send(Message::Prepared(
                 id,

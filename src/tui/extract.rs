@@ -10,14 +10,15 @@ impl App {
         let Some(board) = self.board else { return };
         let stem = format!("{}-0x{:08x}", board.id, board.flash_start);
         let filename = format!("{stem}.bin");
-        let filename = if directory.join(&filename).symlink_metadata().is_ok() {
-            (2..)
-                .map(|index| format!("{stem}-{index}.bin"))
-                .find(|name| directory.join(name).symlink_metadata().is_err())
-                .unwrap_or(filename)
-        } else {
-            filename
-        };
+        let filename =
+            if !self.is_showcase() && directory.join(&filename).symlink_metadata().is_ok() {
+                (2..)
+                    .map(|index| format!("{stem}-{index}.bin"))
+                    .find(|name| directory.join(name).symlink_metadata().is_err())
+                    .unwrap_or(filename)
+            } else {
+                filename
+            };
         self.start_input(Edit::ExtractFilename(directory), filename);
         self.input.selected = true;
     }
@@ -40,7 +41,9 @@ impl App {
     }
 
     pub(super) fn choose_extract_output(&mut self, output: PathBuf) -> Result<()> {
-        destination_parent(&output)?;
+        if !self.is_showcase() {
+            destination_parent(&output)?;
+        }
         self.extract_output = Some(output);
         self.set_screen(Screen::Review);
         Ok(())

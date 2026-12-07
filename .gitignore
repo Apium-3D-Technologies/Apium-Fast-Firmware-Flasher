@@ -56,6 +56,8 @@
 !scripts/
 !scripts/*.sh
 !scripts/*.ps1
+!scripts/generate_showcase.py
+!scripts/showcase.rs
 
 # Embedded runtime and package resources
 !resources/help/
@@ -79,6 +81,7 @@
 !resources/windows/setup-bind.ps1
 !doc/resource/
 !doc/resource/apium_logo.png
+!doc/resource/showcase.gif
 
 !resources/windows/winusb-helper/
 !resources/windows/winusb-helper/*
