@@ -27,7 +27,6 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Fast-Fir
 
 
 ### Build
-
 Follow the guide for your operating system for prerequisites and source build instructions.
 
 - [How to build Windows](doc/How%20to%20Build%20-%20Windows.md)
