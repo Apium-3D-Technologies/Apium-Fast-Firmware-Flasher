@@ -9,19 +9,11 @@
 
 ### Quick Install
 **Linux & macOS:**
-
 ```sh
 curl -qfsSL --proto-redir '=https' https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/main/scripts/install.sh | bash
 ```
 
-**Windows (x64):** Download `fff_vX.Y.Z_windows_amd64.msi` from the
-[latest release](https://github.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/releases/latest).
-It installs `fff` for all users and adds it to the system PATH.
-Select **Desktop shortcut** in the installer to open the FFF TUI from the desktop.
-After installation, open a new terminal and run `fff --version`.
-
 **Windows (PowerShell per-user install):**
-
 ```powershell
 iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/main/scripts/install.ps1 | iex
 ```
