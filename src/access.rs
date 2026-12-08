@@ -29,15 +29,20 @@ impl PortUsage {
 
 pub(crate) type PortUsageMap<'a> = HashMap<&'a Path, PortUsage>;
 
+impl Owner {
+    pub(crate) fn display_name(&self) -> String {
+        self.program.replace(char::is_control, " ")
+    }
+}
+
 impl fmt::Display for Owner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let program = self.program.replace(char::is_control, " ");
-        write!(f, "{program} (PID {})", self.pid)
+        write!(f, "{} (PID {})", self.display_name(), self.pid)
     }
 }
 
 mod release;
-pub(crate) use release::{PortBusy, PortPolicy, release_for_protocol, release_port};
+pub(crate) use release::{PortBusy, PortConflict, PortPolicy, release_for_protocol, release_port};
 
 pub fn owners(device: &Device) -> Vec<Owner> {
     #[cfg(target_os = "linux")]

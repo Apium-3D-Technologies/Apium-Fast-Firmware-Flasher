@@ -30,7 +30,9 @@ use ratatui::{
 };
 
 use crate::{
-    DISPLAY_NAME, VERSION, aliases,
+    DISPLAY_NAME, VERSION,
+    access::PortConflict,
+    aliases,
     boards::{self, Board, Protocol},
     cli,
     devices::{self, Device, Identification, Round},
@@ -48,6 +50,7 @@ mod mcu_info;
 mod navigation;
 mod path_input;
 mod plotter;
+mod port_consent;
 #[cfg(feature = "showcase")]
 mod showcase;
 #[cfg(feature = "showcase")]
@@ -56,6 +59,7 @@ pub use showcase::record_showcase;
 
 use details::{DetailPanel, DetailRow};
 use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, visible_path};
+use port_consent::PortConsent;
 
 const ACCENT: Color = Color::Rgb(0xBA, 0x07, 0x13);
 const ON_ACCENT: Color = Color::White;
@@ -131,7 +135,7 @@ enum Message {
     ProgrammerIdentified(u64, Result<&'static Board>),
     Prepared(u64, Result<Box<Prepared>>),
     Progress(u64, Progress),
-    PortConsent(u64, String, Sender<bool>),
+    PortConsent(u64, PortConflict, Sender<bool>),
     MonitorStarted(u64, Result<crate::monitor::Monitor>),
     OperationFailed(u64),
     Finished(u64, Result<flash::Report, flash::Failure>),
@@ -192,7 +196,7 @@ struct App {
     operation: Option<u64>,
     quit_confirmation: bool,
     kill_process: bool,
-    port_consent: Option<(String, Sender<bool>)>,
+    port_consent: Option<PortConsent>,
     operation_succeeded: Option<bool>,
     return_to: Screen,
     profile_back: Screen,
@@ -412,11 +416,12 @@ impl App {
 
     fn message(&mut self, message: Message) {
         match message {
-            Message::PortConsent(id, description, reply)
+            Message::PortConsent(id, conflict, reply)
                 if self.operation == Some(id) && !self.cancel.requested() =>
             {
                 self.index = 0;
-                self.port_consent = Some((description, reply));
+                self.detail_max_scroll.set(0);
+                self.port_consent = Some(PortConsent::new(conflict, reply));
             }
             Message::MonitorStarted(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
@@ -1634,28 +1639,14 @@ impl App {
         let modifiers = key.modifiers - KeyModifiers::SHIFT;
         let plain = modifiers.is_empty();
         let control = modifiers == KeyModifiers::CONTROL;
-        if self.port_consent.is_some() {
-            if plain && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-                if key.code == KeyCode::Up {
-                    self.index = self.index.saturating_sub(1);
-                } else {
-                    self.index = (self.index + 1).min(usize::from(self.detail_max_scroll.get()));
-                }
-            } else if key.kind == KeyEventKind::Press {
-                let answer = match key.code {
-                    KeyCode::Char('y' | 'Y') if plain => Some(true),
-                    KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') if plain => {
-                        Some(false)
-                    }
-                    KeyCode::Char('c' | 'C') if control => Some(false),
-                    _ => None,
-                };
-                if let Some(accept) = answer
-                    && let Some((_, reply)) = self.port_consent.take()
-                {
-                    let _ = reply.send(accept);
-                    self.index = 0;
-                }
+        if let Some(consent) = &mut self.port_consent {
+            if let Some(answer) = consent.selection.handle(key)
+                && let Some(consent) = self.port_consent.take()
+            {
+                let _ = consent.reply.send(answer);
+                self.index = 0;
+            } else if plain && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                self.scroll_details(key.code);
             }
             return false;
         }
@@ -2486,24 +2477,8 @@ impl App {
 
     fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        if let Some((description, _)) = &self.port_consent {
-            let [body, footer] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(area);
-            let block = panel("Serial port in use");
-            let inner = block.inner(body);
-            frame.render_widget(block, body);
-            let text = Paragraph::new(description.as_str()).wrap(Wrap { trim: false });
-            let limit = text
-                .line_count(inner.width)
-                .saturating_sub(inner.height.into())
-                .min(u16::MAX as usize) as u16;
-            self.detail_max_scroll.set(limit);
-            frame.render_widget(text.scroll(((self.index as u16).min(limit), 0)), inner);
-            frame.render_widget(
-                Paragraph::new("Terminate listed processes and continue? [Y] Yes  [Enter/Esc] No")
-                    .wrap(Wrap { trim: true }),
-                footer,
-            );
+        if let Some(consent) = &self.port_consent {
+            self.render_port_consent(frame, area, consent);
             return;
         }
         let (min_width, min_height) = if self.screen == Screen::Home && !self.quit_confirmation {
@@ -3399,7 +3374,7 @@ fn event_loop(
             if event::poll(TICK)? {
                 match event::read()? {
                     Event::Key(key) if app.key(key) => return Ok(()),
-                    Event::Paste(text) => {
+                    Event::Paste(text) if app.port_consent.is_none() => {
                         if let Some(input) = app.path_input.as_mut() {
                             input.insert(&clean_path_label(&text));
                             app.status = app.path_hint().into();
@@ -3439,29 +3414,88 @@ fn event_loop(
 mod tests {
     use super::*;
 
+    fn port_conflict() -> PortConflict {
+        PortConflict {
+            port: "COM4".into(),
+            owners: vec![crate::access::Owner {
+                pid: 42,
+                program: "monitor".into(),
+                klipper: false,
+            }],
+        }
+    }
+
     #[test]
     fn port_consent_requires_an_explicit_yes_for_the_current_operation() {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
         let operation = app.begin_operation();
-        for (key, answer) in [
-            (KeyCode::Enter, false),
-            (KeyCode::Esc, false),
-            (KeyCode::Char('y'), true),
+        for (selection, confirm, answer) in [
+            (&[][..], KeyCode::Enter, false),
+            (&[KeyCode::Right][..], KeyCode::Enter, true),
+            (&[KeyCode::Right, KeyCode::Left][..], KeyCode::Enter, false),
+            (&[KeyCode::Char('y')][..], KeyCode::Esc, false),
         ] {
             let (reply, result) = mpsc::channel();
-            app.message(Message::PortConsent(
-                operation,
-                "monitor (PID 42)".into(),
-                reply,
-            ));
-            app.key(KeyEvent::new(key, KeyModifiers::NONE));
+            app.message(Message::PortConsent(operation, port_conflict(), reply));
+            for &key in selection {
+                app.key(KeyEvent::new(key, KeyModifiers::NONE));
+                assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
+            }
+            app.key(KeyEvent::new(confirm, KeyModifiers::NONE));
             assert_eq!(result.try_recv(), Ok(answer));
             assert!(app.port_consent.is_none());
         }
         let (reply, result) = mpsc::channel();
-        app.message(Message::PortConsent(operation + 1, "stale".into(), reply));
+        app.message(Message::PortConsent(operation + 1, port_conflict(), reply));
         assert!(result.recv().is_err());
+    }
+
+    #[test]
+    fn port_consent_highlights_the_choice_and_scrolls_processes_above_it() -> Result<()> {
+        use ratatui::backend::TestBackend;
+
+        for (width, height) in [(100, 25), (40, 15), (24, 8)] {
+            let mut app = App::new(mpsc::channel().0);
+            let operation = app.begin_operation();
+            let mut conflict = port_conflict();
+            conflict
+                .owners
+                .extend((43..=70).map(|pid| crate::access::Owner {
+                    pid,
+                    program: "serial-client".into(),
+                    klipper: false,
+                }));
+            let (reply, _result) = mpsc::channel();
+            app.message(Message::PortConsent(operation, conflict, reply));
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            for (label, color, detail) in [("No", ACTION_KEY, "COM4"), ("Yes", ACCENT, "PID 70")] {
+                terminal.draw(|frame| app.render(frame))?;
+                let buffer = terminal.backend().buffer();
+                let rows = (0..height)
+                    .map(|y| {
+                        (0..width)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(rows.iter().any(|row| row.contains(detail)), "{rows:?}");
+                let (y, x) = rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(y, row)| {
+                        row.split_once(&format!("› {label}"))
+                            .map(|(before, _)| (y, before.chars().count()))
+                    })
+                    .expect("selected choice");
+                assert_eq!(buffer[(x as u16 + 2, y as u16)].bg, color);
+                app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+                for _ in 0..app.detail_max_scroll.get().div_ceil(8) {
+                    app.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

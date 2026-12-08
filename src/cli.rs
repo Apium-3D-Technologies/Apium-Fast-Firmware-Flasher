@@ -946,10 +946,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
     let policy = if cli.kill_process {
         crate::access::PortPolicy::Terminate
     } else if options.can_prompt() {
-        crate::access::PortPolicy::Ask(Box::new(|message| {
-            progress::suspend_active(|| {
-                prompt::ask(message, "Terminate the listed processes and continue")
-            })
+        crate::access::PortPolicy::Ask(Box::new(|conflict| {
+            progress::suspend_active(|| prompt::ask_port_release(conflict))
         }))
     } else {
         crate::access::PortPolicy::Keep

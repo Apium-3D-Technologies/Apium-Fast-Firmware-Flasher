@@ -26,7 +26,23 @@ impl fmt::Display for PortBusy {
 
 impl std::error::Error for PortBusy {}
 
-type Confirm = Box<dyn Fn(&str) -> Result<bool>>;
+#[derive(Clone)]
+pub(crate) struct PortConflict {
+    pub(crate) port: String,
+    pub(crate) owners: Vec<Owner>,
+}
+
+impl fmt::Display for PortConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} is held by:", self.port)?;
+        for owner in &self.owners {
+            write!(f, "\n{owner}")?;
+        }
+        Ok(())
+    }
+}
+
+type Confirm = Box<dyn Fn(&PortConflict) -> Result<bool>>;
 
 pub(crate) enum PortPolicy {
     Keep,
@@ -113,20 +129,19 @@ fn release(path: &Path, holders: Vec<Owner>, scan: impl Fn() -> Result<Vec<Owner
             }
         }
     }
-    let description = format!(
-        "{label} is held by:\n{}",
-        processes
-            .iter()
-            .map(|(owner, _)| owner.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
     if !processes.is_empty() {
+        let conflict = PortConflict {
+            port: label.clone(),
+            owners: processes
+                .iter()
+                .map(|(owner, _)| (*owner).clone())
+                .collect(),
+        };
         let approved = POLICY.with_borrow(|policy| match policy {
             PortPolicy::Keep => Ok(false),
-            PortPolicy::Ask(ask) => ask(&description),
+            PortPolicy::Ask(ask) => ask(&conflict),
             PortPolicy::Terminate => {
-                crate::cli::progress::suspend_active(|| eprintln!("{description}"));
+                crate::cli::progress::suspend_active(|| eprintln!("{conflict}"));
                 Ok(true)
             }
         })?;
@@ -390,9 +405,11 @@ mod tests {
         assert!(release(path, scan()?, scan).unwrap_err().is::<PortBusy>());
         for answer in [false, true] {
             let pid = holder.pid;
-            let _guard = PortPolicy::Ask(Box::new(move |text| {
-                assert!(text.contains(&format!("test-holder (PID {pid})")));
-                assert!(text.contains("test-port"));
+            let _guard = PortPolicy::Ask(Box::new(move |conflict| {
+                assert_eq!(conflict.port, "test-port");
+                assert_eq!(conflict.owners.len(), 1);
+                assert_eq!(conflict.owners[0].pid, pid);
+                assert_eq!(conflict.owners[0].program, "test-holder");
                 Ok(answer)
             }))
             .install();

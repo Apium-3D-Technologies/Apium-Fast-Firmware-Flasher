@@ -11,14 +11,32 @@ use crossterm::{
     terminal::{self, Clear, ClearType},
 };
 
-use super::terminal::{self as style, HEADING, KEY, TITLE};
+use crate::access::PortConflict;
+
+use super::{
+    reports,
+    terminal::{self as style, HEADING, KEY, TITLE},
+};
+
+pub(super) fn ask_port_release(conflict: &PortConflict) -> Result<bool> {
+    let action = "Terminate the listed processes and continue";
+    let description = if interactive() && terminal::size().is_ok_and(|(width, _)| width >= 24) {
+        reports::panel(&format!("Serial port in use\n{conflict}"))
+    } else {
+        conflict.to_string()
+    };
+    ask(&description, action)
+}
+
+fn interactive() -> bool {
+    io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+        // Native Windows console input works independently of the TERM variable.
+        && (cfg!(windows) || std::env::var_os("TERM").as_deref() != Some("dumb".as_ref()))
+}
 
 pub(crate) fn ask(description: &str, action: &str) -> Result<bool> {
-    if !io::stdin().is_terminal()
-        || !io::stderr().is_terminal()
-        // Native Windows console input works independently of the TERM variable.
-        || (!cfg!(windows) && std::env::var_os("TERM").as_deref() == Some("dumb".as_ref()))
-    {
+    if !interactive() {
         return ask_line(description, action);
     }
     let styled = style::styled_stderr();
@@ -109,12 +127,12 @@ fn ask_line(description: &str, action: &str) -> Result<bool> {
 }
 
 #[derive(Default)]
-struct Selection {
-    yes: bool,
+pub(crate) struct Selection {
+    pub(crate) yes: bool,
 }
 
 impl Selection {
-    fn handle(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(crate) fn handle(&mut self, key: KeyEvent) -> Option<bool> {
         if key.kind != KeyEventKind::Press {
             return None;
         }

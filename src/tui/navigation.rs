@@ -108,7 +108,7 @@ impl App {
         let kill_process = self.kill_process;
         thread::spawn(move || {
             let prompts = sender.clone();
-            let policy = crate::access::PortPolicy::Ask(Box::new(move |description| {
+            let policy = crate::access::PortPolicy::Ask(Box::new(move |conflict| {
                 if cancel.requested() {
                     return Ok(false);
                 }
@@ -117,7 +117,7 @@ impl App {
                         id,
                         Progress {
                             stage: flash::Stage::Connecting,
-                            message: description.to_owned(),
+                            message: conflict.to_string(),
                             fraction: None,
                         },
                     ));
@@ -125,7 +125,7 @@ impl App {
                 }
                 let (reply, answer) = mpsc::channel();
                 if prompts
-                    .send(Message::PortConsent(id, description.to_owned(), reply))
+                    .send(Message::PortConsent(id, conflict.clone(), reply))
                     .is_err()
                 {
                     return Ok(false);
