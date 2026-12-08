@@ -951,7 +951,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             if let Err(error) = crate::setup::offer() {
                 eprintln!("fff: {error:#}");
             }
-            match crate::tui::run() {
+            match crate::tui::run_with_port_policy(cli.kill_process) {
                 Ok(()) => 0,
                 Err(error) => send_error(options, Error::from_anyhow(1, error)),
             }

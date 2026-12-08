@@ -131,6 +131,8 @@ enum Message {
     ProgrammerIdentified(u64, Result<&'static Board>),
     Prepared(u64, Result<Box<Prepared>>),
     Progress(u64, Progress),
+    PortConsent(u64, String, Sender<bool>),
+    MonitorStarted(u64, Result<crate::monitor::Monitor>),
     OperationFailed(u64),
     Finished(u64, Result<flash::Report, flash::Failure>),
     EraseFinished(u64, Result<flash::EraseReport, flash::Failure>),
@@ -189,6 +191,8 @@ struct App {
     resetting: bool,
     operation: Option<u64>,
     quit_confirmation: bool,
+    kill_process: bool,
+    port_consent: Option<(String, Sender<bool>)>,
     operation_succeeded: Option<bool>,
     return_to: Screen,
     profile_back: Screen,
@@ -275,6 +279,8 @@ impl App {
             resetting: false,
             operation: None,
             quit_confirmation: false,
+            kill_process: false,
+            port_consent: None,
             operation_succeeded: None,
             return_to: Screen::Home,
             profile_back: Screen::Devices,
@@ -398,6 +404,27 @@ impl App {
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::PortConsent(id, description, reply)
+                if self.operation == Some(id) && !self.cancel.requested() =>
+            {
+                self.index = 0;
+                self.port_consent = Some((description, reply));
+            }
+            Message::MonitorStarted(id, result) if self.operation == Some(id) => {
+                self.finish_operation();
+                match result {
+                    Ok(monitor) if !self.cancel.requested() => {
+                        self.monitor = Some(monitor);
+                        self.plotter = plotter::Plotter::default();
+                        self.set_screen(Screen::Monitor);
+                    }
+                    Ok(_) => self.set_screen(Screen::Devices),
+                    Err(error) => {
+                        self.set_screen(Screen::Devices);
+                        self.status = format!("{error:#}");
+                    }
+                }
+            }
             Message::ProgrammerIdentified(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
                 if self.cancel.requested() {
@@ -682,12 +709,10 @@ impl App {
     }
 
     fn start_monitor(&mut self, target: Device) {
-        self.klipper_owns_target = self.check_klipper_owner(Some(&target));
-        if self.klipper_owns_target && !self.settings.allow_klipper_takeover {
+        if self.klipper_owns_target && self.screen != Screen::Review && !self.kill_process {
             self.device = Some(target);
             self.set_screen(Screen::Review);
-            self.status =
-                "Klipper owns this port. Free it or approve a temporary USB disconnect.".into();
+            self.status = "Klipper owns this port. Continue to review its process or approve a temporary USB disconnect.".into();
             return;
         }
         let options = self.monitor_start_options();
@@ -696,14 +721,12 @@ impl App {
             showcase::start_monitor(self, &target, &options);
             return;
         }
-        match crate::monitor::Monitor::start_plotting(target, options) {
-            Ok(monitor) => {
-                self.monitor = Some(monitor);
-                self.plotter = plotter::Plotter::default();
-                self.set_screen(Screen::Monitor);
-            }
-            Err(error) => self.status = format!("{error:#}"),
-        }
+        let id = self.begin_operation();
+        self.spawn_operation(
+            id,
+            move || crate::monitor::Monitor::start_plotting(target, options),
+            Message::MonitorStarted,
+        );
     }
 
     fn monitor_start_options(&mut self) -> crate::monitor::Options {
@@ -969,12 +992,12 @@ impl App {
             self.settings.protocol = Some(Protocol::AvrProgrammer);
             let id = self.begin_operation();
             let cancel = self.cancel.clone();
-            let sender = self.sender.clone();
             self.status = "Reading AVR signature".into();
-            thread::spawn(move || {
-                let profile = flash::programmer_board(&target, &programmer, &cancel);
-                let _ = sender.send(Message::ProgrammerIdentified(id, profile));
-            });
+            self.spawn_operation(
+                id,
+                move || flash::programmer_board(&target, &programmer, &cancel),
+                Message::ProgrammerIdentified,
+            );
             return;
         }
         self.settings.programmer = None;
@@ -1596,6 +1619,31 @@ impl App {
         let modifiers = key.modifiers - KeyModifiers::SHIFT;
         let plain = modifiers.is_empty();
         let control = modifiers == KeyModifiers::CONTROL;
+        if self.port_consent.is_some() {
+            if plain && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                if key.code == KeyCode::Up {
+                    self.index = self.index.saturating_sub(1);
+                } else {
+                    self.index = (self.index + 1).min(usize::from(self.detail_max_scroll.get()));
+                }
+            } else if key.kind == KeyEventKind::Press {
+                let answer = match key.code {
+                    KeyCode::Char('y' | 'Y') if plain => Some(true),
+                    KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') if plain => {
+                        Some(false)
+                    }
+                    KeyCode::Char('c' | 'C') if control => Some(false),
+                    _ => None,
+                };
+                if let Some(accept) = answer
+                    && let Some((_, reply)) = self.port_consent.take()
+                {
+                    let _ = reply.send(accept);
+                    self.index = 0;
+                }
+            }
+            return false;
+        }
         if self.quit_confirmation {
             if plain && key.kind == KeyEventKind::Press {
                 match key.code {
@@ -2335,12 +2383,7 @@ impl App {
                     Some(ENTER_CONFIRM)
                 }
                 Purpose::Rename if self.device.is_some() => Some(ENTER_CONFIRM),
-                Purpose::Monitor
-                    if self.device.is_some()
-                        && (!self.klipper_owns_target || self.settings.allow_klipper_takeover) =>
-                {
-                    Some(ENTER_CONTINUE)
-                }
+                Purpose::Monitor if self.device.is_some() => Some(ENTER_CONTINUE),
                 _ => None,
             },
             Screen::Input if self.edit.is_some() => Some(ENTER_CONTINUE),
@@ -2387,6 +2430,26 @@ impl App {
 
     fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
+        if let Some((description, _)) = &self.port_consent {
+            let [body, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(area);
+            let block = panel("Serial port in use");
+            let inner = block.inner(body);
+            frame.render_widget(block, body);
+            let text = Paragraph::new(description.as_str()).wrap(Wrap { trim: false });
+            let limit = text
+                .line_count(inner.width)
+                .saturating_sub(inner.height.into())
+                .min(u16::MAX as usize) as u16;
+            self.detail_max_scroll.set(limit);
+            frame.render_widget(text.scroll(((self.index as u16).min(limit), 0)), inner);
+            frame.render_widget(
+                Paragraph::new("Terminate listed processes and continue? [Y] Yes  [Enter/Esc] No")
+                    .wrap(Wrap { trim: true }),
+                footer,
+            );
+            return;
+        }
         let (min_width, min_height) = if self.screen == Screen::Home && !self.quit_confirmation {
             (18, home::MIN_HEIGHT)
         } else {
@@ -3214,6 +3277,11 @@ impl Drop for TerminalMode {
 }
 
 pub fn run() -> Result<()> {
+    run_with_port_policy(false)
+}
+
+pub(crate) fn run_with_port_policy(kill_process: bool) -> Result<()> {
+    let _guard = crate::access::PortPolicy::Keep.install();
     let _mode = TerminalMode::enter()?;
     let (sender, receiver) = mpsc::channel();
     let scanner = sender.clone();
@@ -3232,6 +3300,7 @@ pub fn run() -> Result<()> {
     });
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(sender);
+    app.kill_process = kill_process;
     app.logo_corners = logo::Corners::detect();
     event_loop(&mut terminal, &receiver, app)
 }
@@ -3275,6 +3344,7 @@ fn event_loop(
     })();
     if result.is_err() && app.operation_active() {
         app.cancel.request();
+        app.port_consent.take();
         app.quit_after_upload = true;
         while app.operation_active() {
             match receiver.recv() {
@@ -3289,6 +3359,31 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_consent_requires_an_explicit_yes_for_the_current_operation() {
+        let (sender, _) = mpsc::channel();
+        let mut app = App::new(sender);
+        let operation = app.begin_operation();
+        for (key, answer) in [
+            (KeyCode::Enter, false),
+            (KeyCode::Esc, false),
+            (KeyCode::Char('y'), true),
+        ] {
+            let (reply, result) = mpsc::channel();
+            app.message(Message::PortConsent(
+                operation,
+                "monitor (PID 42)".into(),
+                reply,
+            ));
+            app.key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert_eq!(result.try_recv(), Ok(answer));
+            assert!(app.port_consent.is_none());
+        }
+        let (reply, result) = mpsc::channel();
+        app.message(Message::PortConsent(operation + 1, "stale".into(), reply));
+        assert!(result.recv().is_err());
+    }
 
     #[test]
     fn pico_usb_selection_accepts_bin_from_browser_and_typed_path() -> Result<()> {

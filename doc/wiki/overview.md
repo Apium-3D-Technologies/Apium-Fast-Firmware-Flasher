@@ -40,6 +40,10 @@ Run `fff` in a terminal to open the interactive interface, or choose a command b
 | [`fff bootloader`](bootloader.md) | Enter bootloader or onboard programming mode. |
 | [`fff monitor`](monitor.md) | Receive and send serial data. |
 
+When an operation needs a serial port on Windows, Linux, or macOS, FFF lists the visible processes holding that port by name and PID. In an interactive terminal or the TUI, confirm to terminate the listed processes and continue the same operation. Declining stops the operation.
+
+Use the global `--kill-process` flag (alias `--kp`) to authorize termination without a prompt. With `--nqa` alone, FFF reports the occupied port and exits. For example, `fff reset --port COM4 --board arduino-uno-r3 --nqa --kp` authorizes termination for that reset. Passive discovery and dry runs leave port owners running.
+
 ## Manage device names
 
 | Command | Use it to |

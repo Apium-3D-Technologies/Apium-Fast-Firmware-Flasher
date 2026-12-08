@@ -99,7 +99,35 @@ impl App {
             return;
         }
         let sender = self.sender.clone();
+        let cancel = self.cancel.clone();
+        let kill_process = self.kill_process;
         thread::spawn(move || {
+            let prompts = sender.clone();
+            let policy = crate::access::PortPolicy::Ask(Box::new(move |description| {
+                if cancel.requested() {
+                    return Ok(false);
+                }
+                if kill_process {
+                    let _ = prompts.send(Message::Progress(
+                        id,
+                        Progress {
+                            stage: flash::Stage::Connecting,
+                            message: description.to_owned(),
+                            fraction: None,
+                        },
+                    ));
+                    return Ok(true);
+                }
+                let (reply, answer) = mpsc::channel();
+                if prompts
+                    .send(Message::PortConsent(id, description.to_owned(), reply))
+                    .is_err()
+                {
+                    return Ok(false);
+                }
+                Ok(answer.recv().unwrap_or(false) && !cancel.requested())
+            }));
+            let _guard = policy.install();
             let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 Ok(result) => finished(id, result),
                 Err(_) => Message::OperationFailed(id),
