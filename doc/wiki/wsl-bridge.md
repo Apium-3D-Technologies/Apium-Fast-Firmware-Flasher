@@ -10,14 +10,15 @@ Keep a WSL 2 distribution running in a separate terminal. The bridge requires
 usbipd-win 5 or later. Install it with
 `winget install --interactive --exact dorssel.usbipd-win`.
 
-Select a running WSL 2 distribution in the terminal menu. Each target shows its
-Windows account and distribution name. Run as Administrator to also see
+FFF uses the only available running WSL 2 distribution automatically. When
+several are available, the terminal menu shows each target's Windows account
+and distribution name. Run as Administrator to also see
 distributions from other signed-in Windows users, including disconnected
 desktop sessions. FFF uses the selected account's existing Windows session
 for USB/IP, and it does not start stopped distributions.
 
-For scripts, select a target explicitly. Use the full Windows account name to
-distinguish distributions with the same name.
+For unattended runs with several targets, select a distribution explicitly.
+Use the full Windows account name to distinguish distributions with the same name.
 
 ```powershell
 fff wsl-bridge --windows-user 'WORKSTATION\julian' --distribution Ubuntu

@@ -307,6 +307,9 @@ fn select_destination<'a>(
         );
         return Ok(destination);
     }
+    if let [destination] = destinations {
+        return Ok(destination);
+    }
     ensure!(
         can_prompt,
         "Select a running WSL 2 distribution with --distribution <NAME>."
@@ -797,6 +800,32 @@ mod tests {
             ["Ubuntu", "podman-machine-default"]
         );
         assert!(running_wsl2(verbose, "").is_empty());
+    }
+
+    #[test]
+    fn selects_single_destination_without_prompting() -> Result<()> {
+        let account = Account::current()?;
+        let choices = [
+            Destination {
+                account: account.clone(),
+                distribution: "Ubuntu".into(),
+            },
+            Destination {
+                account,
+                distribution: "Debian".into(),
+            },
+        ];
+        let destination = select_destination(&choices[..1], None, false)?;
+        assert_eq!(destination.distribution, "Ubuntu");
+        assert!(
+            select_destination(&choices, None, false)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("--distribution")
+        );
+        assert!(select_destination(&choices[..1], Some("Debian"), false).is_err());
+        Ok(())
     }
 
     #[test]

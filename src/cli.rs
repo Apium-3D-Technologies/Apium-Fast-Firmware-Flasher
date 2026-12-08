@@ -350,7 +350,7 @@ enum Command {
 pub(crate) enum WindowsCommand {
     /// Automatically forward connected USB microcontrollers to WSL 2 from Windows.
     ///
-    /// With usbipd-win 5+ installed, select a running WSL 2 distribution.
+    /// With usbipd-win 5+ installed, choose a running WSL 2 distribution if several are available.
     /// Run as Administrator to include other signed-in Windows accounts.
     /// An administrator can share new devices with usbipd bind or allow them with an
     /// AutoBind policy. The live log continues until Ctrl+C.
