@@ -3,6 +3,7 @@ use std::{thread, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::{Cancel, Job, Progress, Stage};
 use crate::{
     boards::{Board, Protocol, Reset},
     devices::{self, AccessTransport, Device},
@@ -19,6 +20,7 @@ enum Method {
     Caterina,
     Picoboot,
     PicoUsbReset,
+    PicoKlipperReset,
 }
 
 fn method(board: &Board, target: &Device) -> Result<Method> {
@@ -46,6 +48,9 @@ fn method(board: &Board, target: &Device) -> Result<Method> {
     }
     if let Some(issue) = target.access_issue(AccessTransport::Serial) {
         return Err(issue.clone().into());
+    }
+    if target.can_klipper_bootsel(board) {
+        return Ok(Method::PicoKlipperReset);
     }
     if board.protocol == Protocol::AvrProgrammer
         && target.programmer().is_some_and(|p| {
@@ -93,7 +98,12 @@ pub(crate) fn available(board: &Board, target: &Device) -> bool {
     method(board, target).is_ok()
 }
 
-pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
+pub(crate) fn execute(
+    board: &Board,
+    target: &Device,
+    cancel: &Cancel,
+    mut progress: impl FnMut(Progress),
+) -> Result<()> {
     let plan = super::planner::OperationPlan::resolve(
         super::planner::Action::Reset,
         board,
@@ -102,11 +112,20 @@ pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
         super::EraseMode::Application,
     )?;
     let _lock = super::lock_target(target, plan.protocol)?;
-    execute_locked(board, target)
+    let mut job = Job {
+        cancel,
+        progress: &mut progress,
+        changed: false,
+        stage: None,
+        prepared: Default::default(),
+        evidence: Default::default(),
+    };
+    execute_locked(board, target, &mut job)
 }
 
 /// Caller holds the selected target's operation lock.
-pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
+pub(super) fn execute_locked(board: &Board, target: &Device, job: &mut Job<'_>) -> Result<()> {
+    job.check()?;
     let target = &crate::setup::prepare_active(target)?;
     let method = method(board, target)?;
     if method == Method::AvrProgrammer {
@@ -116,12 +135,14 @@ pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
         crate::access::release_port(target)?;
         return super::avr::release_reset(board, target);
     }
-    if !target.id.starts_with("explicit:") {
-        target.revalidate(&devices::scan()?)?;
-    }
+    let target = &if target.id.starts_with("explicit:") {
+        target.clone()
+    } else {
+        target.revalidate(&devices::scan()?)?
+    };
     if !matches!(
         method,
-        Method::Probe | Method::Picoboot | Method::PicoUsbReset
+        Method::Probe | Method::Picoboot | Method::PicoUsbReset | Method::PicoKlipperReset
     ) {
         crate::access::release_port(target)?;
     }
@@ -131,6 +152,12 @@ pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
         Method::Probe => super::probe::reset(board, target),
         Method::Picoboot => super::pico::reset(target),
         Method::PicoUsbReset => super::pico::request_flash_boot(target),
+        Method::PicoKlipperReset => {
+            let boot =
+                super::pico::enter_bootsel(target, board, false, Duration::from_secs(30), job)?;
+            job.emit(Stage::Restarting, "Restarting the installed firmware", None);
+            super::pico::reset(&boot)
+        }
         Method::SamBootloader => super::sam::reset(target),
         Method::Caterina => super::avr::reset_caterina(board, target),
         Method::Esp => super::esp::reset(target),

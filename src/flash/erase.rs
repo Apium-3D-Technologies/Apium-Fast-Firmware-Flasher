@@ -370,7 +370,7 @@ pub fn execute_erase(
         if reset_after_erase(&plan) {
             job.check()?;
             job.emit(Stage::Restarting, "Resetting the verified AVR target", None);
-            reset::execute_locked(plan.board, &target)
+            reset::execute_locked(plan.board, &target, &mut job)
                 .context("Erase verified, but the subsequent board reset failed")?;
             job.evidence.restart_requested = true;
         }

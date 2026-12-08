@@ -171,11 +171,12 @@ pub(crate) fn execute(
     if let Some(issue) = target.protocol_access_issue(protocol) {
         return Err(issue.clone().into());
     }
-    crate::access::release_for_protocol(&target, protocol)?;
     job.check()?;
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
-        target = mcu_info::enter_bootsel(&target, board, &mut job)?;
+        target = pico::enter_bootsel(&target, board, false, Duration::from_secs(30), &mut job)?;
         target = crate::setup::prepare_active(&target)?;
+    } else {
+        crate::access::release_for_protocol(&target, protocol)?;
     }
     let data = recovery::retry(
         board,

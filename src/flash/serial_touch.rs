@@ -37,7 +37,7 @@ fn supervise(command: &mut Command, path: &Path, timeout: Duration, job: &Job<'_
         .stdout(Stdio::null())
         .stderr(Stdio::from(diagnostics.reopen()?))
         .spawn()
-        .context("Could not start the Nano Every serial reset worker")?;
+        .context("Could not start the serial reset worker")?;
     let mut worker = Worker(child);
     let deadline = Instant::now() + timeout;
     loop {
@@ -46,7 +46,7 @@ fn supervise(command: &mut Command, path: &Path, timeout: Duration, job: &Job<'_
             let detail = fs::read_to_string(diagnostics.path())?;
             ensure!(
                 status.success(),
-                "Could not switch Nano Every on {} to UPDI mode: {}",
+                "Could not request the serial bootloader on {}: {}",
                 path.display(),
                 detail.trim()
             );
@@ -54,7 +54,7 @@ fn supervise(command: &mut Command, path: &Path, timeout: Duration, job: &Job<'_
         }
         if Instant::now() >= deadline {
             bail!(
-                "Nano Every serial reset on {} timed out. The Windows serial driver did not respond; reconnect the board before retrying.",
+                "Serial reset on {} timed out. The Windows serial driver did not respond; reconnect the board before retrying.",
                 path.display()
             );
         }

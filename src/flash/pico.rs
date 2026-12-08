@@ -1,10 +1,10 @@
 //! Direct ROM PICOBOOT transport; no mounted drive or external executable.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use nusb::{
     MaybeFuture,
-    transfer::{ControlOut, ControlType, Recipient},
+    transfer::{ControlOut, ControlType, Recipient, TransferError},
 };
 use picoboot::{Access, Connection, Picoboot, PicobootCmd, PicobootCmdId};
 use picoboot_nusb::UsbDevice;
@@ -16,6 +16,9 @@ use crate::{
     devices::{AccessTransport, Device},
     firmware::Segment,
 };
+
+const RESET_REQUEST_BOOTSEL: u8 = 1;
+const RESET_REQUEST_FLASH: u8 = 2;
 
 fn selected_info(target: &Device) -> Result<nusb::DeviceInfo> {
     nusb::list_devices()
@@ -44,11 +47,75 @@ fn open(target: &Device) -> Result<Picoboot> {
 
 /// Pico SDK reset interface, also implemented by FFF's RP blink firmware.
 pub(super) fn request_bootsel(target: &Device) -> Result<()> {
-    request_reset(target, 1)
+    request_reset(target, RESET_REQUEST_BOOTSEL)
 }
 
 pub(super) fn request_flash_boot(target: &Device) -> Result<()> {
-    request_reset(target, 2)
+    request_reset(target, RESET_REQUEST_FLASH)
+}
+
+pub(super) fn request_bootloader(
+    target: &Device,
+    board: &Board,
+    allow_klipper_takeover: bool,
+    job: &mut Job<'_>,
+) -> Result<Option<Result<()>>> {
+    if !target.can_restart_into_uf2(board) {
+        return Ok(None);
+    }
+    job.check()?;
+    if target.can_pico_reset(board) {
+        job.emit(Stage::Connecting, "Requesting Pico BOOTSEL over USB", None);
+        return Ok(Some(
+            crate::setup::prepare_active(target).and_then(|device| request_bootsel(&device)),
+        ));
+    }
+    let target = crate::access::prepare(target, allow_klipper_takeover)?;
+    job.check()?;
+    job.emit(
+        Stage::Connecting,
+        "Requesting BOOTSEL over USB serial",
+        None,
+    );
+    Ok(Some(super::touch_1200_cancellable(
+        target.serial_path()?,
+        job,
+    )))
+}
+
+pub(super) fn enter_bootsel(
+    target: &Device,
+    board: &Board,
+    allow_klipper_takeover: bool,
+    timeout: Duration,
+    job: &mut Job<'_>,
+) -> Result<Device> {
+    use crate::boards::Protocol;
+
+    let request = request_bootloader(target, board, allow_klipper_takeover, job)?;
+    super::wait_for_pico_bootloader(
+        request,
+        timeout,
+        &board.instructions,
+        job,
+        |timeout, job| {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                job.wait()?;
+                if let Some(boot) = super::recovery::boot_candidate(
+                    &crate::devices::scan()?,
+                    target,
+                    board,
+                    Protocol::Picoboot,
+                )? {
+                    return Ok(Some(boot));
+                }
+            }
+            Ok(None)
+        },
+    )?
+    .ok_or_else(|| anyhow!(crate::diagnostics::Remedy::boot(&board.instructions)))
+    .context("Timed out waiting for the selected Pico in BOOTSEL")
 }
 
 fn request_reset(target: &Device, request: u8) -> Result<()> {
@@ -95,12 +162,17 @@ fn request_reset(target: &Device, request: u8) -> Result<()> {
             Duration::from_secs(2),
         )
         .wait();
-    // Some SDK firmware disconnects before the control ACK. BOOTSEL callers
-    // still wait for a ROM device at the selected physical USB location.
-    if !matches!(result, Err(nusb::transfer::TransferError::Disconnected)) {
-        result.context("Pico USB reset request failed")?;
+    check_reset_transfer(request, result)
+}
+
+fn check_reset_transfer(request: u8, result: Result<(), TransferError>) -> Result<()> {
+    match result {
+        Ok(()) | Err(TransferError::Disconnected) => Ok(()),
+        // The Pico SDK can reboot during the setup stage, before the control
+        // transfer completes. BOOTSEL callers confirm the ROM at the same USB port.
+        Err(TransferError::Stall) if request == RESET_REQUEST_BOOTSEL => Ok(()),
+        Err(error) => Err(error).context("Pico USB reset request failed"),
     }
-    Ok(())
 }
 
 pub(super) fn reset(target: &Device) -> Result<()> {
@@ -648,6 +720,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
 mod tests {
     use super::*;
     use crate::flash::{Cancel, Evidence};
+
+    #[test]
+    fn stalled_bootsel_transfer_allows_the_caller_to_check_for_the_rom() {
+        assert!(check_reset_transfer(RESET_REQUEST_BOOTSEL, Err(TransferError::Stall)).is_ok());
+        assert!(check_reset_transfer(RESET_REQUEST_FLASH, Err(TransferError::Stall)).is_err());
+        assert!(check_reset_transfer(RESET_REQUEST_BOOTSEL, Err(TransferError::Fault)).is_err());
+    }
 
     #[test]
     fn usb_async_syscalls_can_run_without_a_tokio_runtime() {

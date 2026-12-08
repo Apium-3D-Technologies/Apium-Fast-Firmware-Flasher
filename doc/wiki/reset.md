@@ -39,4 +39,6 @@ fff reset --alias workbench
 
 Use the Programming Port to reset a running Arduino Due.
 
+For native USB Klipper on RP2040/RP2350, FFF requests BOOTSEL over USB serial and restarts the installed firmware through Picoboot. Firmware with a direct Pico SDK restart interface can restart the application over that interface.
+
 [Back to the command overview](overview.md)

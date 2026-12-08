@@ -309,6 +309,7 @@ pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protoc
     } else {
         board
             .or_else(|| crate::detection::board(target))
+            .or_else(|| crate::detection::pico_rom_profile(target))
             .and_then(|b| {
                 planner::OperationPlan::resolve(
                     planner::Action::Info,
@@ -342,7 +343,9 @@ pub(crate) fn inspect(
 ) -> Result<Report> {
     let detected_programmer = target.programmer().map(str::to_owned);
     let programmer = programmer.or(detected_programmer.as_deref());
-    let board = board.or_else(|| crate::detection::board(&target));
+    let board = board
+        .or_else(|| crate::detection::board(&target))
+        .or_else(|| crate::detection::pico_rom_profile(&target));
     let protocol = requested
         .or_else(|| programmer.map(|_| Protocol::AvrProgrammer))
         .or_else(|| transport(&target, board))
@@ -380,14 +383,15 @@ pub(crate) fn inspect(
         );
     }
     target = crate::setup::prepare_active(&target)?;
-    crate::access::release_for_protocol(&target, protocol)?;
     let mut report = Report::new(&target, protocol, board);
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
         let board = board
             .filter(|board| target.can_restart_into_uf2(board))
             .context("Reconnect the selected Pico while holding BOOTSEL, then select it again")?;
-        target = enter_bootsel(&target, board, &mut job)?;
+        target = pico::enter_bootsel(&target, board, false, Duration::from_secs(30), &mut job)?;
         report.set_endpoint(&target);
+    } else {
+        crate::access::release_for_protocol(&target, protocol)?;
     }
     if protocol == Protocol::SamBa && crate::detection::due_read_transition(&target) {
         let profile = board.context("Select the FFF Due Native USB profile")?;
@@ -490,30 +494,6 @@ pub(crate) fn inspect(
         report.text()
     );
     Ok(report)
-}
-
-pub(super) fn enter_bootsel(target: &Device, board: &Board, job: &mut Job<'_>) -> Result<Device> {
-    job.check()?;
-    if target.can_pico_reset(board) {
-        pico::request_bootsel(target)?;
-    } else {
-        touch_1200(target.serial_path()?)?;
-    }
-    job.emit(
-        Stage::WaitingForBootloader,
-        "Waiting for the selected Pico in BOOTSEL",
-        None,
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        job.wait()?;
-        if let Some(endpoint) =
-            recovery::boot_candidate(&devices::scan()?, target, board, Protocol::Picoboot)?
-        {
-            return Ok(endpoint);
-        }
-    }
-    bail!("BOOTSEL did not appear. {}", board.instructions)
 }
 
 pub(super) const STM32_DBG_ID: u32 = 0xe004_2000;

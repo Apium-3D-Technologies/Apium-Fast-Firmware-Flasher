@@ -69,6 +69,31 @@ pub(crate) fn klipper_due_native(device: &Device) -> bool {
         && device.ports.len() == 1
 }
 
+/// A ROM-only operation needs the controller family, not the board's flash layout.
+pub(crate) fn pico_rom_profile(device: &Device) -> Option<&'static Board> {
+    if device.boot_ready(Protocol::Picoboot) {
+        let id = if device.pid == Some(0x000f) {
+            "pico-2"
+        } else {
+            "pico"
+        };
+        return boards::get(id).ok();
+    }
+    let id = match device.klipper_pico_controller() {
+        Some("rp2040") => "pico",
+        Some("rp2350") => "pico-2",
+        _ if (device.vid, device.pid) == (Some(0x2e8a), Some(0x000a))
+            && device.name == "Pico SSR Control" =>
+        {
+            "pico"
+        }
+        _ => return None,
+    };
+    boards::get(id)
+        .ok()
+        .filter(|board| device.can_restart_into_uf2(board))
+}
+
 pub(crate) fn processor(device: &Device) -> Option<(&'static str, &'static str)> {
     firmware_reported_controller(device)
         .map(|mcu| (mcu, "USB firmware"))
@@ -119,6 +144,9 @@ pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
     }
     if device.can_pico_reset(board) {
         return BootEntry::PicoReset;
+    }
+    if device.can_klipper_bootsel(board) {
+        return BootEntry::Touch1200;
     }
     if board.protocol == Protocol::Esp
         && device.ports.len() == 1
@@ -177,7 +205,9 @@ pub fn capabilities(device: &Device) -> Capabilities {
         firmware_reported_controller: firmware_reported_controller(device).map(str::to_owned),
         flash: availability(device, Operation::Flash).is_ok(),
         monitor: availability(device, Operation::Monitor).is_ok(),
-        bootloader: profile.map_or(BootEntry::Unsupported, |b| boot_entry(device, b)),
+        bootloader: profile
+            .or_else(|| pico_rom_profile(device))
+            .map_or(BootEntry::Unsupported, |b| boot_entry(device, b)),
         rename: availability(device, Operation::Rename).is_ok(),
         identity: if profile.is_some() {
             "usb_profile"
@@ -190,6 +220,57 @@ pub fn capabilities(device: &Device) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_klipper_picos_offer_automatic_entry_to_cli_and_tui_operations() -> anyhow::Result<()>
+    {
+        for (mcu, id, other_id) in [("rp2040", "pico", "pico-2"), ("rp2350", "pico-2", "pico")] {
+            let mut device = Device {
+                vid: Some(0x1d50),
+                pid: Some(0x614e),
+                name: format!("Chamber_Heater_{mcu}"),
+                usb_manufacturer: Some("Klipper".into()),
+                location: Some("usb:1:2".into()),
+                ports: vec!["port".into()],
+                ..Device::default()
+            };
+            let profile = boards::get(id)?;
+            for operation in [
+                Operation::Flash,
+                Operation::Extract,
+                Operation::Erase,
+                Operation::Bootloader,
+                Operation::Reset,
+                Operation::McuInfo,
+            ] {
+                assert!(
+                    profiles_for(&device, operation).any(|board| board.id == id),
+                    "{operation:?}"
+                );
+                assert!(
+                    !profiles_for(&device, operation).any(|board| board.id == other_id),
+                    "{operation:?}"
+                );
+            }
+            assert!(availability(&device, Operation::Rename).is_ok());
+            assert_eq!(capabilities(&device).bootloader, BootEntry::Touch1200);
+            assert_eq!(
+                pico_rom_profile(&device).map(|board| board.id.as_str()),
+                Some(id)
+            );
+            assert!(!crate::flash::mcu_info::supports_no_reset(
+                &device,
+                Protocol::Picoboot
+            ));
+
+            device.ports.push("another-port".into());
+            assert!(!device.can_restart_into_uf2(profile));
+            device.ports.pop();
+            device.usb_manufacturer = Some("Other firmware".into());
+            assert!(!device.can_restart_into_uf2(profile));
+        }
+        Ok(())
+    }
 
     #[test]
     fn due_non_erasing_entry_requires_the_exact_versioned_fixture_contract() {

@@ -58,7 +58,7 @@ pub(in crate::flash) fn mcu_info(
             validate_programmer_port(programmer, port)?;
             let helper = Helper::open()?;
             if protocol == Protocol::Jtag2Updi {
-                crate::flash::touch_nano_every(path, job)?;
+                crate::flash::touch_1200_cancellable(path, job)?;
             }
             programmer_info(board, path, programmer, &helper, job, report)?;
         }

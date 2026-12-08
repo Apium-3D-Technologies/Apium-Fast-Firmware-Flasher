@@ -204,7 +204,7 @@ pub(super) fn inspect(
         super::recovery::caterina(board, None, target, job)?
     } else {
         if protocol == Protocol::Jtag2Updi {
-            super::touch_nano_every(target.serial_path()?, job)?;
+            super::touch_1200_cancellable(target.serial_path()?, job)?;
         }
         target.clone()
     };
@@ -412,7 +412,7 @@ pub(super) fn extract(
         );
         command.args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
         if protocol == Protocol::Jtag2Updi {
-            super::touch_nano_every(target.serial_path()?, job)?;
+            super::touch_1200_cancellable(target.serial_path()?, job)?;
         }
         job.emit(Stage::Reading, "Reading AVR flash", None);
         let mut session = Session::start(&mut command)?;
@@ -713,7 +713,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             let mut command = helper.command();
             select_part(&mut command, &plan.board.mcu, programmer, port, baud);
             if plan.protocol == Protocol::Jtag2Updi {
-                super::touch_nano_every(port, job)?;
+                super::touch_1200_cancellable(port, job)?;
             }
             session_arguments(
                 &mut command,

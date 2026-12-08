@@ -28,6 +28,7 @@ pub fn enter_bootloader(
     progress: impl FnMut(Progress),
 ) -> Result<BootReport> {
     let board = detection::board(&target)
+        .or_else(|| detection::pico_rom_profile(&target))
         .context("Board identity is ambiguous; select a uniquely detected board")?;
     enter_bootloader_for(board, target, confirmed_erase, false, cancel, progress)
 }
@@ -61,6 +62,11 @@ pub(crate) fn enter_bootloader_for(
     );
     let _lock = lock_target(&target, board.protocol)?;
     let target = target.revalidate(&devices::scan()?)?;
+    let pico_entry = board.supports(Protocol::Picoboot)
+        && matches!(
+            entry,
+            BootEntry::PicoReset | BootEntry::Touch1200 | BootEntry::Manual
+        );
     let mut job = Job {
         cancel,
         progress: &mut progress,
@@ -71,10 +77,11 @@ pub(crate) fn enter_bootloader_for(
     };
     job.check()?;
     let target = match entry {
+        _ if pico_entry => target,
         BootEntry::Ready if board.protocol != Protocol::SamBa => {
             crate::setup::prepare_active(&target)?
         }
-        BootEntry::Manual | BootEntry::PicoReset => crate::setup::prepare_active(&target)?,
+        BootEntry::Manual => crate::setup::prepare_active(&target)?,
         _ => crate::access::prepare(&target, allow_klipper_takeover)?,
     };
     job.emit(
@@ -84,6 +91,15 @@ pub(crate) fn enter_bootloader_for(
     );
     let result = (|| -> Result<()> {
         match entry {
+            _ if pico_entry => {
+                pico::enter_bootsel(
+                    &target,
+                    board,
+                    allow_klipper_takeover,
+                    Duration::from_secs(15),
+                    &mut job,
+                )?;
+            }
             BootEntry::Ready if board.protocol == Protocol::SamBa => {
                 sam::boot_only(board, &target, &mut job)?
             }
@@ -103,12 +119,10 @@ pub(crate) fn enter_bootloader_for(
                 // Nano Every keeps the same USB identity and serial endpoint.
                 // Do not wait for USB re-enumeration or open a programmer session
                 // that would disconnect and return the bridge to normal mode.
-                touch_nano_every(target.serial_path()?, &job)?;
+                touch_1200_cancellable(target.serial_path()?, &job)?;
             }
-            BootEntry::Touch1200 | BootEntry::PicoReset | BootEntry::Manual => {
-                if entry == BootEntry::PicoReset {
-                    pico::request_bootsel(&target)?;
-                } else if entry == BootEntry::Touch1200 {
+            BootEntry::Touch1200 | BootEntry::Manual => {
+                if entry == BootEntry::Touch1200 {
                     touch_1200(target.serial_path()?)?;
                 }
                 let deadline = Instant::now() + Duration::from_secs(15);

@@ -1511,6 +1511,7 @@ fn dispatch(
                 } else {
                     board
                         .or_else(|| crate::detection::board(&target))
+                        .or_else(|| crate::detection::pico_rom_profile(&target))
                         .ok_or_else(|| {
                             Error::new(2, "Select the exact reset board profile with --board")
                         })?
@@ -1525,7 +1526,9 @@ fn dispatch(
                     None,
                 );
             }
-            flash::reset::execute(board, &target).map_err(|e| Error::from_anyhow(3, e))?;
+            let cancel = interruptible()?;
+            flash::reset::execute(board, &target, &cancel, |p| progress.update(p))
+                .map_err(|e| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, e))?;
             Ok(Output::new(
                 json!({"operation":"reset", "board":board.id, "device":target.id, "reset_requested":true}),
                 if concise {
@@ -1559,6 +1562,7 @@ fn dispatch(
                     .map_err(|e| Error::from_anyhow(3, e))?;
             let board = board
                 .or_else(|| crate::detection::board(&target))
+                .or_else(|| crate::detection::pico_rom_profile(&target))
                 .ok_or_else(|| {
                     Error::new(2, "Select the exact bootloader board profile with --board")
                 })?;
@@ -2925,10 +2929,20 @@ fn extract_command(
         .or_else(|| target.programmer().map(str::to_owned));
     let board = if let Some(programmer) = args.programmer.as_deref() {
         programmer_profile(board, &target, programmer, args.dry_run)?
-    } else {
+    } else if let Some(board) = board.or_else(|| crate::detection::board(&target)) {
         board
-            .or_else(|| crate::detection::board(&target))
-            .ok_or_else(|| Error::new(2, "Select the exact extraction board profile"))?
+    } else if let Some(rom) = crate::detection::pico_rom_profile(&target) {
+        resolve::pico_operation_profile(
+            &target,
+            rom,
+            Operation::Extract,
+            args.protocol,
+            options,
+            args.dry_run,
+        )
+        .map_err(|error| Error::from_anyhow(2, error))?
+    } else {
+        return Err(Error::new(2, "Select the exact extraction board profile"));
     };
     let requested = args
         .protocol

@@ -149,6 +149,11 @@ impl Device {
         if self.id.starts_with("probe:") && !matches!(protocol, Protocol::Swd | Protocol::Jtag) {
             return false;
         }
+        if let Some(mcu) = self.klipper_pico_controller()
+            && (!matches!(protocol, Protocol::Uf2 | Protocol::Picoboot) || mcu != board.mcu)
+        {
+            return false;
+        }
         if self.boot_protocol == Some(Protocol::Uf2) {
             return board.supports(protocol)
                 && matches!(protocol, Protocol::Uf2 | Protocol::Picoboot)
@@ -225,7 +230,7 @@ impl Device {
     }
 
     pub fn can_restart_into_uf2(&self, board: &Board) -> bool {
-        if self.can_pico_reset(board) {
+        if self.can_pico_reset(board) || self.can_klipper_bootsel(board) {
             return true;
         }
         board.protocol == Protocol::Uf2
@@ -241,7 +246,24 @@ impl Device {
             && self.boot_protocol.is_none()
             && self.location.is_some()
             && self.pico_reset_interface.is_some()
+            && self
+                .klipper_pico_controller()
+                .is_none_or(|mcu| mcu == board.mcu)
             && (self.board_candidates.is_empty() || self.board_candidates.contains(&board.id))
+    }
+
+    pub(crate) fn klipper_pico_controller(&self) -> Option<&'static str> {
+        if self.boot_protocol.is_some() || self.usb_manufacturer.as_deref() != Some("Klipper") {
+            return None;
+        }
+        crate::detection::firmware_reported_controller(self)
+            .filter(|mcu| matches!(*mcu, "rp2040" | "rp2350"))
+    }
+
+    pub(crate) fn can_klipper_bootsel(&self, board: &Board) -> bool {
+        self.klipper_pico_controller() == Some(board.mcu.as_str())
+            && self.compatible_protocol(board, Protocol::Picoboot)
+            && self.ports.len() == 1
     }
 
     pub fn serial_path(&self) -> Result<&Path> {
@@ -397,11 +419,14 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                 usb_profiles(info.vendor_id(), info.product_id(), product);
             let mut manufacturer = info.manufacturer_string().map(str::to_owned);
             if manufacturer.is_none()
-                && crate::detection::klipper_usb_controller(
-                    Some(info.vendor_id()),
-                    Some(info.product_id()),
-                    product,
-                ) == Some("sam3x8e")
+                && matches!(
+                    crate::detection::klipper_usb_controller(
+                        Some(info.vendor_id()),
+                        Some(info.product_id()),
+                        product,
+                    ),
+                    Some("sam3x8e" | "rp2040" | "rp2350")
+                )
             {
                 manufacturer = info.get_manufacturer_string().wait().ok().flatten();
             }

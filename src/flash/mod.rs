@@ -693,8 +693,7 @@ fn target_failure(error: anyhow::Error) -> Failure {
 }
 
 fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
-    let pico_flash = plan.erase_only.is_none()
-        && plan.board.supports(Protocol::Picoboot)
+    let pico_bootloader = plan.board.supports(Protocol::Picoboot)
         && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
     let is_boot_volume = matches!(
         plan.protocol,
@@ -792,30 +791,27 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         .settings
         .wait
         .or_else(|| {
-            (automatic.is_some() || pico_flash || plan.protocol == Protocol::ArduinoDfu)
+            (automatic.is_some()
+                || (pico_bootloader && (selected.is_some() || plan.erase_only.is_none()))
+                || plan.protocol == Protocol::ArduinoDfu)
                 .then_some(Duration::from_secs(30))
         })
         .ok_or_else(|| crate::diagnostics::Remedy::boot(&plan.board.instructions))?;
     let request = if let Some(device) = automatic {
-        job.check()?;
-        job.emit(Stage::Connecting, "Requesting Pico BOOTSEL", None);
-        if device.can_pico_reset(plan.board) {
-            Some(
-                crate::setup::prepare_active(device)
-                    .and_then(|device| pico::request_bootsel(&device)),
-            )
-        } else {
-            let device = crate::access::prepare(device, plan.settings.allow_klipper_takeover)?;
-            Some(touch_1200(device.serial_path()?))
-        }
+        pico::request_bootloader(
+            device,
+            plan.board,
+            plan.settings.allow_klipper_takeover,
+            job,
+        )?
     } else {
         None
     };
     let wait = |timeout, job: &Job<'_>| {
         wait_for_bootloader(plan, &initial, selected.as_ref(), timeout, job)
     };
-    let boot = if pico_flash {
-        wait_for_pico_flash(request, timeout, &plan.board.instructions, job, wait)?
+    let boot = if pico_bootloader {
+        wait_for_pico_bootloader(request, timeout, &plan.board.instructions, job, wait)?
     } else {
         if let Some(Err(error)) = request {
             if crate::diagnostics::linux_access_denied(&error) {
@@ -836,7 +832,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     })?)
 }
 
-fn wait_for_pico_flash(
+fn wait_for_pico_bootloader(
     request: Option<Result<()>>,
     manual_timeout: Duration,
     instructions: &str,
@@ -913,9 +909,8 @@ fn touch_1200(path: &Path) -> Result<()> {
     touch_baud(path, 1200)
 }
 
-// Nano Every switches its USB bridge to UPDI while dropping DTR. On Windows,
-// even opening/configuring/closing that port can block outside COMMTIMEOUTS.
-fn touch_nano_every(path: &Path, job: &Job<'_>) -> Result<()> {
+// On Windows, opening or configuring a serial port can block outside COMMTIMEOUTS.
+fn touch_1200_cancellable(path: &Path, job: &Job<'_>) -> Result<()> {
     job.check()?;
     #[cfg(windows)]
     serial_touch::execute(path, job)?;
@@ -966,7 +961,7 @@ mod tests {
             prepared: Default::default(),
             evidence: Evidence::default(),
         };
-        let error = wait_for_pico_flash(
+        let error = wait_for_pico_bootloader(
             Some(Err(reset)),
             Duration::from_secs(30),
             "Hold BOOTSEL while reconnecting the board.",
@@ -1010,7 +1005,7 @@ mod tests {
                 evidence: Evidence::default(),
             };
             let mut waits = Vec::new();
-            let boot = wait_for_pico_flash(
+            let boot = wait_for_pico_bootloader(
                 request,
                 manual_timeout,
                 "Hold BOOTSEL while reconnecting the board.",

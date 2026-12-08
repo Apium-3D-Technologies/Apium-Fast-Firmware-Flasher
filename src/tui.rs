@@ -397,7 +397,16 @@ impl App {
     }
 
     fn detected_board(&self, device: &Device) -> Option<&'static Board> {
-        crate::detection::board(device)
+        crate::detection::board(device).or_else(|| {
+            if matches!(
+                self.purpose,
+                Purpose::Bootloader | Purpose::Reset | Purpose::McuInfo
+            ) {
+                crate::detection::pico_rom_profile(device)
+            } else {
+                None
+            }
+        })
     }
 
     fn device_processor(&self, device: &Device) -> Option<(&str, &'static str)> {
@@ -1217,9 +1226,16 @@ impl App {
         let operation = self.begin_operation();
         self.resetting = true;
         self.status = format!("Resetting {}…", board.name);
+        let cancel = self.cancel.clone();
+        let sender = self.sender.clone();
         self.spawn_operation(
             operation,
-            move || flash::reset::execute(board, &target).map(|()| board.name.clone()),
+            move || {
+                flash::reset::execute(board, &target, &cancel, |progress| {
+                    let _ = sender.send(Message::Progress(operation, progress));
+                })
+                .map(|()| board.name.clone())
+            },
             Message::ResetFinished,
         );
     }

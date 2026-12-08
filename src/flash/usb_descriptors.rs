@@ -92,6 +92,9 @@ pub(crate) fn write(
     } else {
         Protocol::Stm32Dfu
     };
+    let mut candidates = profiles(suffix)
+        .filter(|b| b.supports(protocol))
+        .collect::<Vec<_>>();
     let mut job = Job {
         cancel,
         progress: report,
@@ -100,29 +103,31 @@ pub(crate) fn write(
         evidence: Default::default(),
         prepared: Default::default(),
     };
-    let instruction = if pico {
-        "Enter BOOTSEL at the selected USB port"
+    let timeout = Duration::from_secs(60);
+    let boot = if pico {
+        let board = candidates.first().context("No matching Pico ROM profile")?;
+        self::pico::enter_bootsel(target, board, false, timeout, &mut job)?
     } else {
-        "Enter STM32 ROM USB DFU at the selected USB port. Release BOOT0 after entry so the application can restart."
-    };
-    job.emit(Stage::WaitingForBootloader, instruction, None);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let boot = loop {
-        job.wait()?;
-        if let Some(boot) = devices::scan()?
-            .into_iter()
-            .find(|d| d.location == target.location && d.boot_ready(protocol))
-        {
-            break boot;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Timed out waiting for the selected controller in ROM programming mode"
+        job.emit(
+            Stage::WaitingForBootloader,
+            "Enter STM32 ROM USB DFU at the selected USB port. Release BOOT0 after entry so the application can restart.",
+            None,
         );
+        let deadline = Instant::now() + timeout;
+        loop {
+            job.wait()?;
+            if let Some(boot) = devices::scan()?
+                .into_iter()
+                .find(|device| device.location == target.location && device.boot_ready(protocol))
+            {
+                break boot;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Timed out waiting for the selected controller in ROM programming mode"
+            );
+        }
     };
-    let mut candidates = profiles(suffix)
-        .filter(|b| b.supports(protocol))
-        .collect::<Vec<_>>();
     if !pico {
         let (base, sizes) = dfu::inspect(&boot)?;
         candidates.retain(|b| {

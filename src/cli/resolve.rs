@@ -121,16 +121,19 @@ pub(super) fn flash_target(
             ),
         }
     };
+    let pico_rom = crate::detection::pico_rom_profile(&selected);
     let pico_application = selected.boot_protocol.is_none()
         && source.is_some()
         && (pico_upload
             || explicit.is_none()
-                && crate::detection::board(&selected).is_some_and(|board| {
-                    matches!(
-                        crate::detection::transport(board, None, settings.protocol),
-                        Protocol::Picoboot | Protocol::Uf2
-                    )
-                }));
+                && crate::detection::board(&selected)
+                    .or(pico_rom)
+                    .is_some_and(|board| {
+                        matches!(
+                            crate::detection::transport(board, None, settings.protocol),
+                            Protocol::Picoboot | Protocol::Uf2
+                        )
+                    }));
     let selected = if args.dry_run || pico_application {
         selected
     } else {
@@ -147,6 +150,16 @@ pub(super) fn flash_target(
         )?
     } else if let Some(board) = crate::detection::board(&selected) {
         board
+    } else if let Some(rom) = pico_rom.filter(|_| selected.boot_protocol.is_none()) {
+        // Ask for a flash layout before resetting. The running firmware only identifies the MCU family.
+        pico_operation_profile(
+            &selected,
+            rom,
+            Operation::Flash,
+            settings.protocol,
+            options,
+            args.dry_run,
+        )?
     } else if let Some(source) = source.as_ref().filter(|_| !args.dry_run) {
         let hint = crate::firmware::controller_hint(source)?;
         let identity = active_identity(&selected, hint.as_deref())?;
@@ -336,9 +349,67 @@ fn pick_profile(
     Ok(profiles[prompt::select("Choose the board's flash layout", &labels)?])
 }
 
+pub(super) fn pico_operation_profile(
+    target: &Device,
+    rom: &Board,
+    operation: Operation,
+    requested: Option<Protocol>,
+    options: RunOptions,
+    dry_run: bool,
+) -> Result<&'static Board> {
+    let protocol = crate::detection::transport(rom, Some(target), requested);
+    let candidates = crate::detection::profiles_for(target, operation)
+        .filter(|board| board.mcu == rom.mcu && board.supports(protocol))
+        .map(|board| board.id.clone())
+        .collect::<Vec<_>>();
+    pick_profile(target, &candidates, options, dry_run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_klipper_pico_requires_flash_layout_before_any_reset() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "fff",
+            "flash",
+            "unused.uf2",
+            "--device",
+            "usb:1:2",
+            "--json",
+        ])?;
+        let Some(Command::Flash(args)) = cli.command else {
+            panic!("flash arguments");
+        };
+        let target = Device {
+            id: "usb:1:2".into(),
+            location: Some("usb:1:2".into()),
+            vid: Some(0x1d50),
+            pid: Some(0x614e),
+            name: "Chamber_Heater_rp2040".into(),
+            usb_manufacturer: Some("Klipper".into()),
+            ports: vec!["unused-port".into()],
+            ..Device::default()
+        };
+        let error = flash_target(
+            &args,
+            &[target],
+            None,
+            &Settings::default(),
+            RunOptions {
+                json: Some(JsonFormat::Compact),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Choose a board profile with --board")
+        );
+        Ok(())
+    }
 
     #[test]
     fn pico_flash_can_use_a_known_run_mode_attachment_without_reset_support() -> Result<()> {

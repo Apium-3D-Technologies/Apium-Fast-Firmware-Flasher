@@ -48,7 +48,9 @@ pub fn inspect(
 ) -> Result<IdentityReport> {
     let detected_programmer = target.programmer().map(str::to_owned);
     let programmer = programmer.or(detected_programmer.as_deref());
-    let board = board.or_else(|| crate::detection::board(&target));
+    let board = board
+        .or_else(|| crate::detection::board(&target))
+        .or_else(|| crate::detection::pico_rom_profile(&target));
     let protocol = protocol
         .or_else(|| programmer.map(|_| Protocol::AvrProgrammer))
         .or_else(|| board.map(|b| crate::detection::transport(b, Some(&target), None)))
@@ -88,7 +90,6 @@ pub fn inspect(
             "The selected connection does not match the requested board and transport"
         );
     }
-    crate::access::release_for_protocol(&target, protocol)?;
     if protocol == Protocol::Picoboot
         && !target.boot_ready(Protocol::Picoboot)
         && let Some(board) = board
@@ -98,39 +99,9 @@ pub fn inspect(
             allow_reset,
             "Entering BOOTSEL interrupts the application; confirm with --allow-reset"
         );
-        job.check()?;
-        if target.can_pico_reset(board) {
-            super::pico::request_bootsel(&target)?;
-        } else {
-            touch_1200(target.serial_path()?)?;
-        }
-        let deadline = Instant::now() + Duration::from_secs(30);
-        job.emit(
-            Stage::WaitingForBootloader,
-            "Waiting for the selected Pico in BOOTSEL",
-            None,
-        );
-        loop {
-            job.wait()?;
-            let mut candidates = devices::scan()?.into_iter().filter(|d| {
-                d.location == target.location
-                    && d.boot_ready(Protocol::Picoboot)
-                    && d.compatible_protocol(board, Protocol::Picoboot)
-            });
-            if let Some(found) = candidates.next() {
-                ensure!(
-                    candidates.next().is_none(),
-                    "More than one bootloader endpoint appeared"
-                );
-                target = found;
-                break;
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "BOOTSEL did not appear. {}",
-                board.instructions
-            );
-        }
+        target = pico::enter_bootsel(&target, board, false, Duration::from_secs(30), &mut job)?;
+    } else {
+        crate::access::release_for_protocol(&target, protocol)?;
     }
     target = crate::setup::prepare_active(&target)?;
     let mut report = IdentityReport {
