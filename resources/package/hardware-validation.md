@@ -9,7 +9,8 @@ Record FFF version, host OS and architecture, board revision, MCU, bootloader ve
 | Classic Nano ATmega168 | Upload and verify at 19200 baud. Reject images overlapping the bootloader |
 | Arduino Nano Every | Check USB detection, 1200-baud entry, ATmega4809 signature, page erase, readback, and sketch restart |
 | Leonardo, Micro, Pro Micro 8/16 MHz | Check 1200-baud port switching, preserved partial pages, readback, repeat uploads and standalone application reset |
-| AVR external programmers (all five MCU profiles) | Check signature rejection, explicit chip erase, blank readback, write verification and boot with the recorded fuse configuration |
+| Nano Every MuxTO BL and Arduino SAMD21 | Confirm the BOSSA application window, bootloader preservation, readback and application restart. Exercise the SAMD11 bootloader profile on an independent SWD connection. |
+| AVR external programmers (ATtiny, ATmega, AVR DA/DB) | Check signature rejection, confirmed chip erase, blank readback, write verification and boot with the recorded fuse configuration |
 | Blue Pill C8/CB; Black Pill F401/F411 | Check UART identity/capacity, SWD/JTAG, F4 DFU, short final blocks and start after BOOT0 removal |
 | Arduino Mega 2560 | Upload and verify data above address 0x10000 |
 | Arduino Due | Test both ports, chip-unique CDC serials, automatic 1200-baud re-entry, repeated Native USB uploads, readback across the flash-bank boundary, and reboot from flash |

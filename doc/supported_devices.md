@@ -12,14 +12,20 @@ fff info --device DEVICE_ID --json
 | --- | --- | --- |
 | AVR | Uno R3, classic Nano, Mega 2560 | Serial STK500 · BIN, HEX, ELF |
 | AVR | Nano Every, Leonardo, Micro, Pro Micro | JTAG2UPDI or AVR109 · BIN, HEX, ELF |
-| AVR | ATmega168/328P/4809/2560/32U4 | External AVRDUDE programmer · BIN, HEX, ELF |
+| AVR | Profiled ATtiny, ATmega and AVR DA/DB parts (see `fff boards`) | External AVRDUDE programmer · BIN, HEX, ELF |
+| SAMD11 | Nano Every MuxTO bridge | BOSSA for the bridge application. Separate SWD profile for the 4 KiB bootloader |
+| SAMD21 | Arduino Zero Native USB, MKR Zero, MKR WiFi 1010, Nano 33 IoT | Arduino BOSSA with 1200-baud entry and application readback |
 | SAM3X8E | Arduino Due, both USB ports | SAM-BA · BIN, HEX, ELF |
 | Renesas RA4M1 | Arduino Uno R4 Minima | Arduino USB DFU alt 0 · BIN, HEX, ELF |
 | STM32 | Blue Pill F103C8/CB, Black Pill F401CC/F411CE, Nucleo-F446RE, BTT Octopus v1.1 F446 | ROM UART, USB DFU, or SWD/JTAG, depending on profile · BIN, HEX, ELF |
 | STM32 | BTT SKR Mini E3 v3.0, EBB36/42 v1.2, Octopus Pro F429/H723, Manta M8P v2.0 | SWD for SKR Mini E3 and ROM USB DFU for the other boards · BIN, HEX, ELF |
-| ESP | ESP8266, ESP32, S2, S3, C3, C5, C6, H2, P4 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
+| STM32F4 | STM32F405RG and STM32F407VG | ROM UART, USB DFU or SWD/JTAG. Select the exact profile when both parts match the reported device ID and capacity. |
+| ESP | ESP8266, ESP32, S2, S3, C2, C3, C5, C6, C61, H2, P4 | Serial ROM loader · BIN or addressed BIN segments. ESP32-family builds also accept ESP-IDF `flasher_args.json`. |
 | RP2040 / RP2350 | Pico, Pico W, Pico 2, Pico 2 W, Nano RP2040 Connect, BTT SKR Pico | Picoboot · BIN, HEX, ELF, UF2. BOOTSEL drive · UF2 |
-| SAMD21 / SAMD51 / nRF52840 | Adafruit Feather M0 Express, Feather M4 Express, Feather nRF52840 Express (S140 v6) | UF2 bootloader drive · UF2 |
+| SAMD21 / SAMD51 / nRF52840 | Adafruit Feather M0 Express, Feather M4 Express, Feather nRF52840 Express (S140 v6) | UF2 drive · UF2. SWD · BIN, HEX, ELF with readback |
+| Nordic | nRF52832 xxAA, nRF52833 xxAA, nRF52840 xxAA | SWD full-flash profiles, including any installed radio stack |
+
+The new BOSSA, AVR and SWD routes have offline test coverage. Physical validation depends on board revision and programmer. The [programmer guide](../resources/help/programmers.md) shows how to select a memory region and preview an operation.
 
 - Flashing through generic USB-serial adapters or shared BOOTSEL IDs requires an exact board selection. Check a classic Nano's MCU and bootloader baud rate in `fff boards <id>`.
 - Due uploads clear both flash banks as part of the flash command. A separate erase still requires confirmation.
