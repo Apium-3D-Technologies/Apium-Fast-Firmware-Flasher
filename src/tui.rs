@@ -4516,6 +4516,38 @@ mod command_center_tests {
     use ratatui::backend::TestBackend;
 
     #[test]
+    fn flash_panels_show_the_selected_device_id_on_the_top_border() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.purpose = Purpose::Flash;
+        app.board = Some(boards::get("pico-w")?);
+        app.device = Some(Device {
+            id: "usb:001:1.3.1.2".into(),
+            ..Device::default()
+        });
+        for width in [40, 100] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20))?;
+            for screen in [
+                Screen::Files,
+                Screen::Review,
+                Screen::Upload,
+                Screen::Result,
+            ] {
+                app.set_screen(screen);
+                terminal.draw(|frame| app.render(frame))?;
+                let buffer = terminal.backend().buffer();
+                let line: String = (0..width).map(|x| buffer[(x, 3)].symbol()).collect();
+                let (before, _) = line
+                    .split_once("Board: usb:001:1.3.1.2")
+                    .unwrap_or_else(|| panic!("{line}"));
+                let label = before.chars().count() as u16;
+                assert_eq!(buffer[(label, 3)].fg, Color::Cyan);
+                assert_eq!(buffer[(label + 7, 3)].fg, Color::White);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn workflow_steps_use_the_same_position_and_colors_across_operations() -> Result<()> {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
