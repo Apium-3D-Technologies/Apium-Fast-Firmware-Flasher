@@ -255,7 +255,9 @@ fn active_identity(target: &Device, hint: Option<&str>) -> Result<flash::Identit
             |_| {},
         ) {
             Ok(identity) => return Ok(identity),
-            Err(error) if hint.is_some() => return Err(error),
+            Err(error) if hint.is_some() || error.is::<crate::access::PortBusy>() => {
+                return Err(error);
+            }
             Err(_) => {}
         }
     }
@@ -273,6 +275,7 @@ fn active_identity(target: &Device, hint: Option<&str>) -> Result<flash::Identit
         ) {
             Ok(identity) if !identity.controller_candidates.is_empty() => return Ok(identity),
             Ok(_) => failures.push(format!("{id}: unknown signature")),
+            Err(error) if error.is::<crate::access::PortBusy>() => return Err(error),
             Err(error) => failures.push(format!("{id}: {error}")),
         }
     }

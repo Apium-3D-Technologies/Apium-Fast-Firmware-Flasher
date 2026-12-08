@@ -21,7 +21,10 @@ pub(super) fn boot_candidate(
         })
         .collect();
     match candidates.as_slice() {
-        [device] => Ok(Some((*device).clone())),
+        [device] => {
+            crate::access::release_for_protocol(device, protocol)?;
+            Ok(Some((*device).clone()))
+        }
         [] => Ok(None),
         _ => bail!(
             "Several bootloader endpoints appeared on the selected connection; identify the board again"
@@ -360,6 +363,7 @@ fn reconnect(
                     );
                     current.ports.clone_from(&selected.ports);
                 }
+                crate::access::release_for_protocol(&current, protocol)?;
                 return Ok(current);
             }
             [] if Instant::now() < deadline => job.wait()?,

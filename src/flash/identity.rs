@@ -88,6 +88,7 @@ pub fn inspect(
             "The selected connection does not match the requested board and transport"
         );
     }
+    crate::access::release_for_protocol(&target, protocol)?;
     if protocol == Protocol::Picoboot
         && !target.boot_ready(Protocol::Picoboot)
         && let Some(board) = board

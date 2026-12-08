@@ -70,7 +70,13 @@ pub(crate) fn enter_bootloader_for(
         evidence: Evidence::default(),
     };
     job.check()?;
-    let target = crate::access::prepare(&target, allow_klipper_takeover)?;
+    let target = match entry {
+        BootEntry::Ready if board.protocol != Protocol::SamBa => {
+            crate::setup::prepare_active(&target)?
+        }
+        BootEntry::Manual | BootEntry::PicoReset => crate::setup::prepare_active(&target)?,
+        _ => crate::access::prepare(&target, allow_klipper_takeover)?,
+    };
     job.emit(
         Stage::Connecting,
         "Preparing detected bootloader transport",

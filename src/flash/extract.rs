@@ -157,7 +157,7 @@ pub(crate) fn execute(
     let _lock = lock_target(&target, protocol)?;
     job.emit(Stage::Connecting, "Checking the selected controller", None);
     let mut target = if (target.programmer().is_some() && target.vid.is_none())
-        || (protocol == Protocol::AvrProgrammer && target.id.starts_with("explicit:"))
+        || target.id.starts_with("explicit:")
     {
         target
     } else {
@@ -171,13 +171,7 @@ pub(crate) fn execute(
     if let Some(issue) = target.protocol_access_issue(protocol) {
         return Err(issue.clone().into());
     }
-    ensure!(
-        crate::access::owners(&target).is_empty(),
-        crate::diagnostics::Remedy::new(
-            "port_busy",
-            "The selected interface is in use. Close its monitor or host software before extracting firmware."
-        )
-    );
+    crate::access::release_for_protocol(&target, protocol)?;
     job.check()?;
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
         target = mcu_info::enter_bootsel(&target, board, &mut job)?;

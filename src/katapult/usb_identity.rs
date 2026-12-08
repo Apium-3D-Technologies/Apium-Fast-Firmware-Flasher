@@ -89,6 +89,7 @@ pub(super) struct Serial(Box<dyn serialport::SerialPort>);
 impl Serial {
     pub fn open(device: &Device) -> Result<Self> {
         let path = device.serial_path()?;
+        crate::access::release_port(device)?;
         let path = path.to_str().context("Invalid Katapult serial path")?;
         let port = serialport::new(path, 250_000)
             .timeout(Duration::from_secs(2))

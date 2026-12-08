@@ -617,8 +617,17 @@ pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(dir.join(format!("{:016x}.lock", hash.finish())))?;
-    file.try_lock()
-        .context("The selected target is already being used by another fff process")?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // A separate fff monitor holds both the port and the target lock.
+            // Keep the lock authoritative for transfers that do not hold this port.
+            crate::access::release_for_protocol(device, protocol)?;
+            file.try_lock()
+                .context("The selected target is already being used by another fff process")?;
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(file)
 }
 
@@ -692,6 +701,7 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         if target.vid.is_some() {
             target.revalidate(&devices::scan()?)?;
         }
+        crate::access::release_port(&target)?;
         return Ok((target, lock));
     }
     let initial = devices::scan()?;
@@ -706,7 +716,11 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         .transpose()?;
     let selected = selected
         .map(|device| {
-            if pico_flash && !device.boot_ready(plan.protocol_for(&device)) {
+            let protocol = plan.protocol_for(&device);
+            if matches!(
+                protocol,
+                Protocol::Picoboot | Protocol::Uf2 | Protocol::Stm32Dfu | Protocol::ArduinoDfu
+            ) {
                 Ok(device)
             } else {
                 crate::access::prepare(&device, plan.settings.allow_klipper_takeover)
@@ -757,20 +771,15 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     let request = if let Some(device) = automatic {
         job.check()?;
         job.emit(Stage::Connecting, "Requesting Pico BOOTSEL", None);
-        Some((|| {
-            let prepared;
-            let device = if pico_flash {
-                prepared = crate::access::prepare(device, plan.settings.allow_klipper_takeover)?;
-                &prepared
-            } else {
-                device
-            };
-            if device.can_pico_reset(plan.board) {
-                pico::request_bootsel(device)
-            } else {
-                touch_1200(device.serial_path()?)
-            }
-        })())
+        if device.can_pico_reset(plan.board) {
+            Some(
+                crate::setup::prepare_active(device)
+                    .and_then(|device| pico::request_bootsel(&device)),
+            )
+        } else {
+            let device = crate::access::prepare(device, plan.settings.allow_klipper_takeover)?;
+            Some(touch_1200(device.serial_path()?))
+        }
     } else {
         None
     };

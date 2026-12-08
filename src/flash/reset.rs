@@ -113,16 +113,18 @@ pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
         if target.vid.is_some() {
             target.revalidate(&devices::scan()?)?;
         }
+        crate::access::release_port(target)?;
         return super::avr::release_reset(board, target);
     }
-    let snapshot = devices::scan()?;
-    ensure!(
-        snapshot.iter().any(|current| {
-            current.same_attachment(target)
-                && target.ports.iter().all(|port| current.ports.contains(port))
-        }),
-        "The selected device changed or disconnected. Select it again."
-    );
+    if !target.id.starts_with("explicit:") {
+        target.revalidate(&devices::scan()?)?;
+    }
+    if !matches!(
+        method,
+        Method::Probe | Method::Picoboot | Method::PicoUsbReset
+    ) {
+        crate::access::release_port(target)?;
+    }
     match method {
         Method::Bossac => super::bossac::reset(board, target),
         Method::AvrProgrammer => unreachable!(),
