@@ -126,6 +126,7 @@ impl Device {
 
     pub fn compatible(&self, board: &Board) -> bool {
         self.compatible_protocol(board, board.protocol)
+            || (self.id.starts_with("probe:") && self.compatible_protocol(board, Protocol::Swd))
             || board
                 .protocols
                 .iter()
@@ -133,7 +134,12 @@ impl Device {
     }
 
     pub fn compatible_protocol(&self, board: &Board, protocol: Protocol) -> bool {
-        if !board.supports(protocol) {
+        if !board.supports(protocol)
+            || (self.programmer().is_some() && protocol != Protocol::AvrProgrammer)
+        {
+            return false;
+        }
+        if self.id.starts_with("probe:") && !matches!(protocol, Protocol::Swd | Protocol::Jtag) {
             return false;
         }
         if self.boot_protocol == Some(Protocol::Uf2) {
@@ -168,6 +174,23 @@ impl Device {
                 self.boot_protocol.is_none()
                     && self.ports.len() == 1
                     && self.board_candidates.contains(&board.id)
+            }
+            Protocol::Bossac => {
+                let ids = if self.boot_ready(protocol) {
+                    &board.boot_usb
+                } else if self.boot_protocol.is_none()
+                    && board.reset == Reset::Touch1200
+                    && self.location.is_some()
+                {
+                    &board.usb
+                } else {
+                    return false;
+                };
+                self.ports.len() == 1
+                    && self.board_candidates.contains(&board.id)
+                    && ids
+                        .iter()
+                        .any(|id| Some(id.vid) == self.vid && Some(id.pid) == self.pid)
             }
             Protocol::SamBa => {
                 self.ports.len() == 1
@@ -219,6 +242,19 @@ impl Device {
             [path] => Ok(path),
             _ => bail!("Select an exact serial port for `{}`.", self.name),
         }
+    }
+
+    pub(crate) fn programmer(&self) -> Option<&str> {
+        self.id
+            .strip_prefix("programmer:")?
+            .split_once(':')
+            .map(|(programmer, _)| programmer)
+    }
+
+    pub(crate) fn programmer_port(programmer: &str, port: &Path) -> Self {
+        let mut device = Self::explicit_port(port);
+        device.id = format!("programmer:{programmer}:{}", port.display());
+        device
     }
 
     pub fn explicit_port(path: &Path) -> Self {
@@ -310,7 +346,13 @@ pub(crate) fn usb_profiles(
     let protocol = boot.first().map(|board| board.protocol);
     if matches!(
         protocol,
-        Some(Protocol::Uf2 | Protocol::SamBa | Protocol::Avr109 | Protocol::ArduinoDfu)
+        Some(
+            Protocol::Uf2
+                | Protocol::SamBa
+                | Protocol::Bossac
+                | Protocol::Avr109
+                | Protocol::ArduinoDfu
+        )
     ) {
         profiles.extend(boot);
     }
@@ -355,6 +397,50 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                 ) == Some("sam3x8e")
             {
                 manufacturer = info.get_manufacturer_string().wait().ok().flatten();
+            }
+            // USBasp and USBtiny use libusb addresses, independent of serial ports.
+            let programmer = match (info.vendor_id(), info.product_id()) {
+                (0x16c0, 0x05dc) => Some("usbasp"),
+                (0x1781, 0x0c9f) => Some("usbtiny"),
+                _ => None,
+            };
+            if let Some(programmer) = programmer {
+                #[cfg(target_os = "linux")]
+                let selector = Some(format!(
+                    "usb:{:03}:{:03}",
+                    info.busnum(),
+                    info.device_address()
+                ));
+                #[cfg(not(target_os = "linux"))]
+                let selector = info
+                    .serial_number()
+                    .filter(|s| {
+                        programmer == "usbasp"
+                            && !s.is_empty()
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                            && usb
+                                .iter()
+                                .filter(|other| {
+                                    other
+                                        .serial_number()
+                                        .is_some_and(|serial| serial.ends_with(s))
+                                })
+                                .count()
+                                == 1
+                    })
+                    .map(|s| format!("usb:{s}"));
+                if let Some(selector) = selector {
+                    return Device {
+                        attachment,
+                        location,
+                        name: format!("{programmer} (external AVR programmer)"),
+                        vid: Some(info.vendor_id()),
+                        pid: Some(info.product_id()),
+                        serial: info.serial_number().map(str::to_owned),
+                        ..Device::programmer_port(programmer, Path::new(&selector))
+                    };
+                }
             }
             Device {
                 id: location
@@ -684,7 +770,8 @@ fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
                 message: format!("The BOOTSEL volume {} is not writable.", volume.display()),
             });
         }
-        let direct_usb = device.id.starts_with("probe:")
+        let direct_usb = device.programmer().is_some()
+            || device.id.starts_with("probe:")
             || device.pico_reset_interface.is_some()
             || matches!(
                 device.boot_protocol,
@@ -1177,6 +1264,25 @@ impl Hotplug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_profiles_distinguish_bridge_boot_and_sketch_across_samd_boards() {
+        for (pid, expected, boot) in [
+            (0x0058, "arduino-nano-every", None),
+            (0x5058, "arduino-nano-every-muxto", Some(Protocol::Bossac)),
+            (0x8057, "arduino-nano-33-iot", None),
+            (0x0057, "arduino-nano-33-iot", Some(Protocol::Bossac)),
+        ] {
+            let (profiles, protocol) = usb_profiles(0x2341, pid, None);
+            assert_eq!(
+                profiles.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+                [expected]
+            );
+            assert_eq!(protocol, boot);
+        }
+        let (unknown, protocol) = usb_profiles(0x1234, 0x5058, Some("MuxTO BL"));
+        assert!(unknown.is_empty() && protocol.is_none());
+    }
 
     #[test]
     fn picoboot_needs_a_physical_rom_connection_but_no_mounted_drive() -> Result<()> {

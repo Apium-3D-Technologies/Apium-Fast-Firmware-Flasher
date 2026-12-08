@@ -78,12 +78,16 @@ pub(crate) fn processor(device: &Device) -> Option<(&'static str, &'static str)>
 /// Choose the same transport for both frontends. UF2 copying is an explicit choice.
 pub fn transport(board: &Board, device: Option<&Device>, requested: Option<Protocol>) -> Protocol {
     requested.unwrap_or_else(|| {
-        if board.supports(Protocol::Picoboot) {
-            Protocol::Picoboot
+        if device.is_some_and(|d| d.id.starts_with("programmer:"))
+            && board.supports(Protocol::AvrProgrammer)
+        {
+            Protocol::AvrProgrammer
         } else if device.is_some_and(|d| d.id.starts_with("probe:"))
             && board.supports(Protocol::Swd)
         {
             Protocol::Swd
+        } else if board.supports(Protocol::Picoboot) {
+            Protocol::Picoboot
         } else {
             device
                 .and_then(|d| d.boot_protocol)
@@ -137,7 +141,12 @@ pub fn boot_entry(device: &Device, board: &Board) -> BootEntry {
     }
     match board.reset {
         Reset::DueNative | Reset::DueProgramming => BootEntry::DueErase,
-        Reset::Touch1200 if matches!(board.protocol, Protocol::Uf2 | Protocol::Avr109) => {
+        Reset::Touch1200
+            if matches!(
+                board.protocol,
+                Protocol::Uf2 | Protocol::Avr109 | Protocol::Bossac
+            ) =>
+        {
             BootEntry::Touch1200
         }
         _ => BootEntry::Manual,

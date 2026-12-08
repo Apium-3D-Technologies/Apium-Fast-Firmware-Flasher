@@ -87,6 +87,7 @@ impl Report {
                 Protocol::Stm32Dfu => "STM32 USB DFU mode",
                 Protocol::ArduinoDfu => "Arduino USB DFU mode",
                 Protocol::Stm32Uart => "STM32 UART ROM mode",
+                Protocol::Bossac => "SAMD USB bootloader",
                 Protocol::SamBa => "SAM-BA ROM mode",
                 Protocol::Picoboot | Protocol::Uf2 => "BOOTSEL mode",
             },
@@ -333,18 +334,27 @@ pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protoc
     } else if target.boot_ready(Protocol::Picoboot) {
         Some(Protocol::Picoboot)
     } else {
-        target.boot_protocol.or_else(|| {
-            board
-                .or_else(|| crate::detection::board(target))
-                .map(|board| crate::detection::transport(board, Some(target), None))
-        })
+        board
+            .or_else(|| crate::detection::board(target))
+            .and_then(|b| {
+                planner::OperationPlan::resolve(
+                    planner::Action::Info,
+                    b,
+                    Some(target),
+                    None,
+                    EraseMode::Application,
+                )
+                .ok()
+            })
+            .map(|plan| plan.protocol)
+            .or(target.boot_protocol)
     }
 }
 
 pub(crate) fn supports_no_reset(target: &Device, protocol: Protocol) -> bool {
     matches!(
         protocol,
-        Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
+        Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu | Protocol::Bossac
     ) && target.boot_ready(protocol)
 }
 
@@ -357,6 +367,8 @@ pub(crate) fn inspect(
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<Report> {
+    let detected_programmer = target.programmer().map(str::to_owned);
+    let programmer = programmer.or(detected_programmer.as_deref());
     let board = board.or_else(|| crate::detection::board(&target));
     let protocol = requested
         .or_else(|| programmer.map(|_| Protocol::AvrProgrammer))
@@ -380,7 +392,9 @@ pub(crate) fn inspect(
     };
     job.check()?;
     let lock = lock_target(&target, protocol);
-    let mut target = if target.id.starts_with("explicit:") || target.id.starts_with("programmer:") {
+    let mut target = if target.id.starts_with("explicit:")
+        || (target.programmer().is_some() && target.vid.is_none())
+    {
         target
     } else {
         target.revalidate(&devices::scan()?)?
@@ -443,6 +457,18 @@ pub(crate) fn inspect(
             pico::mcu_info(&target, allow_reset, &job, &mut report)?;
         }
         Protocol::Uf2 => unreachable!("UF2 reads are rejected before taking the lock"),
+        Protocol::Bossac => {
+            let board = board.context("Select the SAMD USB board profile")?;
+            let connection = bossac::connect(board, &target, &mut job)?;
+            report.set_endpoint(&connection.endpoint);
+            report.add("device_id", "bossac", connection.chip);
+            report.add("application_address", "bossac", board.flash_start);
+            report.add(
+                "application_bytes",
+                "bossac",
+                board.flash_end - board.flash_start,
+            );
+        }
         Protocol::SamBa => {
             let native = target.boot_ready(protocol);
             ensure!(
@@ -461,7 +487,21 @@ pub(crate) fn inspect(
         | Protocol::Stk500v1
         | Protocol::Stk500v2
         | Protocol::AvrProgrammer => {
-            let board = board.context("Choose the AVR board profile for this connection")?;
+            let board = if let Some(board) = board {
+                board
+            } else if protocol == Protocol::AvrProgrammer {
+                let signature = avr::external_signature(
+                    &target,
+                    programmer.context("Select an AVR programmer")?,
+                    &mut job,
+                )?;
+                crate::boards::get(
+                    avr::controller_for_signature(signature)
+                        .context("Unknown AVR signature; select the profile explicitly")?,
+                )?
+            } else {
+                bail!("Choose the AVR board profile for this connection")
+            };
             avr::mcu_info(board, &target, protocol, programmer, &mut job, &mut report)?;
         }
     }
@@ -517,7 +557,7 @@ pub(super) fn stm32_debug_address(identity: u16) -> u32 {
 pub(super) fn stm32_factory_addresses(identity: u16) -> Option<(u32, u32)> {
     match identity {
         0x410 => Some((0x1fff_f7e0, 0x1fff_f7e8)),
-        0x419 | 0x421 | 0x423 | 0x431 => Some((0x1fff_7a22, 0x1fff_7a10)),
+        0x413 | 0x419 | 0x421 | 0x423 | 0x431 => Some((0x1fff_7a22, 0x1fff_7a10)),
         0x467 => Some((0x1fff_75e0, 0x1fff_7590)),
         0x483 => Some((0x1ff1_e880, 0x1ff1_e800)),
         _ => None,
@@ -579,7 +619,7 @@ pub(super) fn stm32_registers(
     job.check()?;
     let protection = match identity {
         0x410 => 0x4002_201c,
-        0x419 | 0x421 | 0x423 | 0x431 => 0x4002_3c14,
+        0x413 | 0x419 | 0x421 | 0x423 | 0x431 => 0x4002_3c14,
         _ => {
             report.missing(
                 "readout_protection",

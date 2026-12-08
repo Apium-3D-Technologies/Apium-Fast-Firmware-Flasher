@@ -1,5 +1,7 @@
 pub(crate) mod avr;
 mod baud;
+mod bossac;
+pub(crate) mod planner;
 pub use baud::BaudMode;
 mod erase;
 pub(crate) mod extract;
@@ -9,6 +11,7 @@ mod preflight;
 pub(crate) use erase::inactive_image;
 pub use erase::supported as erase_supported;
 pub use erase::{EraseCheck, EraseMode, ErasePrepared, EraseReport, execute_erase};
+pub(crate) use identity::programmer_board;
 pub use identity::{IdentityReport, inspect};
 mod bootloader;
 pub(crate) mod probe;
@@ -172,22 +175,7 @@ pub(crate) fn flash_protocol(
     settings: &Settings,
     uf2_image: bool,
 ) -> Protocol {
-    if settings.protocol.is_none()
-        && !settings.require_verify
-        && settings.erase == Erase::Page
-        && uf2_image
-        && board.supports(Protocol::Picoboot)
-        && device.is_some_and(|d| {
-            d.boot_ready(Protocol::Uf2)
-                && d.protocol_access_issue(Protocol::Uf2).is_none()
-                && (!d.boot_ready(Protocol::Picoboot)
-                    || (d.protocol_access_issue(Protocol::Picoboot).is_some()
-                        && !crate::setup::has_winusb_helper()))
-        })
-    {
-        return Protocol::Uf2;
-    }
-    crate::detection::transport(board, device, settings.protocol)
+    planner::OperationPlan::flash(board, device, settings, uf2_image).protocol
 }
 
 impl Prepared {
@@ -206,6 +194,17 @@ impl Prepared {
     pub(crate) fn upload_erase_sectors(&self) -> Result<Vec<(u16, crate::firmware::Range)>> {
         let board = self.board;
         let controller = board.controller();
+        if self.protocol == Protocol::Bossac {
+            return controller
+                .sectors()
+                .into_iter()
+                .enumerate()
+                .filter(|(_, range)| {
+                    range.start >= board.flash_start && range.end <= board.flash_end
+                })
+                .map(|(index, range)| Ok((index.try_into()?, range)))
+                .collect();
+        }
         let touched = controller.erase_sectors(
             &self.firmware.segments,
             board.flash_start,
@@ -237,6 +236,13 @@ impl Prepared {
         settings: Settings,
         source: &Source,
     ) -> Result<Self> {
+        let mut settings = settings;
+        if settings.programmer.is_none() {
+            settings.programmer = device
+                .as_ref()
+                .and_then(Device::programmer)
+                .map(str::to_owned);
+        }
         let uf2_image = firmware::is_uf2(source);
         let protocol = flash_protocol(board, device.as_ref(), &settings, uf2_image);
         let mut selected = settings.clone();
@@ -251,13 +257,13 @@ impl Prepared {
             );
         }
         let firmware = firmware::load(source, board, protocol)?;
-        if protocol == Protocol::ArduinoDfu {
+        if matches!(protocol, Protocol::ArduinoDfu | Protocol::Bossac) {
             let [image] = firmware.segments.as_slice() else {
-                bail!("Arduino DFU requires one contiguous application image");
+                bail!("This bootloader requires one contiguous application image");
             };
             ensure!(
                 image.address == board.flash_start,
-                "Arduino DFU downloads must start at 0x{:08x}",
+                "Bootloader downloads must start at 0x{:08x}",
                 board.flash_start
             );
             board.controller().validate_boot_vectors(
@@ -268,6 +274,15 @@ impl Prepared {
         }
         if protocol == Protocol::SamBa {
             sam::validate_boot_vectors(&firmware.segments)?;
+        }
+        if board.id == "arduino-nano-every-muxto-bootloader" {
+            let [image] = firmware.segments.as_slice() else {
+                bail!("Select a contiguous MuxTO bootloader image");
+            };
+            ensure!(image.address == 0, "MuxTO bootloader must start at zero");
+            board
+                .controller()
+                .validate_boot_vectors(&image.data, 0, board.flash_end)?;
         }
         if board.mcu.starts_with("stm32")
             && let Some(segment) = firmware.segments.first()
@@ -566,6 +581,7 @@ fn dispatch(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verif
         Protocol::Stm32Dfu => dfu::run(plan, target, job),
         Protocol::ArduinoDfu => dfu::run_arduino(plan, target, job),
         Protocol::Stm32Uart => uart::run(plan, target, job),
+        Protocol::Bossac => bossac::run(plan, target, job),
         Protocol::SamBa => sam::run(plan, target, job),
         Protocol::Esp => esp::run(plan, target, job),
         Protocol::Uf2 => uf2::run(plan, target, job),
@@ -672,7 +688,11 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
                 "Select --port for serial programmers or --port usb[:serial] for USB programmers"
             )
         })?;
-        return Ok((target.clone(), lock_target(&target, plan.protocol)?));
+        let lock = lock_target(&target, plan.protocol)?;
+        if target.vid.is_some() {
+            target.revalidate(&devices::scan()?)?;
+        }
+        return Ok((target, lock));
     }
     let initial = devices::scan()?;
     let selected = match &plan.device {

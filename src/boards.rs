@@ -20,6 +20,7 @@ pub enum Protocol {
     ArduinoDfu,
     Stm32Uart,
     SamBa,
+    Bossac,
     Esp,
     Uf2,
     Picoboot,
@@ -38,6 +39,7 @@ impl Protocol {
             Self::Stm32Dfu => "stm32-dfu",
             Self::ArduinoDfu => "arduino-dfu",
             Self::Stm32Uart => "stm32-uart",
+            Self::Bossac => "bossac",
             Self::SamBa => "sam-ba",
             Self::Esp => "esp",
             Self::Uf2 => "uf2",
@@ -114,11 +116,26 @@ impl Board {
         crate::controllers::get(&self.mcu).expect("board controller exists")
     }
 
+    pub(crate) fn available_protocols(&self) -> Vec<Protocol> {
+        let mut protocols = vec![self.protocol];
+        for p in self.protocols.iter().copied().chain([
+            Protocol::Swd,
+            Protocol::Jtag,
+            Protocol::AvrProgrammer,
+        ]) {
+            if self.supports(p) && !protocols.contains(&p) {
+                protocols.push(p);
+            }
+        }
+        protocols
+    }
+
     pub fn supports(&self, protocol: Protocol) -> bool {
         protocol == self.protocol
             || self.protocols.contains(&protocol)
             || (protocol == Protocol::AvrProgrammer && self.controller().architecture == "avr")
-            || (matches!(protocol, Protocol::Swd | Protocol::Jtag)
+            || ((protocol == Protocol::Swd
+                || (protocol == Protocol::Jtag && self.mcu.starts_with("stm32")))
                 && self.controller().probe_target.is_some())
     }
 }
@@ -129,8 +146,32 @@ struct Database {
 }
 
 static DATABASE: LazyLock<Database> = LazyLock::new(|| {
-    let database: Database = toml::from_str(include_str!("../resources/boards.toml"))
+    let mut database: Database = toml::from_str(include_str!("../resources/boards.toml"))
         .expect("valid embedded board profiles");
+    let template = database
+        .board
+        .iter()
+        .find(|board| board.id == "atmega328p")
+        .expect("generic ISP profile")
+        .clone();
+    for controller in crate::controllers::all()
+        .iter()
+        .filter(|c| c.avr_signature.is_some())
+    {
+        if database.board.iter().any(|b| b.id == controller.id) {
+            continue;
+        }
+        let mut board = template.clone();
+        board.id = controller.id.clone();
+        board.name = format!(
+            "{} (external programmer, full flash)",
+            controller.id.to_uppercase()
+        );
+        board.mcu = controller.id.clone();
+        board.flash_end = controller.end();
+        board.erase_default = crate::flash::EraseMode::Full;
+        database.board.push(board);
+    }
     for (index, board) in database.board.iter().enumerate() {
         assert!(
             board.flash_start >= board.controller().flash_start

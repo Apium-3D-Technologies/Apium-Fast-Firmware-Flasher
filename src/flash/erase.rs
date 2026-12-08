@@ -71,10 +71,18 @@ pub fn supported(board: &Board, protocol: Protocol, mode: EraseMode) -> Result<(
                 | Protocol::AvrProgrammer
                 | Protocol::Jtag2Updi
                 | Protocol::Picoboot
-        ) || (avr_serial(protocol) && mode == EraseMode::Application),
+        ) || (protocol == Protocol::Bossac && mode == EraseMode::Application)
+            || (avr_serial(protocol) && mode == EraseMode::Application),
         "{} has no supported standalone erase command; use a ROM transport or external programmer",
         protocol.name()
     );
+    if mode == EraseMode::Full && protocol == Protocol::Swd && probe::family_controller(board) {
+        ensure!(
+            board.flash_start == board.controller().flash_start
+                && board.flash_end == board.controller().end(),
+            "Use the full-controller SWD profile for full erase"
+        );
+    }
     if mode == EraseMode::Application && protocol == Protocol::SamBa {
         ensure!(
             board.flash_start == board.controller().flash_start
@@ -97,6 +105,7 @@ pub fn supported(board: &Board, protocol: Protocol, mode: EraseMode) -> Result<(
 
 #[derive(Debug, Serialize)]
 pub struct EraseCheck {
+    pub plan: planner::OperationPlan,
     pub board: &'static str,
     pub protocol: Protocol,
     pub mode: EraseMode,
@@ -118,8 +127,27 @@ impl ErasePrepared {
         settings: Settings,
         mode: EraseMode,
     ) -> Result<Self> {
-        let protocol = crate::detection::transport(board, device.as_ref(), settings.protocol);
-        supported(board, protocol, mode)?;
+        let mut settings = settings;
+        if settings.programmer.is_none() {
+            settings.programmer = device
+                .as_ref()
+                .and_then(Device::programmer)
+                .map(str::to_owned);
+        }
+        let requested = settings.protocol.or_else(|| {
+            settings
+                .programmer
+                .as_ref()
+                .map(|_| Protocol::AvrProgrammer)
+        });
+        let protocol = planner::OperationPlan::resolve(
+            planner::Action::Erase,
+            board,
+            device.as_ref(),
+            requested,
+            mode,
+        )?
+        .protocol;
         ensure!(
             !settings.allow_inactive_firmware
                 || (mode == EraseMode::Application && inactive_image(board, protocol).is_some()),
@@ -201,6 +229,7 @@ impl ErasePrepared {
             notes.push("Flash capacity is provisional until the device is connected; full erase uses detected capacity. ROM bootloader remains; flash bootloader, partitions and settings are removed.".into());
         }
         Ok(EraseCheck {
+            plan: plan.operation_plan(planner::Action::Erase),
             board: &plan.board.id,
             protocol: plan.protocol,
             mode,
@@ -366,6 +395,7 @@ pub fn execute_erase(
                 Protocol::Esp | Protocol::Stm32Dfu | Protocol::Stm32Uart | Protocol::Picoboot => {
                     "bootloader"
                 }
+                Protocol::Bossac => "bootloader",
                 Protocol::SamBa => "rom_restart_requested",
                 _ => "target_released",
             },

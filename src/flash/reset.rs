@@ -14,6 +14,8 @@ enum Method {
     Esp,
     Probe,
     SamBootloader,
+    Bossac,
+    AvrProgrammer,
     Caterina,
     Picoboot,
     PicoUsbReset,
@@ -45,14 +47,29 @@ fn method(board: &Board, target: &Device) -> Result<Method> {
     if let Some(issue) = target.access_issue(AccessTransport::Serial) {
         return Err(issue.clone().into());
     }
+    if board.protocol == Protocol::AvrProgrammer
+        && target.programmer().is_some_and(|p| {
+            matches!(
+                p,
+                "usbasp" | "usbtiny" | "atmelice_isp" | "avrisp2" | "arduinoasisp"
+            )
+        })
+    {
+        return Ok(Method::AvrProgrammer);
+    }
+    serial_method(board, target.boot_protocol)
+}
+
+fn serial_method(board: &Board, boot_protocol: Option<Protocol>) -> Result<Method> {
     match board.reset {
         Reset::Avr | Reset::DueProgramming => Ok(Method::Dtr),
         // MuxTO asserts and releases UPDI reset when DTR rises at a non-1200 baud rate.
         Reset::Touch1200 if board.protocol == Protocol::Jtag2Updi => Ok(Method::Dtr),
-        Reset::Esp => Ok(Method::Esp),
-        Reset::DueNative if target.boot_protocol == Some(Protocol::SamBa) => {
-            Ok(Method::SamBootloader)
+        Reset::Manual | Reset::Touch1200 if board.protocol == Protocol::Bossac => {
+            Ok(Method::Bossac)
         }
+        Reset::Esp => Ok(Method::Esp),
+        Reset::DueNative if boot_protocol == Some(Protocol::SamBa) => Ok(Method::SamBootloader),
         Reset::Touch1200 if board.protocol == Protocol::Avr109 => Ok(Method::Caterina),
         Reset::DueNative => bail!(
             "Native USB has no firmware-independent application reset; use Programming USB or the RESET button."
@@ -61,12 +78,30 @@ fn method(board: &Board, target: &Device) -> Result<Method> {
     }
 }
 
+pub(super) fn available_offline(board: &Board, protocol: Protocol) -> bool {
+    if !board.supports(protocol) {
+        return false;
+    }
+    match protocol {
+        Protocol::Swd | Protocol::Picoboot => true,
+        Protocol::AvrProgrammer => false, // Reset depends on the selected programmer.
+        _ => protocol == board.protocol && serial_method(board, Some(protocol)).is_ok(),
+    }
+}
+
 pub(crate) fn available(board: &Board, target: &Device) -> bool {
     method(board, target).is_ok()
 }
 
 pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
-    let _lock = super::lock_target(target, board.protocol)?;
+    let plan = super::planner::OperationPlan::resolve(
+        super::planner::Action::Reset,
+        board,
+        Some(target),
+        None,
+        super::EraseMode::Application,
+    )?;
+    let _lock = super::lock_target(target, plan.protocol)?;
     execute_locked(board, target)
 }
 
@@ -74,6 +109,12 @@ pub(crate) fn execute(board: &Board, target: &Device) -> Result<()> {
 pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
     let target = &crate::setup::prepare_active(target)?;
     let method = method(board, target)?;
+    if method == Method::AvrProgrammer {
+        if target.vid.is_some() {
+            target.revalidate(&devices::scan()?)?;
+        }
+        return super::avr::release_reset(board, target);
+    }
     let snapshot = devices::scan()?;
     ensure!(
         snapshot.iter().any(|current| {
@@ -83,6 +124,8 @@ pub(super) fn execute_locked(board: &Board, target: &Device) -> Result<()> {
         "The selected device changed or disconnected. Select it again."
     );
     match method {
+        Method::Bossac => super::bossac::reset(board, target),
+        Method::AvrProgrammer => unreachable!(),
         Method::Probe => super::probe::reset(board, target),
         Method::Picoboot => super::pico::reset(target),
         Method::PicoUsbReset => super::pico::request_flash_boot(target),

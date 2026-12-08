@@ -1455,7 +1455,7 @@ fn runtime_failures_export_evidence_without_touching_hardware() {
                 "--programmer",
                 "__nonexistent_fff_test__",
                 "--port",
-                "usb",
+                "usb:missing-fff-test",
                 "--erase",
                 "chip",
                 "--yes",
@@ -1749,4 +1749,57 @@ fn transfer_baud_accepts_auto_and_positive_rates_and_rejects_zero() {
         .unwrap();
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn muxto_and_external_programmer_previews_are_offline_and_region_specific() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("bridge.bin");
+    std::fs::write(&app, [0x00, 0x10, 0x00, 0x20, 0x09, 0x10, 0, 0, 0xfe, 0xe7]).unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(args)
+            .args(["--dry-run", "--json"])
+            .env("FFF_BOSSAC", dir.path().join("unavailable"))
+            .output()
+            .unwrap();
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(result.status.success(), "{data}");
+        data["result"].clone()
+    };
+    let board = "arduino-nano-every-muxto";
+    let flash = run(&["flash", board, app.to_str().unwrap()]);
+    assert_eq!(flash["plan"]["backend"], "bossac");
+    assert_eq!(flash["erase_ranges"][0]["start"], 4096);
+    assert_eq!(
+        flash["erase_ranges"].as_array().unwrap().last().unwrap()["end"],
+        16384
+    );
+    let output = dir.path().join("backup.bin");
+    let read = run(&["extract", board, output.to_str().unwrap()]);
+    assert_eq!(read["profile_range"], flash["plan"]["profile_range"]);
+    assert!(!output.exists());
+    assert_eq!(run(&["info", board])["target_controller"], "samd11d14a");
+    assert_eq!(run(&["reset", board])["backend"], "bossac");
+    assert_eq!(run(&["reset", "arduino-nano-every"])["backend"], "fff");
+    let erase = run(&[
+        "erase",
+        "attiny85",
+        "--programmer",
+        "usbasp",
+        "--port",
+        "usb:001:104",
+    ]);
+    assert_eq!(erase["plan"]["backend"], "avrdude");
+    assert_eq!(erase["ranges"][0]["end"], 8192);
+    let reset = run(&[
+        "reset",
+        "attiny85",
+        "--programmer",
+        "usbasp",
+        "--port",
+        "usb:001:104",
+    ]);
+    assert_eq!(reset["backend"], "avrdude");
+    assert_eq!(reset["target_controller"], "attiny85");
 }

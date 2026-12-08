@@ -87,7 +87,7 @@ pub(super) fn smoke_test() -> Result<()> {
         .command()
         .arg("-p?")
         .output()
-        .context("Could not launch embedded AVRDUDE")?;
+        .context("Could not launch programming helper")?;
     let combined = [output.stdout, output.stderr].concat();
     let text = String::from_utf8_lossy(&combined).to_ascii_lowercase();
     ensure!(
@@ -144,11 +144,38 @@ pub(super) fn reset_caterina(board: &crate::boards::Board, target: &Device) -> R
     Ok(())
 }
 
+// External programmers define their own link speed in avrdude.conf.
+fn connection_rates(
+    board: &crate::boards::Board,
+    protocol: Protocol,
+    requested: Option<u32>,
+) -> Vec<Option<u32>> {
+    match (requested, protocol) {
+        (Some(baud), _) => vec![Some(baud)],
+        (None, Protocol::AvrProgrammer) => vec![None],
+        (None, _) => board.baud.iter().copied().map(Some).collect(),
+    }
+}
+
+fn select_part(
+    command: &mut Command,
+    mcu: &str,
+    programmer: &str,
+    port: &std::path::Path,
+    baud: Option<u32>,
+) {
+    command.args(["-c", programmer, "-p", mcu, "-P"]).arg(port);
+    if let Some(baud) = baud {
+        command.arg("-b").arg(baud.to_string());
+    }
+}
+
 pub(super) fn inspect(
     board: &crate::boards::Board,
     target: &Device,
     protocol: Protocol,
     programmer: Option<&str>,
+    requested_baud: Option<u32>,
     job: &mut Job<'_>,
 ) -> Result<[u8; 3]> {
     let helper = Helper::open()?;
@@ -183,20 +210,17 @@ pub(super) fn inspect(
     };
     let identity = helper.directory.path().join("identity.bin");
     let mut diagnostic = String::new();
-    for baud in &board.baud {
+    for baud in connection_rates(board, protocol, requested_baud) {
         job.check()?;
         let mut command = helper.command();
+        select_part(
+            &mut command,
+            &board.mcu,
+            programmer,
+            selected.serial_path()?,
+            baud,
+        );
         command
-            .args([
-                "-c",
-                programmer,
-                "-p",
-                &board.mcu,
-                "-b",
-                &baud.to_string(),
-                "-P",
-            ])
-            .arg(selected.serial_path()?)
             // The only operation is a signature read, including for mismatched profiles.
             .args(["-n", "-F", "-D", "-U", "signature:r:identity.bin:r"]);
         let mut session = Session::start(&mut command)?;
@@ -222,15 +246,122 @@ pub(super) fn inspect(
     .into())
 }
 
-pub(super) fn controller_for_signature(signature: [u8; 3]) -> Option<&'static str> {
-    match signature {
-        [0x1e, 0x94, 0x06] => Some("atmega168"),
-        [0x1e, 0x95, 0x0f] => Some("atmega328p"),
-        [0x1e, 0x98, 0x01] => Some("atmega2560"),
-        [0x1e, 0x96, 0x51] => Some("atmega4809"),
-        [0x1e, 0x95, 0x87] => Some("atmega32u4"),
-        _ => None,
+/// An ISP session asserts RESET on entry and releases it on normal exit.
+pub(super) fn release_reset(board: &crate::boards::Board, target: &Device) -> Result<()> {
+    let programmer = target.programmer().context("Select an ISP programmer")?;
+    let port = target
+        .serial_path()?
+        .to_str()
+        .context("Invalid programmer port")?;
+    info::validate_programmer_port(programmer, port)?;
+    let helper = Helper::open()?;
+    let mut cmd = helper.command();
+    cmd.args([
+        "-c",
+        programmer,
+        "-p",
+        &board.mcu,
+        "-P",
+        port,
+        "-D",
+        "-n",
+        "-U",
+        "signature:r:chip.bin:r",
+    ]);
+    let mut job = Job {
+        cancel: &super::Cancel::default(),
+        progress: &mut |_| {},
+        changed: false,
+        stage: None,
+        prepared: Default::default(),
+        evidence: Default::default(),
+    };
+    helper_output(&mut cmd, &mut job, true)?;
+    let chip = fs::read(helper.directory.path().join("chip.bin"))?;
+    ensure!(
+        board.controller().avr_signature.as_deref() == Some(&crate::checksum::hex(&chip)),
+        "AVR signature mismatch"
+    );
+    Ok(())
+}
+
+fn observed_signature(log: &str) -> Option<[u8; 3]> {
+    let line = log
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Device signature = "))?;
+    let mut bytes = line.split_whitespace();
+    let mut signature = [0; 3];
+    for slot in &mut signature {
+        let byte = bytes.next()?;
+        if byte.len() != 2 {
+            return None;
+        }
+        *slot = u8::from_str_radix(byte, 16).ok()?;
     }
+    Some(signature)
+}
+
+/// AVRDUDE needs a part to open a programmer. A read-only session prints the actual
+/// signature even on mismatch. The seed part never authorizes a write.
+pub(super) fn external_signature(
+    target: &Device,
+    programmer: &str,
+    job: &mut Job<'_>,
+) -> Result<[u8; 3]> {
+    ensure!(
+        !programmer.is_empty()
+            && programmer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && !programmer.to_ascii_lowercase().starts_with("dryrun"),
+        "Select a physical AVRDUDE programmer"
+    );
+    info::validate_programmer_port(
+        programmer,
+        target
+            .serial_path()?
+            .to_str()
+            .context("Unsupported programmer port")?,
+    )?;
+    let helper = Helper::open()?;
+    let catalog = helper.command().args(["-c", programmer, "-p?"]).output()?;
+    let parts = String::from_utf8_lossy(&[catalog.stdout, catalog.stderr].concat()).into_owned();
+    let mut names = parts
+        .lines()
+        .filter_map(|line| line.split_once(" = ")?.1.split_whitespace().next());
+    let seed = ["ATmega328P", "ATmega4809", "ATmega32U4"]
+        .into_iter()
+        .find(|name| names.clone().any(|part| part.eq_ignore_ascii_case(name)))
+        .or_else(|| names.find(|part| crate::controllers::get(&part.to_ascii_lowercase()).is_ok()))
+        .context(
+            "No compatible AVR signature probe for this programmer; select the board explicitly",
+        )?;
+    let mut cmd = helper.command();
+    cmd.args(["-c", programmer, "-p", seed, "-n", "-D", "-v", "-P"])
+        .arg(target.serial_path()?);
+    job.check()?;
+    let mut session = Session::start(&mut cmd)?;
+    session.close_input();
+    let success = session.finish_transfer(Duration::from_secs(12), job, true)?;
+    let output = session.output()?;
+    ensure!(
+        success || output.to_lowercase().contains("expected signature"),
+        "AVR programmer identification failed: {output}"
+    );
+    observed_signature(&output)
+        .context("AVRDUDE did not return a silicon signature; select the board explicitly")
+}
+
+pub(super) fn controller_for_signature(signature: [u8; 3]) -> Option<&'static str> {
+    let signature = format!(
+        "{:02x}{:02x}{:02x}",
+        signature[0], signature[1], signature[2]
+    );
+    let mut matches = crate::controllers::all()
+        .iter()
+        .filter(|c| c.avr_signature.as_deref() == Some(&signature));
+    let controller = matches.next()?;
+    matches.next().is_none().then_some(controller.id.as_str())
 }
 
 pub(super) fn extract(
@@ -250,6 +381,15 @@ pub(super) fn extract(
         Protocol::AvrProgrammer => programmer.context("Select an AVRDUDE programmer")?,
         _ => bail!("This connection is not an AVR programming transport"),
     };
+    if protocol == Protocol::AvrProgrammer {
+        info::validate_programmer_port(
+            programmer,
+            target
+                .serial_path()?
+                .to_str()
+                .context("Unsupported programmer port")?,
+        )?;
+    }
     let target = if protocol == Protocol::Avr109 {
         super::recovery::caterina(board, None, target, job)?
     } else {
@@ -257,33 +397,24 @@ pub(super) fn extract(
     };
     let mut diagnostic = String::new();
     let path = helper.directory.path().join("firmware.bin");
-    let bauds = requested_baud.map_or_else(|| board.baud.clone(), |rate| vec![rate]);
-    for baud in &bauds {
+    for baud in connection_rates(board, protocol, requested_baud) {
         job.check()?;
         if path.exists() {
             fs::remove_file(&path)?;
         }
         let mut command = helper.command();
-        command
-            .args([
-                "-c",
-                programmer,
-                "-p",
-                &board.mcu,
-                "-b",
-                &baud.to_string(),
-                "-P",
-            ])
-            .arg(target.serial_path()?)
-            .args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
+        select_part(
+            &mut command,
+            &board.mcu,
+            programmer,
+            target.serial_path()?,
+            baud,
+        );
+        command.args(["-q", "-n", "-D", "-A", "-U", "flash:r:firmware.bin:r"]);
         if protocol == Protocol::Jtag2Updi {
             super::touch_nano_every(target.serial_path()?, job)?;
         }
-        job.emit(
-            Stage::Reading,
-            format!("Reading AVR flash at {baud} baud"),
-            None,
-        );
+        job.emit(Stage::Reading, "Reading AVR flash", None);
         let mut session = Session::start(&mut command)?;
         session.close_input();
         if session.finish_transfer(Duration::from_secs(120), job, true)? {
@@ -302,11 +433,13 @@ pub(super) fn extract(
             job.evidence.transfer = Some(super::TransferInfo {
                 mode: if requested_baud.is_some() {
                     "fixed"
+                } else if baud.is_none() {
+                    "programmer"
                 } else {
                     "profile"
                 },
                 requested_baud,
-                selected_baud: Some(*baud),
+                selected_baud: baud,
             });
             return Ok(bytes);
         }
@@ -549,19 +682,20 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         _ => unreachable!("AVRDUDE transport"),
     };
     if plan.protocol == Protocol::AvrProgrammer {
+        info::validate_programmer_port(
+            programmer,
+            port.to_str().context("Unsupported programmer port")?,
+        )?;
         ensure!(
             programmers()?.iter().any(|p| p.id == programmer),
             "Programmer {programmer} is unavailable in this platform bundle"
         );
     }
-    let bauds = plan
-        .settings
-        .baud
-        .map_or_else(|| plan.board.baud.clone(), |baud| vec![baud]);
+    let bauds = connection_rates(plan.board, plan.protocol, plan.settings.baud);
     let deadline = plan.settings.wait.map(|duration| Instant::now() + duration);
     loop {
         let mut last_error = String::new();
-        for baud in &bauds {
+        for &baud in &bauds {
             job.check()?;
             for name in [
                 "identity.bin",
@@ -577,17 +711,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 }
             }
             let mut command = helper.command();
-            command
-                .args([
-                    "-c",
-                    programmer,
-                    "-p",
-                    &plan.board.mcu,
-                    "-b",
-                    &baud.to_string(),
-                    "-P",
-                ])
-                .arg(port);
+            select_part(&mut command, &plan.board.mcu, programmer, port, baud);
             if plan.protocol == Protocol::Jtag2Updi {
                 super::touch_nano_every(port, job)?;
             }
@@ -598,11 +722,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 plan.erase_only.is_some(),
                 job.evidence.recovery_attempts > 0,
             );
-            job.emit(
-                Stage::Connecting,
-                format!("Connecting with AVRDUDE at {baud} baud"),
-                None,
-            );
+            job.emit(Stage::Connecting, "Connecting with AVRDUDE", None);
             let mut session = Session::start(&mut command)?;
             if !session.wait_for_file(
                 &helper.directory.path().join("identity.bin"),
@@ -626,11 +746,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             job.evidence.transfer = Some(super::TransferInfo {
                 mode: if plan.settings.baud.is_some() {
                     "fixed"
+                } else if baud.is_none() {
+                    "programmer"
                 } else {
                     "profile"
                 },
                 requested_baud: plan.settings.baud,
-                selected_baud: Some(*baud),
+                selected_baud: baud,
             });
             let signature = fs::read(helper.directory.path().join("identity.bin"))?;
             ensure!(signature.len() == 3, "Incomplete AVR signature");
@@ -701,14 +823,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                     // programmer, then use a signature-only session for normal exit.
                     session.terminate()?;
                     drop(session);
-                    let mut recovery_board = (*plan.board).clone();
-                    recovery_board.baud = vec![*baud];
                     ensure!(
                         inspect(
-                            &recovery_board,
+                            plan.board,
                             target,
                             plan.protocol,
                             plan.settings.programmer.as_deref(),
+                            baud,
                             job
                         )?
                         .as_slice()
@@ -927,6 +1048,21 @@ fn preserved_pages(plan: &Prepared, original: &[u8]) -> Result<Vec<crate::firmwa
         .collect()
 }
 
+/// Run a non-interactive programmer helper with the same bounded lifetime as AVRDUDE.
+pub(super) fn helper_output(
+    command: &mut Command,
+    job: &mut Job<'_>,
+    read_only: bool,
+) -> Result<String> {
+    job.check()?;
+    let mut session = Session::start(command)?;
+    session.close_input();
+    let ok = session.finish_transfer(Duration::from_secs(120), job, read_only)?;
+    let output = session.output()?;
+    ensure!(ok, "Programming helper failed: {output}");
+    Ok(output)
+}
+
 struct Session {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
@@ -944,7 +1080,12 @@ impl Session {
             .stdout(Stdio::from(stdout.reopen()?))
             .stderr(Stdio::from(stderr.reopen()?))
             .spawn()
-            .context("Could not launch embedded AVRDUDE")?;
+            .with_context(|| {
+                format!(
+                    "Could not launch {}",
+                    command.get_program().to_string_lossy()
+                )
+            })?;
         Ok(Self {
             // Child::wait closes its stdin before waiting. Keep the pipe open
             // here until the session explicitly releases it or the child exits.
@@ -1055,7 +1196,7 @@ impl Session {
             if Instant::now() >= deadline {
                 self.terminate()?;
                 job.check()?;
-                bail!("AVRDUDE timed out");
+                bail!("Programming helper timed out");
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -1124,6 +1265,29 @@ fn avr_progress(log: &str) -> Option<(Stage, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_selects_the_full_controller_and_rejects_bad_transcripts() {
+        for (signature, name) in [
+            ([0x1e, 0x93, 0x0b], "attiny85"),
+            ([0x1e, 0x95, 0x0f], "atmega328p"),
+            ([0x1e, 0x96, 0x51], "atmega4809"),
+        ] {
+            assert_eq!(controller_for_signature(signature), Some(name));
+            let board = crate::boards::get(name).unwrap();
+            assert_eq!(board.protocol, Protocol::AvrProgrammer);
+            assert_eq!(board.flash_end, board.controller().end());
+        }
+        assert_eq!(
+            observed_signature("Device signature = 1E 93 0B (ATtiny85)"),
+            Some([0x1e, 0x93, 0x0b])
+        );
+        assert_eq!(
+            observed_signature("Expected signature for ATmega328P is 1E 95 0F"),
+            None
+        );
+        assert_eq!(controller_for_signature([0xff; 3]), None);
+    }
 
     #[test]
     fn full_chip_recovery_checks_erased_gaps_and_serial_erase_keeps_protected_bytes() -> Result<()>

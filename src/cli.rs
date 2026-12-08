@@ -162,7 +162,7 @@ enum Command {
         #[arg(long, requires = "active")]
         allow_reset: bool,
         /// AVRDUDE programmer ID for a read-only AVR signature probe.
-        #[arg(long, requires_all = ["active", "board", "port"])]
+        #[arg(long, requires_all = ["active", "port"])]
         programmer: Option<String>,
     },
     /// Read MCU information by board profile, device ID, alias and native path.
@@ -289,6 +289,12 @@ enum Command {
         target: Option<String>,
         #[command(flatten)]
         selector: Selector,
+        /// Preview the selected operation without opening the programming interface.
+        #[arg(long)]
+        dry_run: bool,
+        /// ISP programmer to assert and release the target reset line.
+        #[arg(long)]
+        programmer: Option<String>,
         /// Exact board profile for shared BOOTSEL IDs or custom Pico SDK firmware.
         #[arg(long)]
         board: Option<String>,
@@ -460,6 +466,9 @@ struct InfoArgs {
     auto: bool,
     #[command(flatten)]
     selector: Selector,
+    /// Preview the selected operation without opening the programming interface.
+    #[arg(long)]
+    dry_run: bool,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
@@ -470,7 +479,7 @@ struct InfoArgs {
     #[arg(long, value_enum)]
     protocol: Option<Protocol>,
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
-    #[arg(long, requires_all = ["board", "port"])]
+    #[arg(long, requires = "port")]
     programmer: Option<String>,
     /// Skip resets, temporary RAM probes, and sessions that may interrupt the device.
     #[arg(long)]
@@ -492,7 +501,7 @@ struct EraseArgs {
     /// Require a specific erase transport.
     #[arg(long, value_enum)]
     protocol: Option<Protocol>,
-    /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
+    /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
     #[arg(long)]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
@@ -547,7 +556,7 @@ struct FlashArgs {
     /// Require a specific upload protocol.
     #[arg(long, value_enum)]
     protocol: Option<Protocol>,
-    /// AVRDUDE programmer ID. Use --protocol avr-programmer and a full-controller profile.
+    /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
     #[arg(long)]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
@@ -683,6 +692,9 @@ struct ExtractArgs {
     manifest: Option<PathBuf>,
     #[command(flatten)]
     selector: Selector,
+    /// Preview the selected operation without opening the programming interface.
+    #[arg(long)]
+    dry_run: bool,
     /// Board profile if the selected device does not identify it.
     #[arg(long)]
     board: Option<String>,
@@ -693,7 +705,7 @@ struct ExtractArgs {
     #[arg(long, value_name = "AUTO|RATE")]
     baud: Option<flash::BaudMode>,
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
-    #[arg(long, requires = "port")]
+    #[arg(long)]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
@@ -757,7 +769,7 @@ impl Topic {
                 "Use fff monitor --port PORT to detect the baud rate. Add --restore to reconnect automatically. Enter sends a line and Ctrl+C closes the session."
             }
             Self::Programmers => {
-                "Use fff programmers for AVRDUDE programmer IDs. Supply --programmer, --board and --port explicitly."
+                "Use fff programmers for AVRDUDE programmer IDs. FFF reads the chip signature on an identified programmer. Use --port to select an endpoint and --board for offline previews."
             }
             Self::Offsets => {
                 "Use --offset for a raw BIN image or --segment ADDRESS=FILE for separate ESP images. Check the addresses with --dry-run."
@@ -1378,6 +1390,8 @@ fn dispatch(
         }
         Command::Monitor(_) => unreachable!("monitor handled before result serialization"),
         Command::Reset {
+            programmer,
+            dry_run,
             target,
             mut selector,
             mut board,
@@ -1389,14 +1403,41 @@ fn dispatch(
                 .map(boards::get)
                 .transpose()
                 .map_err(|e| Error::from_anyhow(2, e))?;
-            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            let target = operation_target(&selector, &snapshot, board, Operation::Reset, options)
-                .map_err(|e| Error::from_anyhow(3, e))?;
-            let board = board
-                .or_else(|| crate::detection::board(&target))
-                .ok_or_else(|| {
-                    Error::new(2, "Select the exact reset board profile with --board")
-                })?;
+            if dry_run
+                && programmer.is_none()
+                && !selector.is_explicit()
+                && let Some(board) = board
+            {
+                return preview_operation(flash::planner::Action::Reset, board, None, None);
+            }
+            let (board, target) = if programmer.is_some() {
+                let (board, target) =
+                    external_target(&selector, board, programmer.as_deref(), dry_run)?;
+                (board, target)
+            } else {
+                let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+                let target =
+                    operation_target(&selector, &snapshot, board, Operation::Reset, options)
+                        .map_err(|e| Error::from_anyhow(3, e))?;
+                let board = if let Some(programmer) = target.programmer() {
+                    programmer_profile(board, &target, programmer, dry_run)?
+                } else {
+                    board
+                        .or_else(|| crate::detection::board(&target))
+                        .ok_or_else(|| {
+                            Error::new(2, "Select the exact reset board profile with --board")
+                        })?
+                };
+                (board, target)
+            };
+            if dry_run {
+                return preview_operation(
+                    flash::planner::Action::Reset,
+                    board,
+                    Some(&target),
+                    None,
+                );
+            }
             flash::reset::execute(board, &target).map_err(|e| Error::from_anyhow(3, e))?;
             Ok(Output::new(
                 json!({"operation":"reset", "board":board.id, "device":target.id, "reset_requested":true}),
@@ -1549,6 +1590,66 @@ fn info_command(
         if args.probe.is_some() && !matches!(protocol, Protocol::Swd | Protocol::Jtag) {
             return Err(Error::new(2, "--probe requires swd or jtag"));
         }
+    }
+    if args.dry_run {
+        let requested = args
+            .protocol
+            .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
+            .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd));
+        if query.is_none()
+            && !args.selector.is_explicit()
+            && args.probe.is_none()
+            && let Some(board) = board
+        {
+            return preview_operation(flash::planner::Action::Info, board, None, requested);
+        }
+        let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+        let target = (|| -> Result<Device> {
+            if let Some(programmer) = &args.programmer {
+                return Ok(Device::programmer_port(
+                    programmer,
+                    args.selector
+                        .port
+                        .as_deref()
+                        .ok_or_else(|| anyhow!("Select a programmer endpoint"))?,
+                ));
+            }
+            if let Some(probe) = &args.probe {
+                return Ok(devices::by_id(&snapshot, &format!("probe:{probe}"))?.clone());
+            }
+            if let Some(query) = query {
+                return info_target::select(
+                    query,
+                    &snapshot,
+                    &aliases::load()?,
+                    args.auto,
+                    board,
+                    requested,
+                );
+            }
+            operation_target(
+                &args.selector,
+                &snapshot,
+                board,
+                Operation::McuInfo,
+                options,
+            )
+        })()
+        .map_err(|e| Error::from_anyhow(3, e))?;
+        let board = board
+            .or_else(|| crate::detection::board(&target))
+            .ok_or_else(|| {
+                Error::new(
+                    2,
+                    "Passive preview needs a uniquely identified board or --board",
+                )
+            })?;
+        return preview_operation(
+            flash::planner::Action::Info,
+            board,
+            Some(&target),
+            requested,
+        );
     }
     let cancel = interruptible()?;
     let result = (|| {
@@ -1758,7 +1859,7 @@ fn board_json(board: &Board) -> Value {
     json!({
         "id": board.id, "name": board.name, "mcu": board.mcu, "protocol": board.protocol, "baud": board.baud,
         "offset": board.offset, "flash_start": board.flash_start, "flash_end": board.flash_end, "erase_default": board.erase_default,
-        "controller": board.controller(), "default_protocol": crate::detection::transport(board, None, None), "protocols": ([board.protocol].into_iter().chain(board.protocols.iter().copied()).collect::<Vec<_>>()), "hardware_validation": "unconfirmed", "chip_erase": board.chip_erase, "erase_application": crate::flash::erase_supported(board, crate::detection::transport(board, None, None), flash::EraseMode::Application).is_ok(), "instructions": board.instructions, "reference": board.reference
+        "controller": board.controller(), "default_protocol": crate::detection::transport(board, None, None), "protocols": board.available_protocols(), "hardware_validation": "unconfirmed", "chip_erase": board.chip_erase, "erase_application": crate::flash::erase_supported(board, crate::detection::transport(board, None, None), flash::EraseMode::Application).is_ok(), "instructions": board.instructions, "reference": board.reference
     })
 }
 
@@ -2075,7 +2176,8 @@ fn erase_command(
     let settings = Settings {
         protocol: args
             .protocol
-            .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd)),
+            .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
+            .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer)),
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
         baud: args.baud.and_then(flash::BaudMode::fixed),
@@ -2100,8 +2202,9 @@ fn erase_command(
     let protocol = args
         .protocol
         .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
+        .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
         .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
-    let (board, target) = if args.dry_run && !args.selector.is_explicit() {
+    let (board, target) = if args.dry_run && board.is_some() && !args.selector.is_explicit() {
         // A board-only preview works offline. A selected port uses passive discovery.
         (
             board.ok_or_else(|| {
@@ -2113,30 +2216,23 @@ fn erase_command(
             None,
         )
     } else if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        let selected = if args.selector.is_explicit() {
-            manual_selection(
-                &args.selector,
-                &devices::scan().map_err(|e| Error::from_anyhow(3, e))?,
-                board,
-            )
-            .map_err(invalid)?
-        } else {
-            None
-        };
-        (
-            board.ok_or_else(|| Error::new(2, "Probe erase requires --board"))?,
-            selected,
+        resolve::probe_target(
+            &args.selector,
+            args.probe.as_deref(),
+            board,
+            protocol.unwrap(),
+            args.dry_run,
+            options,
         )
+        .map_err(|e| Error::from_anyhow(3, e))?
     } else if protocol == Some(Protocol::AvrProgrammer) {
-        (
-            board.ok_or_else(|| Error::new(2, "Programmer erase requires --board"))?,
-            Some(Device::explicit_port(
-                args.selector
-                    .port
-                    .as_deref()
-                    .ok_or_else(|| Error::new(2, "Programmer erase requires --port"))?,
-            )),
-        )
+        let (board, target) = external_target(
+            &args.selector,
+            board,
+            args.programmer.as_deref(),
+            args.dry_run,
+        )?;
+        (board, Some(target))
     } else {
         let adapter = FlashArgs {
             firmware: None,
@@ -2147,7 +2243,7 @@ fn erase_command(
             protocol: args.protocol,
             programmer: args.programmer,
             probe: args.probe,
-            dry_run: false,
+            dry_run: args.dry_run,
             report: None,
             baud: args.baud,
             offset: None,
@@ -2334,12 +2430,20 @@ fn flash_command(
     let mut settings = Settings {
         protocol: args
             .protocol
-            .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd)),
+            .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
+            .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer)),
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
         baud: args.baud.and_then(flash::BaudMode::fixed),
-        erase: args.erase.unwrap_or_default(),
+        erase: args.erase.unwrap_or_else(|| {
+            if args.programmer.is_some() && (args.yes || args.dry_run || options.can_prompt()) {
+                Erase::Chip
+            } else {
+                Erase::Page
+            }
+        }),
         confirmed_erase: args.yes
+            || (args.programmer.is_some() && (args.dry_run || options.can_prompt()))
             || interactive_erase
             || board.is_some_and(|b| b.protocol == Protocol::SamBa),
         allow_unverified: args.allow_unverified || (options.unattended && !args.require_verify),
@@ -2355,7 +2459,10 @@ fn flash_command(
     {
         settings.erase = Erase::Chip;
     }
-    if let Some(board) = board {
+    if let Some(board) = board
+        && (board.protocol != Protocol::AvrProgrammer || settings.programmer.is_some())
+        && (settings.protocol.is_some() || !args.selector.is_explicit())
+    {
         settings
             .validate(board)
             .map_err(|error| Error::from_anyhow(2, error))?;
@@ -2372,22 +2479,26 @@ fn flash_command(
     };
     if args.dry_run {
         // Board-only and external-programmer previews can run fully offline.
-        let (board, device) =
-            if args.selector.is_explicit() && settings.protocol != Some(Protocol::AvrProgrammer) {
-                let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-                choose_target(&args, &snapshot, board, &settings, options)
-                    .map_err(|e| Error::from_anyhow(3, e))?
-            } else {
-                (
-                    board.ok_or_else(|| {
-                        Error::new(
-                            2,
-                            "Supply --board or a uniquely identified target for --dry-run.",
-                        )
-                    })?,
-                    None,
-                )
-            };
+        let (board, device) = if (args.selector.is_explicit() || board.is_none())
+            && settings.protocol != Some(Protocol::AvrProgrammer)
+        {
+            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+            choose_target(&args, &snapshot, board, &settings, options)
+                .map_err(|e| Error::from_anyhow(3, e))?
+        } else {
+            (
+                board.ok_or_else(|| {
+                    Error::new(
+                        2,
+                        "Supply --board or a uniquely identified target for --dry-run.",
+                    )
+                })?,
+                args.programmer
+                    .as_deref()
+                    .zip(args.selector.port.as_deref())
+                    .map(|(p, path)| Device::programmer_port(p, path)),
+            )
+        };
         if short
             && args.erase.is_none()
             && args.yes
@@ -2405,34 +2516,35 @@ fn flash_command(
     let protocol = args
         .protocol
         .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
+        .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
         .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
     let (board, device) = if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        let selected = if args.selector.is_explicit() {
-            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            manual_selection(&args.selector, &snapshot, board)
-                .map_err(|e| Error::from_anyhow(3, e))?
-        } else {
-            None
-        };
-        (
-            board.ok_or_else(|| Error::new(2, "Probe flashing requires --board"))?,
-            selected,
+        resolve::probe_target(
+            &args.selector,
+            args.probe.as_deref(),
+            board,
+            protocol.unwrap(),
+            false,
+            options,
         )
+        .map_err(|e| Error::from_anyhow(3, e))?
     } else if protocol == Some(Protocol::AvrProgrammer) {
-        let board = board.ok_or_else(|| Error::new(2, "External programming requires --board"))?;
-        let port = args.selector.port.as_ref().ok_or_else(|| {
-            Error::new(
-                2,
-                "External programming requires --port (serial port or usb[:serial])",
-            )
-        })?;
-        (board, Some(Device::explicit_port(port)))
+        let (board, target) =
+            external_target(&args.selector, board, args.programmer.as_deref(), false)?;
+        (board, Some(target))
     } else {
         let devices = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
         choose_target(&args, &devices, board, &settings, options)
             .map_err(|e| Error::from_anyhow(3, e))?
     };
     if crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa {
+        settings.erase = Erase::Chip;
+        settings.confirmed_erase = true;
+    }
+    if board.protocol == Protocol::AvrProgrammer
+        && args.erase.is_none()
+        && (args.yes || options.can_prompt())
+    {
         settings.erase = Erase::Chip;
         settings.confirmed_erase = true;
     }
@@ -2542,13 +2654,129 @@ fn flash_command(
     Ok(Output::new(report, text))
 }
 
+fn preview_operation(
+    action: flash::planner::Action,
+    board: &Board,
+    device: Option<&Device>,
+    requested: Option<Protocol>,
+) -> Result<Output, Error> {
+    let plan = flash::planner::OperationPlan::resolve(
+        action,
+        board,
+        device,
+        requested,
+        flash::EraseMode::Application,
+    )
+    .map_err(|e| Error::from_anyhow(2, e))?;
+    let text = reports::fields(
+        "Operation preview",
+        &[
+            ("Board", board.name.as_str()),
+            ("Controller", board.mcu.as_str()),
+            ("Protocol", plan.protocol.name()),
+            ("Backend", plan.backend),
+            (
+                "Profile range [start, end)",
+                &format!("0x{:08x}..0x{:08x}", board.flash_start, board.flash_end),
+            ),
+        ],
+    );
+    Ok(Output::new(plan, text))
+}
+
+fn external_target(
+    selector: &Selector,
+    board: Option<&'static Board>,
+    programmer: Option<&str>,
+    dry_run: bool,
+) -> Result<(&'static Board, Device), Error> {
+    let target = if let (Some(programmer), Some(port)) = (programmer, selector.port.as_deref()) {
+        if !dry_run && port.to_str().is_some_and(|s| s.eq_ignore_ascii_case("usb")) {
+            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+            let mut candidates = snapshot
+                .into_iter()
+                .filter(|d| d.programmer() == Some(programmer));
+            let exact = candidates.next().ok_or_else(|| Error::new(2,"Select a qualified USB programmer port, for example usb:<bus>:<device> or usb:<serial>"))?;
+            if candidates.next().is_some() {
+                return Err(Error::new(
+                    2,
+                    "Several USB programmers match; select an exact port",
+                ));
+            }
+            exact
+        } else {
+            Device::programmer_port(programmer, port)
+        }
+    } else {
+        let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+        let candidates = if let Some(target) =
+            manual_selection(selector, &snapshot, board).map_err(|e| Error::from_anyhow(3, e))?
+        {
+            vec![target]
+        } else {
+            snapshot
+        };
+        let mut matches = candidates.into_iter().filter(|d| {
+            d.programmer()
+                .is_some_and(|p| programmer.is_none_or(|requested| requested == p))
+        });
+        let target = matches.next().ok_or_else(|| {
+            Error::new(
+                3,
+                "No addressable AVR programmer found. Select --programmer and its exact --port",
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(Error::new(
+                3,
+                "Several AVR programmers match. Select the exact endpoint",
+            ));
+        }
+        target
+    };
+    let board = programmer_profile(
+        board,
+        &target,
+        target.programmer().expect("programmer endpoint"),
+        dry_run,
+    )?;
+    Ok((board, target))
+}
+
+fn programmer_profile(
+    board: Option<&'static Board>,
+    target: &Device,
+    programmer: &str,
+    dry_run: bool,
+) -> Result<&'static Board, Error> {
+    if let Some(board) = board {
+        return Ok(board);
+    }
+    if dry_run {
+        return Err(Error::new(
+            2,
+            "Offline programmer previews require --board; a chip signature needs an active read",
+        ));
+    }
+    flash::programmer_board(target, programmer, &interruptible()?)
+        .map_err(|e| Error::from_anyhow(3, e))
+}
+
 fn extract_command(
     mut args: ExtractArgs,
     options: RunOptions,
     progress: &progress::Bar,
 ) -> Result<Output, Error> {
     let invalid = |e| Error::from_anyhow(2, e);
-    positional_target(Some(&args.target), &mut args.selector, &mut args.board).map_err(invalid)?;
+    if args.programmer.is_some()
+        && args.selector.port.is_none()
+        && boards::get(&args.target).is_err()
+    {
+        args.selector.port = Some(PathBuf::from(&args.target));
+    } else {
+        positional_target(Some(&args.target), &mut args.selector, &mut args.board)
+            .map_err(invalid)?;
+    }
     flash::extract::check_destinations(&args.output, args.manifest.as_deref()).map_err(invalid)?;
     let board = args
         .board
@@ -2556,7 +2784,18 @@ fn extract_command(
         .map(boards::get)
         .transpose()
         .map_err(invalid)?;
-    let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
+    if args.dry_run
+        && !args.selector.is_explicit()
+        && args.probe.is_none()
+        && let Some(board) = board
+    {
+        return preview_operation(flash::planner::Action::Extract, board, None, args.protocol);
+    }
+    let snapshot = if args.programmer.is_some() {
+        Vec::new()
+    } else {
+        devices::scan().map_err(|e| Error::from_anyhow(3, e))?
+    };
     let target = if let Some(probe) = &args.probe {
         if args.selector.is_explicit()
             || args
@@ -2575,7 +2814,13 @@ fn extract_command(
         if args.protocol.is_some_and(|p| p != Protocol::AvrProgrammer) {
             return Err(Error::new(2, "--programmer requires avr-programmer"));
         }
-        Device::explicit_port(args.selector.port.as_deref().expect("clap requires --port"))
+        Device::programmer_port(
+            args.programmer.as_deref().unwrap(),
+            args.selector
+                .port
+                .as_deref()
+                .ok_or_else(|| Error::new(2, "Select the AVR programmer port"))?,
+        )
     } else {
         operation_target(
             &args.selector,
@@ -2586,19 +2831,29 @@ fn extract_command(
         )
         .map_err(|e| Error::from_anyhow(3, e))?
     };
-    let board = board
-        .or_else(|| crate::detection::board(&target))
-        .ok_or_else(|| Error::new(2, "Select the exact extraction board profile"))?;
+    args.programmer = args
+        .programmer
+        .or_else(|| target.programmer().map(str::to_owned));
+    let board = if let Some(programmer) = args.programmer.as_deref() {
+        programmer_profile(board, &target, programmer, args.dry_run)?
+    } else {
+        board
+            .or_else(|| crate::detection::board(&target))
+            .ok_or_else(|| Error::new(2, "Select the exact extraction board profile"))?
+    };
     let requested = args
         .protocol
         .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
         .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer));
-    let protocol = if let Some(protocol) = requested {
-        flash::extract::supports_endpoint(board, &target, protocol).then_some(protocol)
-    } else {
-        flash::extract::transport(board, &target, None)
+    if args.dry_run {
+        return preview_operation(
+            flash::planner::Action::Extract,
+            board,
+            Some(&target),
+            requested,
+        );
     }
-    .ok_or_else(|| {
+    let protocol = flash::extract::transport(board, &target, requested).ok_or_else(|| {
         Error::new(
             3,
             "The selected connection cannot read firmware for this board",

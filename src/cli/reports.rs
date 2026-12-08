@@ -653,6 +653,7 @@ pub(super) fn flash_preview(check: &FlashCheck, concise: bool) -> String {
     let mut rows = vec![
         ("Board", check.board.clone()),
         ("Controller", check.controller.clone()),
+        ("Backend", check.plan.backend.into()),
         ("Protocol", check.protocol.name().to_owned()),
         ("Hardware validation", check.hardware_validation.to_owned()),
         ("Write ranges [start, end)", ranges(&check.write_ranges)),
@@ -692,6 +693,7 @@ pub(super) fn erase_preview(check: &EraseCheck, concise: bool) -> String {
     let mut rows = vec![
         ("Board", check.board.to_owned()),
         ("Protocol", check.protocol.name().to_owned()),
+        ("Backend", check.plan.backend.into()),
         ("Mode", format!("{:?}", check.mode)),
         ("Strategy", check.strategy.to_owned()),
         ("Erase ranges [start, end)", ranges(&check.ranges)),

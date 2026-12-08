@@ -5,6 +5,7 @@ use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub struct FlashCheck {
+    pub plan: super::planner::OperationPlan,
     pub board: String,
     pub controller: String,
     pub protocol: Protocol,
@@ -41,6 +42,7 @@ impl FlashCheck {
             .map(|(_, range)| range)
             .collect();
         Ok(Self {
+            plan: plan.operation_plan(super::planner::Action::Flash),
             board: plan.board.id.clone(),
             controller: controller.id.clone(),
             protocol: plan.protocol,
@@ -48,7 +50,12 @@ impl FlashCheck {
             source_sha256: plan.firmware.source_sha256.clone(),
             write_ranges: plan.firmware.ranges(),
             erase_ranges,
-            checks_pending: if plan.protocol == Protocol::Picoboot {
+            checks_pending: if plan.protocol == Protocol::Bossac {
+                vec![
+                    "BOSSA chip ID, protection state and application window".into(),
+                    "Readback of the complete application window".into(),
+                ]
+            } else if plan.protocol == Protocol::Picoboot {
                 vec![
                     "Selected ROM USB connection and RP family".into(),
                     "Flash capacity uses the selected board profile; no independent capacity query"
@@ -69,7 +76,12 @@ impl FlashCheck {
                     "Preservation reads before partial erase".into(),
                 ]
             },
-            warnings: if plan.protocol == Protocol::AvrProgrammer {
+            warnings: if plan.protocol == Protocol::Bossac {
+                vec![format!(
+                    "Upload replaces the entire {} application (0x{:x}..0x{:x}). The USB bootloader is retained.",
+                    plan.board.mcu, plan.board.flash_start, plan.board.flash_end
+                )]
+            } else if plan.protocol == Protocol::AvrProgrammer {
                 vec!["Chip erase removes the bootloader and may erase EEPROM according to existing fuse settings".into(),
                     "Existing boot and clock fuses remain; an application-only image may require a reviewed fuse configuration to boot".into()]
             } else if plan.protocol == Protocol::Uf2 && plan.board.supports(Protocol::Picoboot) {

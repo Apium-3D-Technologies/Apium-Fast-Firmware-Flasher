@@ -1,4 +1,19 @@
 [[board]]
+id = "arduino-nano-every-muxto"
+name = "Arduino Nano Every (MuxTO USB bridge)"
+mcu = "samd11d14a"
+protocol = "bossac"
+reset = "manual"
+instructions = "Connect the Nano Every in MuxTO BL mode to access the USB bridge application. Use the normal Nano Every port for the ATmega4809 sketch."
+boot_usb = [{ vid = 0x2341, pid = 0x5058 }]
+offset = 4096
+flash_start = 4096
+flash_end = 16384
+elf_machine = 40
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-megaavr/tree/master/firmwares/MuxTO"
+
+[[board]]
 id = "arduino-uno-r3"
 name = "Arduino Uno R3"
 mcu = "atmega328p"
@@ -511,6 +526,9 @@ reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-ser
 id = "adafruit-feather-m0-express"
 name = "Adafruit Feather M0 Express (SAMD21G18A)"
 mcu = "samd21g18a"
+offset = 0x2000
+elf_machine = 40
+erase_application = true
 protocol = "uf2"
 reset = "manual"
 instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume."
@@ -525,6 +543,9 @@ reference = "https://github.com/adafruit/uf2-samdx1/blob/master/boards/feather_m
 id = "adafruit-feather-m4-express"
 name = "Adafruit Feather M4 Express (SAMD51J19A)"
 mcu = "samd51j19a"
+offset = 0x4000
+elf_machine = 40
+erase_application = true
 protocol = "uf2"
 reset = "manual"
 instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume."
@@ -539,6 +560,9 @@ reference = "https://github.com/adafruit/uf2-samdx1/blob/master/boards/feather_m
 id = "adafruit-feather-nrf52840-express"
 name = "Adafruit Feather nRF52840 Express (S140 v6)"
 mcu = "nrf52840"
+offset = 0x26000
+elf_machine = 40
+erase_application = true
 protocol = "uf2"
 reset = "manual"
 instructions = "Double-tap RESET to mount the Feather UF2 bootloader volume. Use an application linked for S140 v6 at 0x26000."
@@ -692,6 +716,7 @@ id = "atmega328p"
 name = "ATMEGA328P (external programmer, full flash)"
 mcu = "atmega328p"
 protocol = "avr-programmer"
+erase_default = "full"
 reset = "manual"
 instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
 baud = [115200]
@@ -707,6 +732,7 @@ id = "atmega168"
 name = "ATMEGA168 (external programmer, full flash)"
 mcu = "atmega168"
 protocol = "avr-programmer"
+erase_default = "full"
 reset = "manual"
 instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
 baud = [115200]
@@ -722,6 +748,7 @@ id = "atmega4809"
 name = "ATMEGA4809 (external programmer, full flash)"
 mcu = "atmega4809"
 protocol = "avr-programmer"
+erase_default = "full"
 reset = "manual"
 instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
 baud = [115200]
@@ -737,6 +764,7 @@ id = "atmega2560"
 name = "ATMEGA2560 (external programmer, full flash)"
 mcu = "atmega2560"
 protocol = "avr-programmer"
+erase_default = "full"
 reset = "manual"
 instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
 baud = [115200]
@@ -752,6 +780,7 @@ id = "atmega32u4"
 name = "ATMEGA32U4 (external programmer, full flash)"
 mcu = "atmega32u4"
 protocol = "avr-programmer"
+erase_default = "full"
 reset = "manual"
 instructions = "Connect a compatible ISP, UPDI, or JTAG programmer. Full-chip erase removes an existing bootloader."
 baud = [115200]
@@ -761,6 +790,89 @@ flash_end = 32768
 elf_machine = 83
 chip_erase = true
 reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "nrf52832-swd"
+name = "NRF52832 (SWD, full flash)"
+mcu = "nrf52832"
+protocol = "swd"
+reset = "manual"
+instructions = "Select the connected SWD probe. This full-chip profile includes any flash bootloader or radio stack."
+offset = 0
+flash_start = 0
+flash_end = 524288
+elf_machine = 40
+erase_default = "full"
+reference = "https://github.com/probe-rs/probe-rs/tree/master/probe-rs/targets"
+
+[[board]]
+id = "nrf52833-swd"
+name = "NRF52833 (SWD, full flash)"
+mcu = "nrf52833"
+protocol = "swd"
+reset = "manual"
+instructions = "Select the connected SWD probe. This full-chip profile includes any flash bootloader or radio stack."
+offset = 0
+flash_start = 0
+flash_end = 524288
+elf_machine = 40
+erase_default = "full"
+reference = "https://github.com/probe-rs/probe-rs/tree/master/probe-rs/targets"
+
+[[board]]
+id = "nrf52840-swd"
+name = "NRF52840 (SWD, full flash)"
+mcu = "nrf52840"
+protocol = "swd"
+reset = "manual"
+instructions = "Select the connected SWD probe. This full-chip profile includes any flash bootloader or radio stack."
+offset = 0
+flash_start = 0
+flash_end = 1048576
+elf_machine = 40
+erase_default = "full"
+reference = "https://github.com/probe-rs/probe-rs/tree/master/probe-rs/targets"
+
+[[board]]
+id = "samd21g18a-swd"
+name = "SAMD21G18A (SWD, full flash)"
+mcu = "samd21g18a"
+protocol = "swd"
+reset = "manual"
+instructions = "Select the connected SWD probe. This full-chip profile includes any flash bootloader or radio stack."
+offset = 0
+flash_start = 0
+flash_end = 262144
+elf_machine = 40
+erase_default = "full"
+reference = "https://github.com/probe-rs/probe-rs/tree/master/probe-rs/targets"
+
+[[board]]
+id = "samd51j19a-swd"
+name = "SAMD51J19A (SWD, full flash)"
+mcu = "samd51j19a"
+protocol = "swd"
+reset = "manual"
+instructions = "Select the connected SWD probe. This full-chip profile includes any flash bootloader or radio stack."
+offset = 0
+flash_start = 0
+flash_end = 524288
+elf_machine = 40
+erase_default = "full"
+reference = "https://github.com/probe-rs/probe-rs/tree/master/probe-rs/targets"
+
+[[board]]
+id = "arduino-nano-every-muxto-bootloader"
+name = "Arduino Nano Every (MuxTO bootloader, SWD)"
+mcu = "samd11d14a"
+protocol = "swd"
+reset = "manual"
+instructions = "Connect SWD to the Nano Every bridge and select this profile to access only its 4 KiB bootloader. Existing boot protection must permit writes."
+offset = 0
+flash_start = 0
+flash_end = 4096
+elf_machine = 40
+reference = "https://github.com/arduino/ArduinoCore-megaavr/tree/master/firmwares/MuxTO"
 
 [[board]]
 id = "esp32-c2"
@@ -789,3 +901,105 @@ flash_end = 0x02000000
 chip_erase = true
 erase_default = "full"
 reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "stm32f405rg"
+name = "STM32F405RG (full flash)"
+mcu = "stm32f405rg"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag", "stm32-dfu"]
+reset = "manual"
+instructions = "Select the exact MCU and flash layout. Connect its debug probe or enter the factory ROM bootloader."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 0x08100000
+chip_id = 0x413
+elf_machine = 40
+chip_erase = true
+erase_application = true
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+reference = "https://www.st.com/resource/en/reference_manual/rm0090-stm32f405415-stm32f407417-stm32f427437-and-stm32f429439-advanced-armbased-32bit-mcus-stmicroelectronics.pdf"
+
+[[board]]
+id = "stm32f407vg"
+name = "STM32F407VG (full flash)"
+mcu = "stm32f407vg"
+protocol = "stm32-uart"
+protocols = ["swd", "jtag", "stm32-dfu"]
+reset = "manual"
+instructions = "Select the exact MCU and flash layout. Connect its debug probe or enter the factory ROM bootloader."
+baud = [115200]
+offset = 0x08000000
+flash_start = 0x08000000
+flash_end = 0x08100000
+chip_id = 0x413
+elf_machine = 40
+chip_erase = true
+erase_application = true
+boot_usb = [{ vid = 0x0483, pid = 0xdf11 }]
+reference = "https://www.st.com/resource/en/reference_manual/rm0090-stm32f405415-stm32f407417-stm32f427437-and-stm32f429439-advanced-armbased-32bit-mcus-stmicroelectronics.pdf"
+
+[[board]]
+id = "arduino-nano-33-iot"
+name = "Arduino Nano 33 IoT"
+mcu = "samd21g18a"
+protocol = "bossac"
+reset = "touch1200"
+instructions = "Connect Native USB. Double-tap RESET to enter the Arduino SAMD21 bootloader manually."
+usb = [{ vid = 0x2341, pid = 0x8057 }]
+boot_usb = [{ vid = 0x2341, pid = 0x0057 }]
+offset = 8192
+flash_start = 8192
+flash_end = 262144
+elf_machine = 40
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-samd/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-zero-native"
+name = "Arduino Zero (Native USB)"
+mcu = "samd21g18a"
+protocol = "bossac"
+reset = "touch1200"
+instructions = "Connect Native USB. Double-tap RESET to enter the Arduino SAMD21 bootloader manually."
+usb = [{ vid = 0x2341, pid = 0x804d }]
+boot_usb = [{ vid = 0x2341, pid = 0x004d }]
+offset = 8192
+flash_start = 8192
+flash_end = 262144
+elf_machine = 40
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-samd/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-mkr-zero"
+name = "Arduino MKR Zero"
+mcu = "samd21g18a"
+protocol = "bossac"
+reset = "touch1200"
+instructions = "Connect Native USB. Double-tap RESET to enter the Arduino SAMD21 bootloader manually."
+usb = [{ vid = 0x2341, pid = 0x804f }]
+boot_usb = [{ vid = 0x2341, pid = 0x004f }]
+offset = 8192
+flash_start = 8192
+flash_end = 262144
+elf_machine = 40
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-samd/blob/master/boards.txt"
+
+[[board]]
+id = "arduino-mkr-wifi-1010"
+name = "Arduino MKR WiFi 1010"
+mcu = "samd21g18a"
+protocol = "bossac"
+reset = "touch1200"
+instructions = "Connect Native USB. Double-tap RESET to enter the Arduino SAMD21 bootloader manually."
+usb = [{ vid = 0x2341, pid = 0x8054 }]
+boot_usb = [{ vid = 0x2341, pid = 0x0054 }]
+offset = 8192
+flash_start = 8192
+flash_end = 262144
+elf_machine = 40
+erase_application = true
+reference = "https://github.com/arduino/ArduinoCore-samd/blob/master/boards.txt"

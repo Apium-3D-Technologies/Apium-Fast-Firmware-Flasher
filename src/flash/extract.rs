@@ -30,12 +30,15 @@ pub(crate) fn transport(
     device: &Device,
     requested: Option<Protocol>,
 ) -> Option<Protocol> {
-    let selected = crate::detection::transport(board, Some(device), requested);
-    [selected, board.protocol]
-        .into_iter()
-        .chain(board.protocols.iter().copied())
-        .chain([Protocol::Swd])
-        .find(|&protocol| supports_endpoint(board, device, protocol))
+    planner::OperationPlan::resolve(
+        planner::Action::Extract,
+        board,
+        Some(device),
+        requested,
+        EraseMode::Application,
+    )
+    .ok()
+    .map(|plan| plan.protocol)
 }
 
 pub(crate) struct Plan {
@@ -153,7 +156,9 @@ pub(crate) fn execute(
         .context("Could not create a temporary manifest file")?;
     let _lock = lock_target(&target, protocol)?;
     job.emit(Stage::Connecting, "Checking the selected controller", None);
-    let mut target = if target.id.starts_with("programmer:") {
+    let mut target = if (target.programmer().is_some() && target.vid.is_none())
+        || (protocol == Protocol::AvrProgrammer && target.id.starts_with("explicit:"))
+    {
         target
     } else {
         target.revalidate(&devices::scan()?)?
@@ -189,6 +194,7 @@ pub(crate) fn execute(
             Protocol::ArduinoDfu => dfu::extract_arduino(board, target, job),
             Protocol::Swd | Protocol::Jtag => probe::extract(board, target, protocol, job),
             Protocol::Picoboot => pico::extract(board, target, job),
+            Protocol::Bossac => bossac::extract(board, target, job),
             Protocol::SamBa => sam::extract(board, target, job),
             Protocol::Esp => esp::extract(board, target, baud, job),
             Protocol::Avr109

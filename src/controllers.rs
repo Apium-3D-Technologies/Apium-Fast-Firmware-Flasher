@@ -12,6 +12,8 @@ pub struct Controller {
     pub flash_size: u32,
     pub alignment: u32,
     pub chip_id: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avr_signature: Option<String>,
     pub probe_target: Option<String>,
     pub ram_start: Option<u32>,
     pub ram_size: Option<u32>,
@@ -46,6 +48,10 @@ static DATABASE: LazyLock<Database> = LazyLock::new(|| {
     }
     db
 });
+
+pub(crate) fn all() -> &'static [Controller] {
+    &DATABASE.controller
+}
 
 pub fn get(id: &str) -> Result<&'static Controller> {
     DATABASE

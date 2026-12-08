@@ -12,6 +12,29 @@ pub struct IdentityReport {
     pub board_candidates: Vec<String>,
 }
 
+pub(crate) fn programmer_board(
+    target: &Device,
+    programmer: &str,
+    cancel: &Cancel,
+) -> Result<&'static Board> {
+    let report = inspect(
+        target.clone(),
+        None,
+        Some(Protocol::AvrProgrammer),
+        true,
+        Some(programmer),
+        cancel,
+        |_| {},
+    )?;
+    let [id] = report.board_candidates.as_slice() else {
+        bail!(
+            "No unique full-flash AVR profile for signature {:?}; specify --board",
+            report.silicon_id
+        )
+    };
+    crate::boards::get(id)
+}
+
 /// Inspect the selected attachment. Never runs erase, unprotect, or an erase-triggering
 /// boot transition. Opening serial or using a debug probe needs disturbance consent.
 pub fn inspect(
@@ -23,6 +46,8 @@ pub fn inspect(
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<IdentityReport> {
+    let detected_programmer = target.programmer().map(str::to_owned);
+    let programmer = programmer.or(detected_programmer.as_deref());
     let board = board.or_else(|| crate::detection::board(&target));
     let protocol = protocol
         .or_else(|| programmer.map(|_| Protocol::AvrProgrammer))
@@ -33,6 +58,7 @@ pub fn inspect(
         .context("Choose the board or transport for this connection; an adapter alone does not identify its MCU")?;
     ensure!(
         allow_reset
+            || (protocol == Protocol::Bossac && target.boot_ready(protocol))
             || matches!(
                 protocol,
                 Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
@@ -49,7 +75,9 @@ pub fn inspect(
     };
     job.check()?;
     let _lock = lock_target(&target, protocol)?;
-    let mut target = if target.id.starts_with("explicit:") {
+    let mut target = if target.id.starts_with("explicit:")
+        || (target.programmer().is_some() && target.vid.is_none())
+    {
         target
     } else {
         target.revalidate(&devices::scan()?)?
@@ -125,8 +153,13 @@ pub fn inspect(
             report.flash_capacity = capacity;
         }
         Protocol::Swd | Protocol::Jtag => {
-            let (id, capacity) = super::probe::inspect(board, &target, protocol)?;
-            stm_id = Some(id);
+            let (id, capacity, controller) = super::probe::inspect(board, &target, protocol)?;
+            if let Some(controller) = controller {
+                report.controller_candidates.push(controller);
+                report.silicon_id = Some(format!("0x{id:08x}"));
+            } else {
+                stm_id = Some(id.try_into()?);
+            }
             report.flash_capacity = Some(capacity);
         }
         Protocol::Stm32Dfu => {
@@ -159,6 +192,12 @@ pub fn inspect(
         Protocol::Picoboot | Protocol::Uf2 => bail!(
             "Enter BOOTSEL for ROM identification. Use the board's BOOTSEL button during reconnect."
         ),
+        Protocol::Bossac => {
+            let board = board.context("Select the SAMD USB board profile")?;
+            report.silicon_id = Some(super::bossac::connect(board, &target, &mut job)?.chip);
+            report.flash_capacity = Some(board.controller().flash_size);
+            report.controller_candidates.push(board.mcu.clone());
+        }
         Protocol::SamBa => {
             let chip = if target.boot_ready(Protocol::SamBa) {
                 super::sam::inspect(&target, true)?
@@ -199,9 +238,17 @@ pub fn inspect(
         | Protocol::Stk500v1
         | Protocol::Stk500v2
         | Protocol::AvrProgrammer => {
-            let board = board
-                .context("Choose an AVR board profile before probing its serial bootloader")?;
-            let signature = super::avr::inspect(board, &target, protocol, programmer, &mut job)?;
+            let signature = if protocol == Protocol::AvrProgrammer && board.is_none() {
+                super::avr::external_signature(
+                    &target,
+                    programmer.context("Select an AVR programmer")?,
+                    &mut job,
+                )?
+            } else {
+                let board = board
+                    .context("Choose an AVR board profile before probing its serial bootloader")?;
+                super::avr::inspect(board, &target, protocol, programmer, None, &mut job)?
+            };
             if !matches!(protocol, Protocol::AvrProgrammer | Protocol::Jtag2Updi) {
                 report.source = "bootloader_signature";
             }
@@ -245,7 +292,8 @@ pub fn inspect(
             {
                 report.controller_candidates.push(c.id.clone());
             }
-            if candidate.supports(protocol)
+            if (protocol != Protocol::AvrProgrammer || candidate.protocol == protocol)
+                && candidate.supports(protocol)
                 && (target.board_candidates.is_empty()
                     || target.board_candidates.contains(&candidate.id))
             {

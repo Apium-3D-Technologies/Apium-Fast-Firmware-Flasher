@@ -138,6 +138,13 @@ pub(super) fn flash_target(
     };
     let profile = if let Some(board) = explicit {
         board
+    } else if let Some(programmer) = selected.programmer() {
+        ensure!(!args.dry_run, "Offline programmer previews require --board");
+        flash::programmer_board(
+            &selected,
+            programmer,
+            &interruptible().map_err(|e| anyhow!(e.message))?,
+        )?
     } else if let Some(board) = crate::detection::board(&selected) {
         board
     } else if let Some(source) = source.as_ref().filter(|_| !args.dry_run) {
@@ -161,9 +168,66 @@ pub(super) fn flash_target(
     Ok((profile, Some(selected)))
 }
 
+pub(super) fn probe_target(
+    selector: &Selector,
+    probe: Option<&str>,
+    board: Option<&'static Board>,
+    protocol: Protocol,
+    dry_run: bool,
+    options: RunOptions,
+) -> Result<(&'static Board, Option<Device>)> {
+    if let Some(board) = board
+        && !selector.is_explicit()
+        && probe.is_none()
+    {
+        return Ok((board, None));
+    }
+    let devices = devices::scan()?;
+    let target = if let Some(probe) = probe {
+        devices::by_id(&devices, &format!("probe:{probe}"))?.clone()
+    } else if let Some(selected) = manual_selection(selector, &devices, board)? {
+        selected
+    } else {
+        let mut probes = devices.into_iter().filter(|d| d.id.starts_with("probe:"));
+        let selected = probes.next().context("Connect a debug probe")?;
+        ensure!(
+            probes.next().is_none(),
+            "Several debug probes match. Select one with --probe"
+        );
+        selected
+    };
+    ensure!(
+        target.id.starts_with("probe:"),
+        "Select a debug probe for SWD or JTAG"
+    );
+    let board = if let Some(board) = board {
+        board
+    } else {
+        ensure!(!dry_run, "A passive probe preview requires --board");
+        let cancel = interruptible().map_err(|e| anyhow!(e.message))?;
+        let identity = flash::inspect(
+            target.clone(),
+            None,
+            Some(protocol),
+            true,
+            None,
+            &cancel,
+            |_| {},
+        )?;
+        pick_profile(&target, &identity.board_candidates, options, false)?
+    };
+    Ok((board, Some(target)))
+}
+
 fn active_identity(target: &Device, hint: Option<&str>) -> Result<flash::IdentityReport> {
     let cancel = interruptible().map_err(|error| anyhow!(error.message))?;
-    if target.boot_ready(Protocol::Picoboot) || target.boot_protocol == Some(Protocol::SamBa) {
+    if target.id.starts_with("probe:")
+        || target.boot_ready(Protocol::Picoboot)
+        || matches!(
+            target.boot_protocol,
+            Some(Protocol::SamBa | Protocol::Bossac | Protocol::Stm32Dfu)
+        )
+    {
         return flash::inspect(
             target.clone(),
             None,

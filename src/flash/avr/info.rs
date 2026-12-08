@@ -67,7 +67,7 @@ pub(in crate::flash) fn mcu_info(
     Ok(())
 }
 
-fn validate_programmer_port(programmer: &str, port: &str) -> Result<()> {
+pub(super) fn validate_programmer_port(programmer: &str, port: &str) -> Result<()> {
     let instruction =
         "Select an exact USB programmer, e.g. usb:<serial> or usb:<bus>:<device> where supported";
     ensure!(!port.eq_ignore_ascii_case("usb"), "{instruction}");
@@ -368,6 +368,51 @@ fn stk500v2_info(
     Ok(())
 }
 
+fn info_fields(helper: &Helper, part: &str) -> Result<Vec<(&'static str, &'static str, usize)>> {
+    let output = helper
+        .command()
+        .args(["-p", &format!("{part}/S")])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "The AVRDUDE catalog could not resolve {part}"
+    );
+    let catalog = [output.stdout, output.stderr].concat();
+    let mut fields = Vec::new();
+    let mut memory = None;
+    for line in String::from_utf8_lossy(&catalog).lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("memory ") {
+            memory = name.split('"').nth(1).and_then(|name| {
+                [
+                    ("fuses", "fuses"),
+                    ("low_fuse", "lfuse"),
+                    ("high_fuse", "hfuse"),
+                    ("extended_fuse", "efuse"),
+                    ("lock_bits", "lock"),
+                    ("serial_number", "sernum"),
+                    ("factory_calibration", "calibration"),
+                    ("oscillator_calibration_16mhz", "osccal16"),
+                    ("oscillator_calibration_20mhz", "osccal20"),
+                    ("temperature_calibration", "tempsense"),
+                ]
+                .into_iter()
+                .find(|&(_, mem)| mem == name)
+            });
+        } else if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "size"
+            && let Some((field, name)) = memory.take()
+        {
+            let value = value.split(';').next().unwrap_or_default().trim();
+            let size = match value.strip_prefix("0x") {
+                Some(hex) => usize::from_str_radix(hex, 16)?,
+                None => value.parse()?,
+            };
+            fields.push((field, name, size));
+        }
+    }
+    Ok(fields)
+}
+
 fn programmer_info(
     board: &crate::boards::Board,
     port: &std::path::Path,
@@ -377,38 +422,21 @@ fn programmer_info(
     report: &mut Report,
 ) -> Result<()> {
     const SOURCE: &str = "avr_programmer_read";
-    let fields: &[(&str, &str, usize)] = if board.mcu == "atmega4809" {
-        &[
-            ("fuses", "fuses", 10),
-            ("lock_bits", "lock", 1),
-            ("serial_number", "sernum", 10),
-            ("oscillator_calibration_16mhz", "osccal16", 2),
-            ("oscillator_calibration_20mhz", "osccal20", 2),
-            ("temperature_calibration", "tempsense", 2),
-        ]
-    } else {
+    let fields = info_fields(helper, &board.mcu)?;
+    if !fields.iter().any(|&(key, _, _)| key == "serial_number") {
         report.missing(
             "serial_number",
-            "The selected classic AVR part has no factory serial memory in AVRDUDE",
+            "AVRDUDE does not list a factory serial memory for this part",
         );
-        &[
-            ("low_fuse", "lfuse", 1),
-            ("high_fuse", "hfuse", 1),
-            ("extended_fuse", "efuse", 1),
-            ("lock_bits", "lock", 1),
-            ("factory_calibration", "calibration", 1),
-        ]
-    };
-    let baud = board.baud[0].to_string();
+    }
+    let baud = (programmer == "nanoevery").then(|| board.baud[0]);
     let mut command = helper.command();
-    command
-        .args(["-c", programmer, "-p", &board.mcu, "-b", &baud, "-P"])
-        .arg(port)
-        .args(["-n", "-D", "-v", "-F", "-U", "signature:r:signature.bin:r"]);
+    select_part(&mut command, &board.mcu, programmer, port, baud);
+    command.args(["-n", "-D", "-v", "-F", "-U", "signature:r:signature.bin:r"]);
     // The Nano Every bridge leaves programming mode when AVRDUDE disconnects.
     // Keep all reads in one session and report profile-specific data only after
     // checking the observed signature. -n and -D keep the entire session read-only.
-    for &(_, memory, _) in fields {
+    for &(_, memory, _) in &fields {
         command.args(["-U", &format!("{memory}:r:{memory}.bin:r")]);
     }
     let detail = run_read(&mut command, job);
@@ -431,7 +459,7 @@ fn programmer_info(
         version.context("The programmer did not report a protocol or firmware version"),
     );
     if detected != Some(board.mcu.as_str()) {
-        for &(key, _, _) in fields {
+        for &(key, _, _) in &fields {
             report.missing(
                 key,
                 "The observed signature did not match the selected AVR profile",
@@ -439,7 +467,7 @@ fn programmer_info(
         }
         return Ok(());
     }
-    for &(key, memory, size) in fields {
+    for &(key, memory, size) in &fields {
         let reading = fs::read(helper.directory.path().join(format!("{memory}.bin")))
             .map_err(|error| match &detail {
                 Ok(_) => anyhow::Error::new(error)
@@ -561,6 +589,16 @@ mod tests {
                     "serial_number",
                     "oscillator_calibration_16mhz",
                     "oscillator_calibration_20mhz",
+                    "temperature_calibration",
+                ][..],
+            ),
+            (
+                "avr128da48",
+                "1e9708",
+                &[
+                    "fuses",
+                    "lock_bits",
+                    "serial_number",
                     "temperature_calibration",
                 ][..],
             ),

@@ -1,5 +1,17 @@
 [[controller]]
+id = "samd11d14a"
+probe_target = "ATSAMD11D14AM"
+architecture = "arm"
+flash_start = 0
+flash_size = 16384
+ram_start = 536870912
+ram_size = 4096
+alignment = 1
+erase_size = 256
+
+[[controller]]
 id = "atmega328p"
+avr_signature = "1e950f"
 flash_start = 0
 flash_size = 32768
 architecture = "avr"
@@ -8,6 +20,7 @@ erase_size = 128
 
 [[controller]]
 id = "atmega168"
+avr_signature = "1e9406"
 flash_start = 0
 flash_size = 16384
 architecture = "avr"
@@ -16,6 +29,7 @@ erase_size = 128
 
 [[controller]]
 id = "atmega4809"
+avr_signature = "1e9651"
 flash_start = 0
 flash_size = 49152
 architecture = "avr"
@@ -24,6 +38,7 @@ erase_size = 128
 
 [[controller]]
 id = "atmega2560"
+avr_signature = "1e9801"
 flash_start = 0
 flash_size = 262144
 architecture = "avr"
@@ -174,6 +189,7 @@ erase_sizes = [16384, 16384, 16384, 16384, 65536, 131072, 131072, 131072]
 
 [[controller]]
 id = "atmega32u4"
+avr_signature = "1e9587"
 flash_start = 0
 flash_size = 32768
 architecture = "avr"
@@ -253,6 +269,7 @@ erase_size = 4096
 
 [[controller]]
 id = "samd21g18a"
+probe_target = "ATSAMD21G18A"
 flash_start = 0
 flash_size = 0x40000
 architecture = "arm"
@@ -263,6 +280,7 @@ ram_size = 0x8000
 
 [[controller]]
 id = "samd51j19a"
+probe_target = "ATSAMD51J19A"
 flash_start = 0
 flash_size = 0x80000
 architecture = "arm"
@@ -273,6 +291,7 @@ ram_size = 0x30000
 
 [[controller]]
 id = "nrf52840"
+probe_target = "nRF52840_xxAA"
 flash_start = 0
 flash_size = 0x100000
 architecture = "arm"
@@ -280,6 +299,514 @@ alignment = 256
 erase_size = 4096
 ram_start = 0x20000000
 ram_size = 0x40000
+
+[[controller]]
+id = "attiny13a"
+avr_signature = "1e9007"
+architecture = "avr"
+flash_start = 0
+flash_size = 1024
+alignment = 1
+erase_size = 32
+
+[[controller]]
+id = "attiny24"
+avr_signature = "1e910b"
+architecture = "avr"
+flash_start = 0
+flash_size = 2048
+alignment = 1
+erase_size = 32
+
+[[controller]]
+id = "attiny44"
+avr_signature = "1e9207"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny84"
+avr_signature = "1e930c"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny25"
+avr_signature = "1e9108"
+architecture = "avr"
+flash_start = 0
+flash_size = 2048
+alignment = 1
+erase_size = 32
+
+[[controller]]
+id = "attiny45"
+avr_signature = "1e9206"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny85"
+avr_signature = "1e930b"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny2313"
+avr_signature = "1e910a"
+architecture = "avr"
+flash_start = 0
+flash_size = 2048
+alignment = 1
+erase_size = 32
+
+[[controller]]
+id = "attiny4313"
+avr_signature = "1e920d"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny402"
+avr_signature = "1e9227"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny412"
+avr_signature = "1e9223"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny404"
+avr_signature = "1e9226"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny414"
+avr_signature = "1e9222"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny804"
+avr_signature = "1e9325"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny814"
+avr_signature = "1e9322"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny816"
+avr_signature = "1e9321"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny817"
+avr_signature = "1e9320"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny824"
+avr_signature = "1e9329"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny826"
+avr_signature = "1e9328"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1604"
+avr_signature = "1e9425"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1606"
+avr_signature = "1e9424"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1607"
+avr_signature = "1e9423"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1614"
+avr_signature = "1e9422"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1616"
+avr_signature = "1e9421"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1617"
+avr_signature = "1e9420"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1624"
+avr_signature = "1e942a"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1626"
+avr_signature = "1e9429"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny1627"
+avr_signature = "1e9428"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "attiny3216"
+avr_signature = "1e9521"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "attiny3217"
+avr_signature = "1e9522"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "attiny3224"
+avr_signature = "1e9528"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "attiny3226"
+avr_signature = "1e9527"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "attiny3227"
+avr_signature = "1e9526"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega8"
+avr_signature = "1e9307"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "atmega16"
+avr_signature = "1e9403"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega32"
+avr_signature = "1e9502"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega48p"
+avr_signature = "1e920a"
+architecture = "avr"
+flash_start = 0
+flash_size = 4096
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "atmega88p"
+avr_signature = "1e930f"
+architecture = "avr"
+flash_start = 0
+flash_size = 8192
+alignment = 1
+erase_size = 64
+
+[[controller]]
+id = "atmega168p"
+avr_signature = "1e940b"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega328"
+avr_signature = "1e9514"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega328pb"
+avr_signature = "1e9516"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega128"
+avr_signature = "1e9702"
+architecture = "avr"
+flash_start = 0
+flash_size = 131072
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "atmega1284p"
+avr_signature = "1e9705"
+architecture = "avr"
+flash_start = 0
+flash_size = 131072
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "atmega644p"
+avr_signature = "1e960a"
+architecture = "avr"
+flash_start = 0
+flash_size = 65536
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "atmega1280"
+avr_signature = "1e9703"
+architecture = "avr"
+flash_start = 0
+flash_size = 131072
+alignment = 1
+erase_size = 256
+
+[[controller]]
+id = "atmega16u2"
+avr_signature = "1e9489"
+architecture = "avr"
+flash_start = 0
+flash_size = 16384
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega3208"
+avr_signature = "1e9530"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega3209"
+avr_signature = "1e9531"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "atmega4808"
+avr_signature = "1e9650"
+architecture = "avr"
+flash_start = 0
+flash_size = 49152
+alignment = 1
+erase_size = 128
+
+[[controller]]
+id = "avr32da28"
+avr_signature = "1e9534"
+architecture = "avr"
+flash_start = 0
+flash_size = 32768
+alignment = 1
+erase_size = 512
+
+[[controller]]
+id = "avr64da32"
+avr_signature = "1e9614"
+architecture = "avr"
+flash_start = 0
+flash_size = 65536
+alignment = 1
+erase_size = 512
+
+[[controller]]
+id = "avr128da48"
+avr_signature = "1e9708"
+architecture = "avr"
+flash_start = 0
+flash_size = 131072
+alignment = 1
+erase_size = 512
+
+[[controller]]
+id = "avr64db32"
+avr_signature = "1e9618"
+architecture = "avr"
+flash_start = 0
+flash_size = 65536
+alignment = 1
+erase_size = 512
+
+[[controller]]
+id = "avr128db48"
+avr_signature = "1e970c"
+architecture = "avr"
+flash_start = 0
+flash_size = 131072
+alignment = 1
+erase_size = 512
+
+[[controller]]
+id = "nrf52832"
+probe_target = "nRF52832_xxAA"
+architecture = "arm"
+flash_start = 0
+flash_size = 524288
+alignment = 4
+erase_size = 4096
+ram_start = 536870912
+ram_size = 65536
+
+[[controller]]
+id = "nrf52833"
+probe_target = "nRF52833_xxAA"
+architecture = "arm"
+flash_start = 0
+flash_size = 524288
+alignment = 4
+erase_size = 4096
+ram_start = 536870912
+ram_size = 131072
 
 [[controller]]
 id = "esp32c2"
@@ -296,3 +823,27 @@ flash_size = 33554432
 architecture = "esp"
 alignment = 4
 erase_size = 4096
+
+[[controller]]
+id = "stm32f405rg"
+flash_start = 0x08000000
+flash_size = 1048576
+architecture = "arm"
+alignment = 4
+chip_id = 0x413
+erase_sizes = [16384,16384,16384,16384,65536,131072,131072,131072,131072,131072,131072,131072]
+probe_target = "STM32F405RGTx"
+ram_start = 536870912
+ram_size = 131072
+
+[[controller]]
+id = "stm32f407vg"
+flash_start = 0x08000000
+flash_size = 1048576
+architecture = "arm"
+alignment = 4
+chip_id = 0x413
+erase_sizes = [16384,16384,16384,16384,65536,131072,131072,131072,131072,131072,131072,131072]
+probe_target = "STM32F407VGTx"
+ram_start = 536870912
+ram_size = 131072

@@ -51,14 +51,34 @@ pub fn list() -> Vec<ProbeInfo> {
         .collect()
 }
 
+mod silicon;
+pub(super) use silicon::family_controller;
+
+fn detected_family(target_name: &str) -> Option<&'static Board> {
+    crate::boards::all().iter().find(|board| {
+        family_controller(board)
+            && (board.controller().probe_target.as_deref() == Some(target_name)
+                || (target_name == "ATSAMD11D14AS" && board.mcu == "samd11d14a"))
+    })
+}
+
 pub(super) fn inspect(
-    board: Option<&crate::boards::Board>,
+    board: Option<&Board>,
     target: &Device,
     protocol: Protocol,
-) -> Result<(u16, u32)> {
+) -> Result<(u32, u32, Option<String>)> {
     let mut session = inspection_session(board, target, protocol)?;
+    let family = board
+        .filter(|b| family_controller(b))
+        .or_else(|| detected_family(&session.target().name));
     let mut core = session.core(0)?;
-    read_identity(&mut core, board)
+    if let Some(board) = family {
+        let chip = silicon::identify(&mut core, board)?;
+        Ok((chip.id, chip.capacity, Some(board.mcu.clone())))
+    } else {
+        let (id, capacity) = read_identity(&mut core, board)?;
+        Ok((u32::from(id), capacity, None))
+    }
 }
 
 fn read_identity(core: &mut impl MemoryInterface, board: Option<&Board>) -> Result<(u16, u32)> {
@@ -105,11 +125,7 @@ pub(super) fn extract(
         if due {
             super::sam::read_chip_registers(|address| Ok(core.read_word_32(u64::from(address))?))?;
         } else {
-            let (_, capacity) = read_identity(&mut core, Some(board))?;
-            ensure!(
-                capacity == board.controller().flash_size,
-                "Detected flash capacity does not match the selected profile"
-            );
+            silicon::identify(&mut core, board)?;
         }
         super::extract::read_range(
             board.flash_start..board.flash_end,
@@ -137,8 +153,8 @@ fn inspection_session(
         .context("Could not identify the debug target. Check wiring or specify --board.")?;
     let target_name = &session.target().name;
     ensure!(
-        target_name.starts_with("STM32"),
-        "Debug probe identified {target_name}, outside FFF's STM32 probe profiles"
+        target_name.starts_with("STM32") || detected_family(target_name).is_some(),
+        "Debug probe identified {target_name}, outside the selected debug profiles"
     );
     Ok(session)
 }
@@ -177,8 +193,23 @@ pub(super) fn mcu_info(
     report: &mut Report,
 ) -> Result<()> {
     let mut session = inspection_session(board, target, protocol)?;
+    let family = board
+        .filter(|b| family_controller(b))
+        .or_else(|| detected_family(&session.target().name));
     let mut core = session.core(0)?;
     job.check()?;
+    if let Some(board) = family {
+        let chip = silicon::identify(&mut core, board)?;
+        report.add("device_id", "chip_register", format!("0x{:08x}", chip.id));
+        report.add("controller", "chip_register", &board.mcu);
+        report.add("flash_bytes", "chip_register", chip.capacity);
+        report.add(
+            "unique_id",
+            "chip_register",
+            crate::checksum::hex(&chip.uid(&mut core)?),
+        );
+        return Ok(());
+    }
     let word = core.read_word_32(u64::from(debug_address(board)))?;
     let identity = (word & 0xfff) as u16;
     ensure!(
@@ -214,11 +245,7 @@ pub(super) fn reset(board: &crate::boards::Board, target: &Device) -> Result<()>
     probe.select_protocol(WireProtocol::Swd)?;
     let mut session = probe.attach(chip, Permissions::default())?;
     let mut core = session.core(0)?;
-    let (_, capacity) = read_identity(&mut core, Some(board))?;
-    ensure!(
-        capacity == board.controller().flash_size,
-        "Detected flash capacity does not match the selected profile"
-    );
+    silicon::identify(&mut core, board)?;
     let controller = board.controller();
     let mut vectors = [0; 8];
     core.read_8(u64::from(controller.flash_start), &mut vectors)?;
@@ -310,17 +337,17 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         }
     };
     let mut core = session.core(0)?;
+    let silicon = silicon::identify(&mut core, plan.board)?;
+    if plan.board.id == "arduino-nano-every-muxto-bootloader" {
+        ensure!(
+            core.read_word_32(0x00804000)? & 7 == 7,
+            "SAMD11 BOOTPROT protects the bootloader; write refused"
+        );
+    }
     core.halt(Duration::from_secs(2))?;
-    let (identity, capacity) = read_identity(&mut core, Some(plan.board))?;
-    ensure!(
-        capacity == controller.flash_size,
-        "Detected flash capacity {capacity} does not match the selected controller"
-    );
-    let (_, uid_address) =
-        mcu_info::stm32_factory_addresses(identity).context("Unknown STM32 device UID register")?;
-    let uid_address = u64::from(uid_address);
-    let mut uid = [0; 12];
-    core.read_8(uid_address, &mut uid)?;
+    let identity = silicon.id;
+    let capacity = silicon.capacity;
+    let uid = silicon.uid(&mut core)?;
     let uid_text = uid
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -329,20 +356,20 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     recovery_identity.extend(capacity.to_le_bytes());
     job.confirm_identity("probe-identity", &recovery_identity)?;
     job.evidence.chip_identity = Some(format!(
-        "STM32 0x{identity:03x}, {capacity} bytes, UID {uid_text}"
+        "{} 0x{identity:x}, {capacity} bytes, UID {uid_text}",
+        plan.board.mcu
     ));
     if plan.erase_only.is_some() {
         drop(core);
         let sectors = plan.erase_sectors()?;
         for (_, range) in &sectors {
             job.check()?;
-            let mut current_uid = [0; 12];
-            session.core(0)?.read_8(uid_address, &mut current_uid)?;
+            let current_uid = silicon.uid(&mut session.core(0)?)?;
             ensure!(current_uid == uid, "Connected controller changed");
             job.mutate()?;
             job.emit(
                 Stage::Erasing,
-                format!("Erasing STM32 sector at 0x{:08x}", range.start),
+                format!("Erasing flash sector at 0x{:08x}", range.start),
                 None,
             );
             probe_rs::flashing::erase(
@@ -362,7 +389,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 super::erase::verify_blank(address, &data)?;
                 address += data.len() as u32;
                 job.evidence.bytes_verified += data.len() as u64;
-                job.emit(Stage::Verifying, "Verifying erased STM32 flash", None);
+                job.emit(Stage::Verifying, "Verifying erased flash", None);
             }
         }
         job.evidence.verification_method = Some("probe-blank-readback".into());
@@ -400,8 +427,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     let total = merged.len();
     for (index, segment) in merged.iter().enumerate() {
         job.check()?;
-        let mut current_uid = [0; 12];
-        session.core(0)?.read_8(uid_address, &mut current_uid)?;
+        let current_uid = silicon.uid(&mut session.core(0)?)?;
         ensure!(
             current_uid == uid,
             "Connected controller changed; refusing to erase"
@@ -460,11 +486,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         );
         return Ok(Verification::Verified);
     }
-    job.emit(
-        Stage::Restarting,
-        "Resetting and releasing the STM32 core",
-        None,
-    );
+    job.emit(Stage::Restarting, "Resetting and releasing the core", None);
     let mut core = session.core(0)?;
     core.reset_and_halt(Duration::from_secs(2))?;
     job.evidence.restart_requested = true;
@@ -477,14 +499,10 @@ mod tests {
     #[test]
     fn every_configured_probe_target_has_a_flash_algorithm() {
         let registry = probe_rs::config::Registry::from_builtin_families();
-        for name in [
-            "stm32f103c8",
-            "stm32f103cb",
-            "stm32f401cc",
-            "stm32f411ce",
-            "stm32f446",
-        ] {
-            let controller = crate::controllers::get(name).unwrap();
+        for controller in crate::controllers::all()
+            .iter()
+            .filter(|c| c.probe_target.is_some())
+        {
             let target = registry
                 .get_target_by_name(controller.probe_target.as_ref().unwrap())
                 .unwrap();
