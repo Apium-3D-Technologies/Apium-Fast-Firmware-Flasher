@@ -93,7 +93,7 @@ enum Command {
         after_long_help = "Examples\n  fff list\n  fff list --verbose\n  fff list --json"
     )]
     List {
-        /// Include owner processes and board profiles in the device table.
+        /// Include owner processes, board profiles, and Linux TTY paths in the device table.
         #[arg(long, visible_alias = "v")]
         verbose: bool,
         #[command(flatten)]

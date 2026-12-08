@@ -2,7 +2,7 @@ use super::*;
 use crate::flash::{Stage, Verification};
 use ratatui::{
     text::Text,
-    widgets::{Gauge, Row, Table, TableState},
+    widgets::{Cell, Gauge, Row, Table, TableState},
 };
 
 const SUCCESS: Color = Color::Green;
@@ -1080,8 +1080,8 @@ fn selection_table(
         frame.render_widget(panel(title), area);
         return;
     }
-    let mut state = TableState::default().with_selected(Some(index.min(values.len() - 1)));
-    let rows = values.into_iter().map(Row::new);
+    let mut state = TableState::default().with_selected(Some(index.min(values.len() - 1) * 2));
+    let rows = table_rows(values.into_iter().map(Row::new), area.width, headers.len());
     frame.render_stateful_widget(
         Table::new(rows, widths)
             .header(
@@ -1120,7 +1120,7 @@ fn device_table(
         Row::new(values).style(style)
     });
     frame.render_stateful_widget(
-        Table::new(rows, widths)
+        Table::new(table_rows(rows, area.width, headers.len()), widths)
             .header(
                 Row::new(headers.iter().copied())
                     .style(Style::new().fg(MUTED))
@@ -1130,6 +1130,62 @@ fn device_table(
             .column_spacing(2)
             .highlight_symbol("› "),
         area,
-        &mut TableState::default().with_selected(Some(index)),
+        &mut TableState::default().with_selected(Some(index * 2)),
     );
+}
+
+fn table_rows<'a>(
+    rows: impl Iterator<Item = Row<'a>>,
+    width: u16,
+    columns: usize,
+) -> impl Iterator<Item = Row<'a>> {
+    let rule = Cell::new("─".repeat(usize::from(width))).column_span(columns as u16);
+    let separator = Row::new([rule]).style(Style::new().fg(MUTED));
+    rows.enumerate().flat_map(move |(index, row)| {
+        (index > 0)
+            .then(|| separator.clone())
+            .into_iter()
+            .chain(std::iter::once(row))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn table_separators_keep_the_selected_row_visible() -> Result<(), std::convert::Infallible> {
+        let mut terminal = Terminal::new(TestBackend::new(32, 7))?;
+        for devices in [false, true] {
+            terminal.draw(|frame| {
+                let area = frame.area();
+                let rows = ["First", "Second", "Third"]
+                    .map(|name| vec![name.to_owned()])
+                    .to_vec();
+                let widths = vec![Constraint::Fill(1)];
+                if devices {
+                    device_table(
+                        frame,
+                        area,
+                        "Boards",
+                        &["Name"],
+                        rows,
+                        widths,
+                        2,
+                        vec![false; 3],
+                    );
+                } else {
+                    selection_table(frame, area, "Boards", &["Name"], rows, widths, 2);
+                }
+            })?;
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(3, 3)].symbol(), "S");
+            assert_eq!(buffer[(3, 4)].symbol(), "─");
+            assert_eq!(buffer[(3, 4)].fg, MUTED);
+            assert_eq!(buffer[(3, 5)].symbol(), "T");
+            assert_eq!(buffer[(3, 5)].bg, ACCENT);
+        }
+        Ok(())
+    }
 }

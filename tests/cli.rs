@@ -503,13 +503,16 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     assert!(guide.starts_with('╭') && guide.contains("Serial monitor"));
     assert!(guide.contains("fff monitor --port COM4"));
     let compact = ["Device ID", "Device", "Endpoint"];
-    let verbose = [
+    let mut verbose = vec![
         "Device ID",
         "Device",
         "Endpoint",
         "Owner Process",
         "Board profile",
     ];
+    if cfg!(target_os = "linux") {
+        verbose.insert(3, "TTY path");
+    }
     for (args, columns) in [
         (&["list"][..], &compact[..]),
         (&["list", "--verbose"][..], &verbose[..]),

@@ -53,6 +53,7 @@ pub(super) fn devices(
             .collect::<Vec<_>>()
             .join("\n");
     }
+    let separate_tty = cfg!(target_os = "linux") && layout != DeviceTable::Detect;
     let rows = devices.iter().map(|&device| {
         let aliases = aliases
             .labels(device)
@@ -70,27 +71,51 @@ pub(super) fn devices(
         } else {
             format!("{} ({aliases})", device.name)
         };
-        let endpoint = listed_endpoints(device, |path| {
+        let style = |path: &Path| {
             if rich {
                 let in_use = usage.get(path).and_then(PortUsage::in_use);
                 endpoint_style(device, path, in_use)
             } else {
                 None
             }
-        });
+        };
+        let endpoint = listed_endpoints(device, separate_tty, style);
         (
             device,
             device.id.clone().into(),
             display_cell(name).into(),
             endpoint,
+            style,
         )
     });
     let profile = |device: &Device| Cell::from(display_cell(device.board_candidates.join(", ")));
     let mut text = match layout {
         DeviceTable::List => styled_table(
             ["Device ID", "Device", "Endpoint"],
-            rows.map(|(_, id, name, endpoint)| [id, name, endpoint])
+            rows.map(|(_, id, name, endpoint, _)| [id, name, endpoint])
                 .collect(),
+            rich,
+        ),
+        DeviceTable::Verbose if separate_tty => styled_table(
+            [
+                "Device ID",
+                "Device",
+                "Endpoint",
+                "TTY path",
+                "Owner Process",
+                "Board profile",
+            ],
+            rows.map(|(device, id, name, endpoint, style)| {
+                [
+                    id,
+                    name,
+                    endpoint,
+                    tty_paths(device, style),
+                    owner_processes(device, usage),
+                    profile(device),
+                ]
+            })
+            .collect(),
             rich,
         ),
         DeviceTable::Verbose => styled_table(
@@ -101,7 +126,7 @@ pub(super) fn devices(
                 "Owner Process",
                 "Board profile",
             ],
-            rows.map(|(device, id, name, endpoint)| {
+            rows.map(|(device, id, name, endpoint, _)| {
                 [
                     id,
                     name,
@@ -115,7 +140,7 @@ pub(super) fn devices(
         ),
         DeviceTable::Detect => styled_table(
             DEVICE_COLUMNS,
-            rows.map(|(device, id, name, endpoint)| [id, name, endpoint, profile(device)])
+            rows.map(|(device, id, name, endpoint, _)| [id, name, endpoint, profile(device)])
                 .collect(),
             rich,
         ),
@@ -130,23 +155,54 @@ pub(super) fn devices(
             );
         }
     }
+    #[cfg(target_os = "linux")]
+    if layout == DeviceTable::Verbose && usage.values().any(|port| !port.complete) {
+        text.push_str("\nOwner Process lookup was incomplete because some Linux processes could not be inspected.");
+        if unsafe { libc::geteuid() } != 0 {
+            text.push_str(
+                " Run the same command with sudo to check ports held by services or other users.",
+            );
+        }
+    }
     text
 }
 
-fn listed_endpoints(device: &Device, style: impl Fn(&Path) -> Option<Style>) -> Cell {
+fn listed_endpoints(
+    device: &Device,
+    separate_tty: bool,
+    style: impl Fn(&Path) -> Option<Style>,
+) -> Cell {
     let mut cell = Cell::default();
-    for path in device.ports.iter().chain(device.volume.iter()) {
+    for path in device
+        .ports
+        .iter()
+        .filter(|path| !separate_tty || !path.starts_with("/dev"))
+        .chain(device.volume.iter())
+    {
         cell.push_endpoint(path, ", ", style(path));
     }
-    let mut cell = cell.or_dash();
     for path in device
         .serial_by_id
         .iter()
-        .filter(|p| !device.ports.contains(p))
+        .filter(|path| !device.ports.contains(path) || separate_tty && path.starts_with("/dev"))
     {
         cell.push_endpoint(path, "\n", style(path));
     }
-    cell
+    cell.or_dash()
+}
+
+fn tty_paths(device: &Device, style: impl Fn(&Path) -> Option<Style>) -> Cell {
+    let mut cell = Cell::default();
+    for port in device.ports.iter().filter(|path| path.starts_with("/dev")) {
+        if device.serial_by_id.contains(port) {
+            if let Ok(path) = std::fs::canonicalize(port) {
+                cell.push_endpoint(&path, ", ", style(port));
+            }
+        } else {
+            cell.push_endpoint(port, ", ", style(port));
+        }
+    }
+    cell.or_dash()
 }
 
 fn owner_processes(device: &Device, usage: &PortUsageMap<'_>) -> Cell {
@@ -343,8 +399,16 @@ fn styled_table<const COLUMNS: usize>(
         &mut text,
         headers.map(|header| (header, terminal::highlight(header, TITLE, rich))),
     );
-    let _ = write!(text, "\n{}", rule('├', '┼', '┤'));
-    for row in rows {
+    let separator = terminal::highlight(
+        &rule('├', '┼', '┤'),
+        AnsiColor::BrightBlack.on_default(),
+        rich,
+    );
+    let _ = write!(text, "\n{separator}");
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            let _ = write!(text, "\n{separator}");
+        }
         let mut columns = std::array::from_fn::<_, COLUMNS, _>(|i| {
             let cell = &row[i];
             cell.text
@@ -685,18 +749,26 @@ mod tests {
     }
 
     #[test]
-    fn compact_list_shows_tty_ports_aliases_and_drives_as_endpoints() {
+    fn compact_list_shows_platform_endpoints() {
         let mut device = Device::explicit_port(Path::new("/dev/ttyACM0"));
+        device.id = "usb:001:1.2".into();
+        device.name = "Arduino Due".into();
         let serial_id = "/dev/serial/by-id/usb-Klipper_sam3x8e_0123-if00";
         device.serial_by_id.push(serial_id.into());
         let aliases = Aliases::default();
-        let tty_only = Device::explicit_port(Path::new("/dev/ttyUSB0"));
+        let tty_only = Device {
+            id: "usb:001:1.3".into(),
+            name: "USB Serial".into(),
+            ports: vec!["/dev/ttyUSB0".into()],
+            ..Device::default()
+        };
         let mass_storage = Device {
             volume: Some("/media/RPI-RP2".into()),
             ..Device::default()
         };
+        let programmer = Device::explicit_port(Path::new("usb:001:002"));
         let text = devices(
-            &[&device, &tty_only, &mass_storage],
+            &[&device, &tty_only, &mass_storage, &programmer],
             &aliases,
             false,
             DeviceTable::List,
@@ -705,6 +777,7 @@ mod tests {
         );
         let cells = |line: usize| {
             text.lines()
+                .filter(|line| line.starts_with('│'))
                 .nth(line)
                 .unwrap()
                 .trim_matches('│')
@@ -712,11 +785,20 @@ mod tests {
                 .map(str::trim)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(cells(1), ["Device ID", "Device", "Endpoint"]);
-        assert_eq!(cells(3)[2], "/dev/ttyACM0");
-        assert_eq!(cells(4)[2], serial_id);
-        assert_eq!(cells(5)[2], "/dev/ttyUSB0");
-        assert_eq!(cells(6)[2], "/media/RPI-RP2");
+        assert_eq!(cells(0), ["Device ID", "Device", "Endpoint"]);
+        if cfg!(target_os = "linux") {
+            assert!(!text.contains("/dev/tty"));
+            assert_eq!(cells(1)[2], serial_id);
+            assert_eq!(cells(2)[2], "-");
+            assert_eq!(cells(3)[2], "/media/RPI-RP2");
+            assert_eq!(cells(4)[2], "usb:001:002");
+        } else {
+            assert_eq!(cells(1)[2], "/dev/ttyACM0");
+            assert_eq!(cells(2)[2], serial_id);
+            assert_eq!(cells(3)[2], "/dev/ttyUSB0");
+            assert_eq!(cells(4)[2], "/media/RPI-RP2");
+            assert_eq!(cells(5)[2], "usb:001:002");
+        }
         device.ports.push(serial_id.into());
         assert_eq!(
             devices(
@@ -741,14 +823,16 @@ mod tests {
                 false,
                 &PortUsageMap::new()
             ),
-            "explicit:/dev/ttyACM0\t-\t/dev/ttyACM0"
+            "usb:001:1.2\t-\t/dev/ttyACM0"
         );
     }
 
     #[test]
     fn verbose_list_groups_processes_with_their_serial_ports() {
+        let serial_id = "/dev/serial/by-id/usb-Arduino_Due_0123-if00";
         let device = Device {
             ports: vec!["/dev/ttyACM0".into(), "/dev/ttyACM1".into()],
+            serial_by_id: vec![serial_id.into()],
             board_candidates: vec!["arduino-due".into()],
             ..Device::default()
         };
@@ -769,16 +853,27 @@ mod tests {
             .split('│')
             .map(str::trim)
             .collect();
-        assert_eq!(
-            columns,
-            [
-                "Device ID",
-                "Device",
-                "Endpoint",
-                "Owner Process",
-                "Board profile"
-            ]
-        );
+        let mut expected = vec![
+            "Device ID",
+            "Device",
+            "Endpoint",
+            "Owner Process",
+            "Board profile",
+        ];
+        if cfg!(target_os = "linux") {
+            expected.insert(3, "TTY path");
+            let first_row: Vec<_> = text
+                .lines()
+                .nth(3)
+                .unwrap()
+                .trim_matches('│')
+                .split('│')
+                .map(str::trim)
+                .collect();
+            assert_eq!(first_row[2], serial_id);
+            assert_eq!(first_row[3], "/dev/ttyACM0, /dev/ttyACM1");
+        }
+        assert_eq!(columns, expected);
         assert!(text.contains("arduino-due"));
 
         let owners = PortUsageMap::from([
@@ -813,6 +908,19 @@ mod tests {
             owner_processes(&device, &PortUsageMap::new()).text,
             "Unknown (/dev/ttyACM0)\nUnknown (/dev/ttyACM1)"
         );
+        let partial = devices(
+            &[&device],
+            &aliases,
+            false,
+            DeviceTable::Verbose,
+            false,
+            &owners,
+        );
+        assert!(partial.contains("python (PID 19"));
+        assert_eq!(
+            partial.contains("Owner Process lookup was incomplete"),
+            cfg!(target_os = "linux")
+        );
     }
 
     #[test]
@@ -833,7 +941,7 @@ mod tests {
             ..Device::default()
         };
         let usage = [Some(true), Some(false), None, None];
-        let cell = listed_endpoints(&device, |path| {
+        let cell = listed_endpoints(&device, false, |path| {
             let index = device.ports.iter().position(|port| port == path).unwrap();
             endpoint_style(&device, path, usage[index])
         });
@@ -844,12 +952,31 @@ mod tests {
         let line_width = width(plain.lines().next().unwrap());
         assert!(plain.lines().all(|line| width(line) == line_width));
 
-        let cell = listed_endpoints(&device, |_| Some(terminal::KEY));
+        let cell = listed_endpoints(&device, false, |_| Some(terminal::KEY));
         let wrapped: Vec<_> = wrap_cell(&cell.text, 4)
             .into_iter()
             .map(|(offset, line)| cell.render(offset, line))
             .collect();
         assert_eq!(&wrapped[..2], ["\x1b[33mCOM3\x1b[0m", "\x1b[33m0\x1b[0m,"]);
+    }
+
+    #[test]
+    fn table_draws_gray_rules_between_logical_rows() {
+        let text = styled_table(
+            ["Device"],
+            vec![
+                ["First\ncontinued".to_owned().into()],
+                ["Second".to_owned().into()],
+            ],
+            true,
+        );
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines[2].starts_with("\x1b[90m├─"));
+        assert!(lines[3].contains("First"));
+        assert!(lines[4].contains("continued"));
+        assert_eq!(lines[5], lines[2]);
+        assert!(lines[6].contains("Second"));
+        assert!(lines[7].starts_with('╰'));
     }
 
     #[test]
@@ -897,6 +1024,7 @@ mod tests {
             ]
         );
         assert_eq!(width(mega_row), width(top));
+        assert!(lines.next().unwrap().contains('┼'));
         assert_eq!(cells(lines.next().unwrap()).last().unwrap(), "-");
         let bottom = lines.next().unwrap();
         assert!(bottom.starts_with('╰') && bottom.ends_with('╯'));

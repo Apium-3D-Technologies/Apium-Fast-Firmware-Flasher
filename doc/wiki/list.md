@@ -5,7 +5,10 @@ fff list
 ```
 
 Show connected firmware targets in the Device ID, Device, and Endpoint columns.
+On Linux, Endpoint shows stable `/dev/serial/by-id/…` links when available. `--verbose` adds a separate TTY path column for native serial paths such as `/dev/ttyACM0`.
 Use `--verbose` to add Owner Process and Board profile. On Linux, macOS, and Windows, FFF checks existing serial handles without opening the port. Owner Process shows the name and PID of each visible process that holds the endpoint. If the check is incomplete and finds no owner, the column shows Unknown.
+
+On Linux, access to process file descriptors depends on the invoking account. Run `sudo fff list --v` if you need to inspect owners that are visible only with elevated permissions.
 
 In a color terminal, yellow marks a serial endpoint with a visible owner and green marks a complete check with no holder. White indicates an unknown status. Red marks an access issue. These results are a snapshot. A process holding a port open may share it with others.
 
@@ -15,7 +18,7 @@ The JSON result includes `port_usage` for each device. Each entry has a `port`, 
 
 | Flag | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `--verbose`, `--v` | — | `--verbose` | Show owner processes and board profiles. |
+| `--verbose`, `--v` | — | `--verbose` | Show owner processes, board profiles, and Linux TTY paths. |
 | `--can` | — | `--can` | Use Klipper CAN and Katapult targets. |
 | `--host` | SSH host alias or user@hostname | `--host printer` | Connect to the Linux printer host using OpenSSH. |
 | `--can-interface` | SocketCAN interface or USB adapter ID | `--can-interface can0` | Select an exact CAN interface or adapter. IDs appear in `fff list --can`. |

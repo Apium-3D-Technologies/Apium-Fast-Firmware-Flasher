@@ -10,12 +10,13 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use crossterm::{
+    cursor::{Hide, MoveTo, Show},
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
         KeyModifiers,
     },
     execute,
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
     Frame, Terminal,
@@ -3091,13 +3092,24 @@ fn render_text(frame: &mut Frame<'_>, area: Rect, title: &str, text: &str) {
     );
 }
 
-struct TerminalMode;
+struct TerminalMode {
+    screen_ready: bool,
+}
 
 impl TerminalMode {
     fn enter() -> Result<Self> {
         terminal::enable_raw_mode()?;
-        let guard = Self;
-        execute!(io::stdout(), EnterAlternateScreen, crossterm::cursor::Hide)?;
+        let mut guard = Self {
+            screen_ready: false,
+        };
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            Hide,
+            MoveTo(0, 0),
+            terminal::Clear(ClearType::FromCursorDown)
+        )?;
+        guard.screen_ready = true;
         let _ = execute!(io::stdout(), EnableBracketedPaste);
         Ok(guard)
     }
@@ -3105,9 +3117,21 @@ impl TerminalMode {
 
 impl Drop for TerminalMode {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
         let _ = execute!(io::stdout(), DisableBracketedPaste);
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        if self.screen_ready {
+            // tmux can put a full-screen erase into scrollback when the alternate
+            // screen is disabled. Erase the first row and the remaining rows separately.
+            let _ = execute!(
+                io::stdout(),
+                MoveTo(0, 0),
+                terminal::Clear(ClearType::CurrentLine),
+                MoveTo(0, 1),
+                terminal::Clear(ClearType::FromCursorDown),
+                MoveTo(0, 0)
+            );
+        }
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = terminal::disable_raw_mode();
     }
 }
 
