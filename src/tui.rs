@@ -218,6 +218,10 @@ struct App {
     pending: u64,
     prepared: Option<Prepared>,
     edit: Option<Edit>,
+    rename_identity: Option<crate::usb_name::Identity>,
+    rename_edits: crate::usb_name::Strings,
+    rename_field: crate::usb_name::Field,
+    rename_pending: bool,
     input: PathInput,
     status: String,
     progress: Option<Progress>,
@@ -322,6 +326,10 @@ impl App {
             pending: 0,
             prepared: None,
             edit: None,
+            rename_identity: None,
+            rename_edits: Default::default(),
+            rename_pending: false,
+            rename_field: crate::usb_name::Field::Product,
             input: PathInput::default(),
             status,
             progress: None,
@@ -464,13 +472,16 @@ impl App {
                 }
             }
             Message::RenameFinished(id, result) if self.operation == Some(id) => {
+                self.rename_pending = result
+                    .as_ref()
+                    .is_err_and(|e| e.is::<crate::usb_name::PendingVerification>());
                 self.finish_operation();
-                self.operation_succeeded = Some(result.is_ok());
+                self.operation_succeeded = (!self.rename_pending).then_some(result.is_ok());
                 self.status = match result {
                     Ok(device) => {
                         let name = device.name.clone();
                         self.device = Some(device);
-                        format!("Verified USB product name: {name}")
+                        format!("Verified USB descriptors for {name}")
                     }
                     Err(error) => format!("{error:#}"),
                 };
@@ -808,6 +819,9 @@ impl App {
     }
 
     fn device_availability(&self, device: &Device) -> Result<(), String> {
+        if self.purpose == Purpose::Rename {
+            return Ok(());
+        }
         crate::detection::availability(device, self.detection_operation())
     }
 
@@ -1530,12 +1544,13 @@ impl App {
                 self.set_screen(Screen::Advanced);
             }
             Edit::UsbName => {
-                let target = self.device.as_ref().context("Select a Klipper device")?;
-                anyhow::ensure!(
-                    input != flash::klipper_board_name(&target.name),
-                    "Enter a different board name."
-                );
-                flash::klipper_product_name(input)?;
+                self.save_usb_input();
+                let identity = self
+                    .rename_identity
+                    .as_ref()
+                    .context("Select a USB device")?;
+                let next = identity.validate(&self.rename_edits)?;
+                anyhow::ensure!(next != identity.values, "No USB descriptors have changed.");
                 self.set_screen(Screen::Review);
             }
             Edit::ProgrammerPort(programmer) => {
@@ -1736,6 +1751,7 @@ impl App {
             }
             if self.operation_active() {
                 if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract)
+                    || self.waiting_for_reconnect()
                     || self
                         .progress
                         .as_ref()
@@ -1826,7 +1842,9 @@ impl App {
                 if let Err(error) = self.apply_input() {
                     self.status = format!("{error:#}");
                 }
-            } else {
+            } else if matches!(self.edit, Some(Edit::UsbName)) && key.code == KeyCode::Tab {
+                self.next_usb_field();
+            } else if !matches!(self.edit, Some(Edit::UsbName)) || self.editable_usb_field() {
                 self.input.edit(key);
             }
             return false;
@@ -2165,6 +2183,24 @@ impl App {
             }
             (Screen::Advanced, KeyCode::Char('p' | 'P')) => self.choose_profile(false),
             (Screen::Advanced, KeyCode::Enter) => self.show_review(),
+            (Screen::Result, KeyCode::Char('v' | 'V'))
+                if self.rename_pending && self.purpose == Purpose::Rename =>
+            {
+                if let (Some(target), Some(identity)) = (&self.device, &self.rename_identity) {
+                    match identity
+                        .validate(&self.rename_edits)
+                        .and_then(|expected| crate::usb_name::verify_reconnected(target, &expected))
+                    {
+                        Ok(device) => {
+                            self.device = Some(device);
+                            self.rename_pending = false;
+                            self.operation_succeeded = Some(true);
+                            self.status = "Verified USB descriptors after reconnection.".into();
+                        }
+                        Err(e) => self.status = format!("{e:#}"),
+                    }
+                }
+            }
             (Screen::Result, KeyCode::Enter) => self.open_home(),
             (Screen::Result, KeyCode::Char('x' | 'X')) if self.operation_report().is_some() => {
                 self.start_input(Edit::SaveReport, "fff-report.json".into());
@@ -2265,6 +2301,14 @@ impl App {
         }
     }
 
+    fn waiting_for_reconnect(&self) -> bool {
+        self.purpose == Purpose::Rename
+            && self
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.stage == flash::Stage::WaitingForReconnect)
+    }
+
     fn status_text(&self) -> std::borrow::Cow<'_, str> {
         if self.quit_confirmation {
             return "".into();
@@ -2273,6 +2317,9 @@ impl App {
             return "Stopping safely. Waiting for the current transfer before quitting.".into();
         }
         if self.operation_active() {
+            if self.waiting_for_reconnect() {
+                return "Waiting for the updated USB descriptors…".into();
+            }
             if self.purpose == Purpose::Extract {
                 return if self.cancel.requested() {
                     "Stopping extraction after the current transfer.".into()
@@ -2325,7 +2372,7 @@ impl App {
                 "Select a serial device to monitor."
             }
             Screen::Devices if self.purpose == Purpose::Rename => {
-                "Select a supported board running Klipper."
+                "Select a USB connection to inspect its descriptors."
             }
             Screen::Devices if self.purpose == Purpose::Reset => "Select a controller to reset.",
             Screen::Devices => "Select a board to begin.",
@@ -2354,6 +2401,15 @@ impl App {
                 Some(Edit::PlotPattern) => {
                     "Use named groups for values, e.g. ADC=(?P<adc>\\d+). Leave empty for auto detection."
                 }
+                Some(Edit::UsbName)
+                    if self
+                        .rename_identity
+                        .as_ref()
+                        .is_some_and(|id| id.writable.is_empty()) =>
+                {
+                    "Read-only connection. Esc returns to the device list."
+                }
+                Some(Edit::UsbName) => "Tab switches editable fields. Enter reviews changes.",
                 Some(Edit::ExtractFilename(_)) => "Accept the suggested name or enter your own.",
                 _ => "",
             },
@@ -2562,6 +2618,7 @@ impl App {
                 Some(flash::Verification::Verified) => Color::Green,
                 Some(_) => Color::Yellow,
                 None if self.operation_succeeded == Some(true) => Color::Green,
+                None if self.purpose == Purpose::Rename && self.rename_pending => Color::Yellow,
                 None => Color::Red,
             };
             Style::new().fg(color).bold()
@@ -2730,6 +2787,9 @@ impl App {
             }
             Screen::Review => self.render_review(frame, area),
             Screen::Advanced => self.render_advanced(frame, area),
+            Screen::Input if matches!(self.edit, Some(Edit::UsbName)) => {
+                self.render_usb_editor(frame, area)
+            }
             Screen::Input => {
                 let title = match &self.edit {
                     Some(Edit::ProgrammerPort(_)) => "Programmer port",
@@ -2738,7 +2798,7 @@ impl App {
                     Some(Edit::PlotPattern) => "Plot pattern",
                     Some(Edit::Offset) => "Flash address",
                     Some(Edit::Baud) => "Baud rate",
-                    Some(Edit::UsbName) => "Klipper board name",
+                    Some(Edit::UsbName) => "USB descriptors",
                     Some(Edit::Segment(_)) => "ESP segment address",
                     Some(Edit::ExtractFilename(_)) => "Firmware filename",
                     Some(Edit::SaveReport) => "Report path",
@@ -2878,6 +2938,8 @@ impl App {
         if self.operation_active() {
             if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract) {
                 keys.push("[ESC] Cancel read");
+            } else if self.waiting_for_reconnect() {
+                keys.push("[ESC] Verify later");
             } else if self
                 .progress
                 .as_ref()
@@ -3044,6 +3106,9 @@ impl App {
                 // Active operations are handled before screen shortcuts.
             }
             Screen::Result => {
+                if self.purpose == Purpose::Rename && self.rename_pending {
+                    keys.push("[V] Verify reconnection");
+                }
                 keys.push("[ESC] Home");
                 if self.operation_report().is_some() {
                     keys.push("[X] Save report");
@@ -3281,6 +3346,14 @@ pub fn run() -> Result<()> {
 }
 
 pub(crate) fn run_with_port_policy(kill_process: bool) -> Result<()> {
+    run_menu(kill_process, false)
+}
+
+pub(crate) fn run_rename(kill_process: bool) -> Result<()> {
+    run_menu(kill_process, true)
+}
+
+fn run_menu(kill_process: bool, rename: bool) -> Result<()> {
     let _guard = crate::access::PortPolicy::Keep.install();
     let _mode = TerminalMode::enter()?;
     let (sender, receiver) = mpsc::channel();
@@ -3301,6 +3374,9 @@ pub(crate) fn run_with_port_policy(kill_process: bool) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App::new(sender);
     app.kill_process = kill_process;
+    if rename {
+        app.open_home_item(home::RENAME);
+    }
     app.logo_corners = logo::Corners::detect();
     event_loop(&mut terminal, &receiver, app)
 }
@@ -3331,7 +3407,10 @@ fn event_loop(
                             if app.monitor_input.len() + text.len() <= 8192 {
                                 app.monitor_input.push_str(&clean_path_label(&text));
                             }
-                        } else if app.screen == Screen::Input {
+                        } else if app.screen == Screen::Input
+                            && (!matches!(app.edit, Some(Edit::UsbName))
+                                || app.editable_usb_field())
+                        {
                             app.input.insert(&clean_path_label(&text));
                         } else if let Some(wizard) = &mut app.can_wizard {
                             wizard.paste(&clean_path_label(&text));
@@ -4010,7 +4089,7 @@ mod tests {
                 "Extract Firmware",
                 "Serial Monitor",
                 "Flash Bootloader",
-                "Rename Klipper Device",
+                "Rename USB Device",
                 "MCU Info",
                 "Settings"
             ]
@@ -4026,11 +4105,7 @@ mod tests {
                     Terminal::new(ratatui::backend::TestBackend::new(width, 25)).unwrap();
                 terminal.draw(|frame| app.render(frame)).unwrap();
                 let buffer = terminal.backend().buffer();
-                let expected = if width == 40 && index == home::RENAME {
-                    home::COMPACT_ITEMS[index]
-                } else {
-                    mode
-                };
+                let expected = mode;
                 let mode = format!("> {expected} <");
                 let start = (width - mode.len() as u16) / 2;
                 let title = (start..start + mode.len() as u16)
@@ -4095,7 +4170,7 @@ mod tests {
         klipper_due(&mut app.devices[0]);
         app.key(enter);
         assert!(app.screen == Screen::Input && matches!(app.edit, Some(Edit::UsbName)));
-        assert_eq!(app.input.value, "P400_Printhead_Motherboard");
+        assert_eq!(app.input.value, "P400_Printhead_Motherboard_sam3x8e");
 
         app.key(esc);
         app.key(esc);
@@ -4120,23 +4195,50 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE));
         app.key(enter);
         assert!(app.screen == Screen::Review && !app.operation_active());
-        assert_eq!(
-            flash::klipper_product_name(&app.input.value).unwrap(),
-            "XP400_Printhead_Motherboard_sam3x8e"
-        );
+        assert_eq!(app.input.value, "XP400_Printhead_Motherboard_sam3x8e");
     }
 
     #[test]
-    fn rename_klipper_device_cannot_open_a_due_without_running_klipper() {
+    fn usb_editor_keeps_edits_across_tabs_and_skips_the_hardware_serial() -> Result<()> {
+        let mut app = verification_app();
+        app.purpose = Purpose::Rename;
+        app.devices[0].pid = Some(0x0042);
+        app.devices[0].usb_manufacturer = Some("Arduino".into());
+        app.devices[0].usb_product = None;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.key(key(KeyCode::Enter));
+        app.key(key(KeyCode::Tab));
+        assert!(app.rename_edits.product.is_none());
+        app.key(key(KeyCode::Tab));
+        app.input = PathInput::at_end("M220".into());
+        app.key(key(KeyCode::Tab));
+        assert_eq!(app.rename_field, crate::usb_name::Field::Manufacturer);
+        app.input = PathInput::at_end("Apium".into());
+        app.key(key(KeyCode::Tab));
+        assert_eq!(app.input.value, "M220");
+        app.key(key(KeyCode::Enter));
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        let next = app
+            .rename_identity
+            .as_ref()
+            .unwrap()
+            .validate(&app.rename_edits)?;
+        assert_eq!(next.serial, app.devices[0].serial);
+        assert_eq!(next.manufacturer.as_deref(), Some("Apium"));
+        assert_eq!(next.product.as_deref(), Some("M220"));
+        Ok(())
+    }
+
+    #[test]
+    fn rename_displays_unknown_firmware_as_read_only() {
         let mut app = verification_app();
         app.open_home_item(home::RENAME);
         klipper_due(&mut app.devices[0]);
         app.devices[0].usb_manufacturer = Some("Arduino".into());
-        for key in [KeyCode::Enter, KeyCode::Char('n')] {
-            app.key(KeyEvent::new(key, KeyModifiers::NONE));
-            assert!(app.screen == Screen::Devices && app.device.is_none());
-        }
-        assert!(!app.shortcuts().contains(&"[ENTER] Rename"));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Input && !app.editable_usb_field());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Input && !app.operation_active());
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::*;
 const FRAME_HEIGHT: u16 = 3; // Header and one blank row on each side of the content.
 pub(super) const MIN_HEIGHT: u16 = FRAME_HEIGHT + 3 + 1; // One bordered menu item and a footer.
 
-pub(super) const RENAME_KLIPPER_DEVICE: &str = "Rename Klipper Device";
+pub(super) const RENAME_USB_DEVICE: &str = "Rename USB Device";
 pub(super) const FLASH: usize = 0;
 pub(super) const RESET: usize = 1;
 pub(super) const ERASE: usize = 2;
@@ -21,7 +21,7 @@ pub(super) const ITEMS: &[&str] = &[
     "Extract Firmware",
     "Serial Monitor",
     "Flash Bootloader",
-    RENAME_KLIPPER_DEVICE,
+    RENAME_USB_DEVICE,
     "MCU Info",
     "Settings",
 ];
@@ -115,30 +115,149 @@ impl App {
             .get(self.index)
             .map(|device| (*device).clone());
         if let Some(device) = selected {
-            let name = flash::klipper_board_name(&device.name).to_owned();
+            let identity = crate::usb_name::Identity::inspect(&device);
+            let product = crate::usb_name::Field::Product;
+            self.rename_field = if identity.writable.contains(&product) {
+                product
+            } else {
+                identity.writable.first().copied().unwrap_or(product)
+            };
+            let name = identity
+                .values
+                .field(self.rename_field)
+                .unwrap_or_default()
+                .to_owned();
+            self.rename_edits = Default::default();
+            self.rename_pending = false;
+            self.rename_identity = Some(identity);
             self.board = self.detected_board(&device);
             self.device = Some(device);
             self.start_input(Edit::UsbName, name);
         }
     }
 
-    pub(super) fn start_device_rename(&mut self) {
-        let Some(target) = self.device.clone() else {
+    pub(super) fn editable_usb_field(&self) -> bool {
+        self.rename_identity
+            .as_ref()
+            .is_some_and(|id| id.writable.contains(&self.rename_field))
+    }
+
+    pub(super) fn save_usb_input(&mut self) {
+        if let Some(identity) = &self.rename_identity
+            && identity.writable.contains(&self.rename_field)
+        {
+            let before = identity.values.field(self.rename_field).unwrap_or_default();
+            let edited = (self.input.value != before).then(|| self.input.value.clone());
+            self.rename_edits.set(self.rename_field, edited);
+        }
+    }
+
+    pub(super) fn next_usb_field(&mut self) {
+        use crate::usb_name::FIELDS;
+        self.save_usb_input();
+        let Some(identity) = &self.rename_identity else {
             return;
         };
-        let name = self.input.value.trim().to_owned();
+        let index = FIELDS.iter().position(|f| *f == self.rename_field).unwrap();
+        for step in 1..=FIELDS.len() {
+            let field = FIELDS[(index + step) % FIELDS.len()];
+            if identity.writable.contains(&field) {
+                self.rename_field = field;
+                let value = self
+                    .rename_edits
+                    .field(field)
+                    .or(identity.values.field(field))
+                    .unwrap_or_default();
+                self.input = PathInput::at_end(value.into());
+                break;
+            }
+        }
+    }
+
+    pub(super) fn render_usb_editor(&self, frame: &mut Frame<'_>, area: Rect) {
+        let Some(identity) = &self.rename_identity else {
+            return;
+        };
+        let block = panel("USB descriptors");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let mut lines = Vec::new();
+        if let Some(d) = &self.device {
+            lines.push(Line::from(format!(
+                "{}   {:04x}:{:04x}",
+                d.id,
+                d.vid.unwrap_or(0),
+                d.pid.unwrap_or(0)
+            )));
+        }
+        let mut cursor = None;
+        for field in crate::usb_name::FIELDS {
+            let editable = identity.writable.contains(&field);
+            let active = editable && self.rename_field == field;
+            let label = format!(
+                "{} {}{}: ",
+                if active { "›" } else { " " },
+                field.label(),
+                if editable { "" } else { " (read-only)" }
+            );
+            let (value, style) = if active {
+                let offset = label.chars().count() as u16;
+                let (visible, pos) = self.input.visible(inner.width.saturating_sub(offset));
+                cursor = Some((
+                    inner.x.saturating_add(offset + pos),
+                    inner.y + lines.len() as u16,
+                ));
+                (
+                    visible,
+                    if self.input.selected {
+                        Style::new().reversed()
+                    } else {
+                        Style::new().fg(ACCENT)
+                    },
+                )
+            } else {
+                (
+                    self.rename_edits
+                        .field(field)
+                        .or(identity.values.field(field))
+                        .unwrap_or("(unavailable)"),
+                    Style::new(),
+                )
+            };
+            lines.push(Line::from(vec![
+                Span::raw(label),
+                Span::styled(value, style),
+            ]));
+        }
+        let [fields, details] =
+            Layout::vertical([Constraint::Length(lines.len() as u16), Constraint::Fill(1)])
+                .areas(inner);
+        frame.render_widget(Paragraph::new(lines), fields);
+        frame.render_widget(
+            Paragraph::new(identity.reason.as_str()).wrap(Wrap { trim: false }),
+            details,
+        );
+        if let Some((x, y)) = cursor
+            && x < inner.right()
+            && y < inner.bottom()
+        {
+            frame.set_cursor_position((x, y));
+        }
+    }
+
+    pub(super) fn start_device_rename(&mut self) {
+        let (Some(target), Some(identity)) = (self.device.clone(), self.rename_identity.clone())
+        else {
+            return;
+        };
+        let edits = self.rename_edits.clone();
         let operation = self.begin_operation();
         let cancel = self.cancel.clone();
         let sender = self.sender.clone();
         self.spawn_operation(
             operation,
             move || {
-                let identity = crate::usb_name::Identity::inspect(&target);
-                let edits = crate::usb_name::Strings {
-                    product: Some(flash::klipper_product_name(&name)?),
-                    ..Default::default()
-                };
-                identity.apply(&target, &edits, &cancel, Some(Duration::from_secs(30)), |progress| {
+                identity.apply(&target, &edits, &cancel, None, |progress| {
                     let _ = sender.send(Message::Progress(operation, progress));
                 })
             },

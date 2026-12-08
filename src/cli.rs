@@ -982,6 +982,25 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             )
         };
     };
+    if matches!(&command, Command::Rename { target: None, .. }) {
+        if options.plain()
+            || options.unattended
+            || !io::stdin().is_terminal()
+            || !io::stdout().is_terminal()
+        {
+            return send_error(
+                options,
+                Error::new(
+                    2,
+                    "Use a terminal for the rename menu, or specify a target and --show or a descriptor to edit.",
+                ),
+            );
+        }
+        return match crate::tui::run_rename(cli.kill_process) {
+            Ok(()) => 0,
+            Err(error) => send_error(options, Error::from_anyhow(1, error)),
+        };
+    }
     // Both version spellings retain the single-line output used by scripts.
     let json = options
         .json

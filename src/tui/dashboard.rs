@@ -659,6 +659,15 @@ impl App {
     }
 
     fn target_details(&self) -> Vec<(&'static str, String)> {
+        if self.purpose == Purpose::Rename
+            && let Some(device) = &self.device
+        {
+            return vec![
+                ("Device", device.name.clone()),
+                ("USB port", device.id.clone()),
+                ("Connection", endpoint(device)),
+            ];
+        }
         let mut rows = vec![
             (
                 "Board",
@@ -714,16 +723,11 @@ impl App {
         }
         if self.purpose == Purpose::Rename {
             let mut rows = self.target_details();
-            if let Some(device) = &self.device {
-                rows.push(("Old product", device.name.clone()));
+            if let Some(identity) = &self.rename_identity
+                && let Ok(next) = identity.validate(&self.rename_edits)
+            {
+                rows.extend(identity.review(&next));
             }
-            if let Ok(product) = flash::klipper_product_name(self.input.value.trim()) {
-                rows.push(("New product", product));
-            }
-            rows.push((
-                "Action",
-                "Restart into SAM-BA and update the installed firmware".into(),
-            ));
             self.render_details(frame, area, "Review USB name", rows);
             return;
         }
@@ -846,6 +850,17 @@ impl App {
     }
 
     pub(super) fn render_upload(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.waiting_for_reconnect() {
+            let mut rows = vec![DetailRow::Message(self.status.clone().into())];
+            rows.extend(self.target_details().into_iter().map(detail_field));
+            self.render_detail_rows(
+                frame,
+                area,
+                "USB changes saved — reconnect controller",
+                rows,
+            );
+            return;
+        }
         let area = self.render_progress_bar(frame, area);
         if self.purpose == Purpose::Extract {
             self.render_details(frame, area, "Extracting firmware", self.target_details());
@@ -864,7 +879,7 @@ impl App {
         if self.purpose == Purpose::Rename {
             let mut rows = self.target_details();
             if let Some(progress) = &self.progress {
-                rows.push(("Phase", progress.message.clone()));
+                rows.insert(0, ("Phase", progress.message.clone()));
             }
             self.render_details(frame, area, "Updating USB name", rows);
             return;
@@ -967,9 +982,15 @@ impl App {
             let mut rows = self.target_details();
             if self.purpose == Purpose::Rename
                 && self.operation_succeeded == Some(true)
-                && let Some(device) = &self.device
+                && let Some(identity) = &self.rename_identity
+                && let Ok(next) = identity.validate(&self.rename_edits)
             {
-                rows.push(("USB product", device.name.clone()));
+                for field in crate::usb_name::FIELDS {
+                    rows.push((
+                        field.label(),
+                        next.field(field).unwrap_or("(absent)").to_owned(),
+                    ));
+                }
             }
             self.render_details(
                 frame,

@@ -53,6 +53,11 @@ impl App {
                 self.prepared = None;
                 Screen::Files
             }
+            Screen::Review if self.purpose == Purpose::Rename => {
+                self.edit = Some(Edit::UsbName);
+                self.return_to = Screen::Devices;
+                Screen::Input
+            }
             Screen::Review if self.purpose == Purpose::Extract => {
                 self.extract_output = None;
                 Screen::Files
@@ -236,6 +241,17 @@ impl App {
     }
 
     pub(super) fn render_quit_confirmation(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.waiting_for_reconnect() {
+            self.render_detail_rows(
+                frame,
+                area,
+                "Quit before verifying?",
+                vec![DetailRow::Message(
+                    "The USB changes are saved. You can verify them after reconnecting.".into(),
+                )],
+            );
+            return;
+        }
         let risk = match self.purpose {
             Purpose::Reset => "The reset request cannot be undone.",
             Purpose::McuInfo | Purpose::Extract => "The device may remain in its programming mode.",
@@ -263,6 +279,41 @@ mod tests {
 
     fn app() -> App {
         App::new(mpsc::channel().0)
+    }
+
+    #[test]
+    fn rename_waits_for_reconnection_and_can_be_verified_later() -> Result<()> {
+        let mut app = app();
+        app.purpose = Purpose::Rename;
+        let id = app.begin_operation();
+        app.message(Message::Progress(
+            id,
+            flash::Progress {
+                stage: flash::Stage::WaitingForReconnect,
+                message: "Unplug the controller and reconnect it to the same USB port.".into(),
+                fraction: None,
+            },
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("Unplug the controller"));
+        assert!(screen.contains("[ESC] Verify later"));
+        assert!(app.operation_active());
+        app.key(key(KeyCode::Esc));
+        assert!(app.cancel.requested());
+        app.message(Message::RenameFinished(
+            id,
+            Err(crate::usb_name::PendingVerification {
+                location: "usb:001:2".into(),
+                backup: "original.bin".into(),
+                expected: Default::default(),
+            }
+            .into()),
+        ));
+        assert!(app.screen == Screen::Result && app.rename_pending);
+        assert_eq!(app.operation_succeeded, None);
+        Ok(())
     }
 
     #[test]
