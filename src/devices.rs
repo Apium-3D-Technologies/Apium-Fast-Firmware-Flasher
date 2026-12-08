@@ -105,7 +105,12 @@ impl Device {
                 AccessTransport::DirectUsb
             }
             Protocol::Uf2 => AccessTransport::Uf2Drive,
-            Protocol::AvrProgrammer if self.ports.iter().any(|port| port.starts_with("usb")) => {
+            Protocol::AvrProgrammer
+                if self.ports.iter().any(|port| {
+                    port.to_str()
+                        .is_some_and(|port| port == "usb" || port.starts_with("usb:"))
+                }) =>
+            {
                 AccessTransport::DirectUsb
             }
             _ => AccessTransport::Serial,
@@ -725,56 +730,94 @@ fn add_macos_access_issues(devices: &mut [Device]) {
 }
 
 #[cfg(target_os = "linux")]
-fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
+pub(crate) fn linux_permission_issue(
+    transport: AccessTransport,
+    path: Option<&Path>,
+    os_code: Option<u32>,
+) -> AccessIssue {
+    let subject = path.map_or_else(
+        || match transport {
+            AccessTransport::Serial => "the selected serial port".into(),
+            AccessTransport::Uf2Drive => "the selected BOOTSEL volume".into(),
+            _ => "the selected USB device".into(),
+        },
+        |path| path.display().to_string(),
+    );
+    let message = if transport == AccessTransport::Uf2Drive {
+        format!(
+            "Cannot write to {subject}. Mount the BOOTSEL volume read-write with access for your account."
+        )
+    } else {
+        let sudo = if unsafe { libc::geteuid() } == 0 {
+            ""
+        } else {
+            " For a one-time retry, run the same FFF command with sudo."
+        };
+        format!(
+            "Linux denied access to {subject}. Run fff setup, reconnect the device and start a fresh login session if group membership changed.{sudo}"
+        )
+    };
+    AccessIssue {
+        transport,
+        reason: AccessReason::PermissionDenied,
+        os_code,
+        interface: None,
+        port: path
+            .filter(|_| transport == AccessTransport::Serial)
+            .map(Path::to_owned),
+        windows_instance: None,
+        message,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_path_access_issue(
+    path: &Path,
+    transport: AccessTransport,
+) -> Option<AccessIssue> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
-    fn denied(path: &Path) -> bool {
-        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-            return false;
-        };
-        // Check the effective account without opening a device or toggling its signals.
-        let result = unsafe {
-            libc::faccessat(
-                libc::AT_FDCWD,
-                path.as_ptr(),
-                libc::R_OK | libc::W_OK,
-                libc::AT_EACCESS,
-            )
-        };
-        result != 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // Check the effective account without opening a device or toggling its signals.
+    let result = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            libc::R_OK | libc::W_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    if result == 0 {
+        return None;
     }
+    let error = std::io::Error::last_os_error();
+    (error.kind() == std::io::ErrorKind::PermissionDenied
+        || (transport == AccessTransport::Uf2Drive && error.raw_os_error() == Some(libc::EROFS)))
+    .then(|| {
+        linux_permission_issue(
+            transport,
+            Some(path),
+            error.raw_os_error().map(|code| code as u32),
+        )
+    })
+}
 
+#[cfg(target_os = "linux")]
+fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
     for (index, device) in devices.iter_mut().enumerate() {
-        for port in &device.ports {
-            if denied(port) {
-                device.access.push(AccessIssue {
-                    transport: AccessTransport::Serial,
-                    reason: AccessReason::PermissionDenied,
-                    os_code: None,
-                    interface: None,
-                    port: Some(port.clone()),
-                    windows_instance: None,
-                    message: format!(
-                        "Permission denied for {}; run fff setup or check the serial group.",
-                        port.display()
-                    ),
-                });
-            }
-        }
-        if let Some(volume) = &device.volume
-            && denied(volume)
-        {
-            device.access.push(AccessIssue {
-                transport: AccessTransport::Uf2Drive,
-                reason: AccessReason::PermissionDenied,
-                os_code: None,
-                interface: None,
-                port: None,
-                windows_instance: None,
-                message: format!("The BOOTSEL volume {} is not writable.", volume.display()),
-            });
-        }
+        device.access.extend(
+            device
+                .ports
+                .iter()
+                .filter(|port| port.is_absolute())
+                .filter_map(|port| linux_path_access_issue(port, AccessTransport::Serial)),
+        );
+        device.access.extend(
+            device
+                .volume
+                .as_deref()
+                .and_then(|volume| linux_path_access_issue(volume, AccessTransport::Uf2Drive)),
+        );
         let direct_usb = device.programmer().is_some()
             || device.id.starts_with("probe:")
             || device.pico_reset_interface.is_some()
@@ -797,20 +840,9 @@ fn add_linux_access_issues(usb: &[nusb::DeviceInfo], devices: &mut [Device]) {
                 info.busnum(),
                 info.device_address()
             ));
-            if denied(&path) {
-                device.access.push(AccessIssue {
-                    transport: AccessTransport::DirectUsb,
-                    reason: AccessReason::PermissionDenied,
-                    os_code: None,
-                    interface: None,
-                    port: None,
-                    windows_instance: None,
-                    message: format!(
-                        "Permission denied for {}; run fff setup to configure USB access.",
-                        path.display()
-                    ),
-                });
-            }
+            device
+                .access
+                .extend(linux_path_access_issue(&path, AccessTransport::DirectUsb));
         }
     }
 }

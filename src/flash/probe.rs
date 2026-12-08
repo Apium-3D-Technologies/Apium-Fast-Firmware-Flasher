@@ -273,7 +273,17 @@ pub(super) fn select(plan: &Prepared) -> Result<(Device, File)> {
             "Select exactly one debug probe with --probe. Run fff list to find connected probes."
         );
     };
-    let attached = devices::scan()?
+    let id = format!("probe:{}", selector(info));
+    let snapshot = devices::scan()?;
+    #[cfg(target_os = "linux")]
+    if let Some(issue) = snapshot
+        .iter()
+        .find(|device| device.id == id)
+        .and_then(|device| device.protocol_access_issue(plan.protocol))
+    {
+        return Err(issue.clone().into());
+    }
+    let attached = snapshot
         .into_iter()
         .filter(|d| {
             !d.id.starts_with("probe:")
@@ -284,7 +294,7 @@ pub(super) fn select(plan: &Prepared) -> Result<(Device, File)> {
         .collect::<Vec<_>>();
     ensure!(attached.len() <= 1, "Ambiguous debug probe identity");
     let device = Device {
-        id: format!("probe:{}", selector(info)),
+        id,
         name: info.identifier.clone(),
         vid: Some(info.vendor_id),
         pid: Some(info.product_id),

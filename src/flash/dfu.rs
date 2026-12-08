@@ -10,7 +10,10 @@ use nusb::{MaybeFuture, transfer::TransferError};
 
 use super::mcu_info::{self, Report};
 use super::{Erase, Job, Prepared, Stage, Verification};
-use crate::{boards::Board, devices::Device};
+use crate::{
+    boards::Board,
+    devices::{AccessTransport, Device},
+};
 
 const DOWNLOAD: u8 = 1;
 const UPLOAD: u8 = 2;
@@ -42,10 +45,13 @@ fn connect(target: &Device) -> Result<DfuNusb> {
     } else {
         "Check permissions for the selected USB device. Run `fff guide permissions`."
     };
+    let access_error =
+        |error| crate::diagnostics::device_access_error(error, AccessTransport::DirectUsb, None);
     let device = candidate
         .open()
         .wait()
-        .with_context(|| format!("Could not open USB DFU. {diagnostic}"))?;
+        .with_context(|| format!("Could not open USB DFU. {diagnostic}"))
+        .map_err(access_error)?;
     let config = device.active_configuration()?;
     let interface_number = config
         .interface_alt_settings()
@@ -60,7 +66,8 @@ fn connect(target: &Device) -> Result<DfuNusb> {
     let interface = device
         .claim_interface(interface_number)
         .wait()
-        .with_context(|| format!("Could not claim USB DFU. {diagnostic}"))?;
+        .with_context(|| format!("Could not claim USB DFU. {diagnostic}"))
+        .map_err(access_error)?;
     Ok(pollster::block_on(DfuNusb::open(device, interface, 0))?)
 }
 

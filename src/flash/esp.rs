@@ -776,6 +776,13 @@ fn open(path: &str) -> Result<Port> {
         .dtr_on_open(false)
         .open_native()
         .context("Could not open the ESP serial port. Run `fff guide permissions`.")
+        .map_err(|error| {
+            crate::diagnostics::device_access_error(
+                error,
+                crate::devices::AccessTransport::Serial,
+                Some(std::path::Path::new(path)),
+            )
+        })
 }
 
 struct EspProgress<'a, 'b> {

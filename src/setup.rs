@@ -250,17 +250,26 @@ pub(crate) fn set_access_policy(policy: AccessPolicy) {
 pub(crate) fn prepare_active(device: &Device) -> Result<Device> {
     use crate::devices::AccessReason;
     let repairable = device.access.iter().any(|issue| {
-        matches!(
-            issue.reason,
-            AccessReason::DriverMissing
-                | AccessReason::PermissionDenied
-                | AccessReason::SerialUnavailable
-        )
+        (!cfg!(target_os = "linux") || issue.transport != crate::devices::AccessTransport::Uf2Drive)
+            && matches!(
+                issue.reason,
+                AccessReason::DriverMissing
+                    | AccessReason::PermissionDenied
+                    | AccessReason::SerialUnavailable
+            )
     });
     if !repairable {
         return Ok(device.clone());
     }
-    crate::cli::progress::suspend_active(|| repair_active(device))
+    let result = crate::cli::progress::suspend_active(|| repair_active(device));
+    #[cfg(target_os = "linux")]
+    if let Some(issue) = device.access.iter().find(|issue| {
+        issue.reason == AccessReason::PermissionDenied
+            && issue.transport != crate::devices::AccessTransport::Uf2Drive
+    }) {
+        return result.context(issue.clone());
+    }
+    result
 }
 
 fn repair_active(device: &Device) -> Result<Device> {
@@ -334,12 +343,14 @@ fn repair_active(device: &Device) -> Result<Device> {
             .collect();
         if let [current] = matching.as_slice()
             && current.access.iter().all(|issue| {
-                !matches!(
-                    issue.reason,
-                    AccessReason::DriverMissing
-                        | AccessReason::PermissionDenied
-                        | AccessReason::SerialUnavailable
-                )
+                (cfg!(target_os = "linux")
+                    && issue.transport == crate::devices::AccessTransport::Uf2Drive)
+                    || !matches!(
+                        issue.reason,
+                        AccessReason::DriverMissing
+                            | AccessReason::PermissionDenied
+                            | AccessReason::SerialUnavailable
+                    )
             })
         {
             let mut current = (*current).clone();
@@ -348,7 +359,9 @@ fn repair_active(device: &Device) -> Result<Device> {
             }
             return Ok(current);
         }
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline
+            || (cfg!(target_os = "linux") && steps.iter().all(|step| step.status == "ready"))
+        {
             break;
         }
         std::thread::sleep(crate::devices::POLL_INTERVAL);

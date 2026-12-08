@@ -22,6 +22,21 @@ pub(super) fn boot_candidate(
         .collect();
     match candidates.as_slice() {
         [device] => {
+            #[cfg(target_os = "linux")]
+            if let Some(issue) = device.protocol_access_issue(protocol) {
+                let issue = if let Some(port) = issue.port.as_deref() {
+                    // The TTY node can appear just before udev applies its permissions.
+                    std::thread::sleep(devices::POLL_INTERVAL);
+                    devices::linux_path_access_issue(port, issue.transport)
+                } else {
+                    Some(issue.clone())
+                };
+                if let Some(issue) = issue {
+                    return Err(
+                        anyhow::Error::from(issue).context("The selected bootloader appeared")
+                    );
+                }
+            }
             crate::access::release_for_protocol(device, protocol)?;
             Ok(Some((*device).clone()))
         }
@@ -72,7 +87,7 @@ pub(super) fn caterina(
         "Requesting Caterina bootloader",
         None,
     );
-    let touch_error = touch_1200(target.serial_path()?).err();
+    let touch_error = serial_bootloader_request(touch_1200(target.serial_path()?))?;
     let deadline = Instant::now() + wait.unwrap_or(Duration::from_secs(30));
     while Instant::now() < deadline {
         job.wait()?;
@@ -85,6 +100,13 @@ pub(super) fn caterina(
         board.instructions,
         touch_error.map_or(String::new(), |e| format!(" Reset request: {e}"))
     )
+}
+
+pub(super) fn serial_bootloader_request(request: Result<()>) -> Result<Option<anyhow::Error>> {
+    match request {
+        Err(error) if crate::diagnostics::linux_access_denied(&error) => Err(error),
+        request => Ok(request.err()),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

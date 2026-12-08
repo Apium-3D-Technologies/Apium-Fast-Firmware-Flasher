@@ -53,7 +53,14 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         .create_new(true)
         .write(true)
         .open(&destination)
-        .with_context(|| format!("Could not create {}", destination.display()))?;
+        .with_context(|| format!("Could not create {}", destination.display()))
+        .map_err(|error| {
+            crate::diagnostics::device_access_error(
+                error,
+                devices::AccessTransport::Uf2Drive,
+                Some(mount),
+            )
+        })?;
     let mut written = 0;
     for chunk in bytes.chunks(16 * 1024) {
         job.mutate()?;

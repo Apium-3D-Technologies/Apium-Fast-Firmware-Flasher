@@ -2,6 +2,61 @@ use crate::{devices, flash};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+pub(crate) fn device_access_error(
+    error: anyhow::Error,
+    transport: devices::AccessTransport,
+    path: Option<&std::path::Path>,
+) -> anyhow::Error {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{Error, ErrorKind};
+        if error.is::<devices::AccessIssue>() {
+            return error;
+        }
+        let denied = error.chain().find_map(|cause| {
+            if let Some(io) = cause.downcast_ref::<Error>()
+                && (io.kind() == ErrorKind::PermissionDenied
+                    || (transport == devices::AccessTransport::Uf2Drive
+                        && io.raw_os_error() == Some(libc::EROFS)))
+            {
+                return Some(io.raw_os_error().map(|code| code as u32));
+            }
+            let usb = cause.downcast_ref::<nusb::Error>().or_else(|| match cause
+                .downcast_ref::<picoboot_nusb::UsbError>(
+            )? {
+                picoboot_nusb::UsbError::Open(_, error)
+                | picoboot_nusb::UsbError::DetachKernelDriver(_, error)
+                | picoboot_nusb::UsbError::ClaimInterface(_, error) => Some(error),
+                _ => None,
+            });
+            if let Some(usb) = usb
+                && usb.kind() == nusb::ErrorKind::PermissionDenied
+            {
+                return Some(usb.os_error());
+            }
+            cause
+                .downcast_ref::<serialport::Error>()
+                .filter(|serial| {
+                    serial.kind() == serialport::ErrorKind::Io(ErrorKind::PermissionDenied)
+                })
+                .map(|_| None)
+        });
+        if let Some(code) = denied {
+            return error.context(devices::linux_permission_issue(transport, path, code));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (transport, path);
+    error
+}
+
+pub(crate) fn linux_access_denied(error: &anyhow::Error) -> bool {
+    cfg!(target_os = "linux")
+        && error
+            .downcast_ref::<devices::AccessIssue>()
+            .is_some_and(|issue| issue.reason == devices::AccessReason::PermissionDenied)
+}
+
 /// A recovery action shared by the device views, CLI errors, and operation reports.
 #[derive(Clone, Debug, serde::Serialize, thiserror::Error)]
 #[error("{action}")]

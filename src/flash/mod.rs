@@ -711,7 +711,13 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         })?;
         let lock = lock_target(&target, plan.protocol)?;
         if target.vid.is_some() {
-            target.revalidate(&devices::scan()?)?;
+            let current = target.revalidate(&devices::scan()?)?;
+            #[cfg(target_os = "linux")]
+            if let Some(issue) = current.protocol_access_issue(plan.protocol) {
+                return Err(issue.clone().into());
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = current;
         }
         crate::access::release_port(&target)?;
         return Ok((target, lock));
@@ -722,6 +728,16 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         Some(device) => Some(device.revalidate(&initial)?),
         None => None,
     };
+    #[cfg(target_os = "linux")]
+    if let Some(device) = selected.as_ref()
+        && device.id.starts_with("explicit:")
+        && let Ok(port) = device.serial_path()
+        && port.is_absolute()
+        && let Some(issue) =
+            devices::linux_path_access_issue(port, devices::AccessTransport::Serial)
+    {
+        return Err(issue.into());
+    }
     let lock = selected
         .as_ref()
         .map(|device| lock_target(device, plan.protocol))
@@ -802,6 +818,9 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         wait_for_pico_flash(request, timeout, &plan.board.instructions, job, wait)?
     } else {
         if let Some(Err(error)) = request {
+            if crate::diagnostics::linux_access_denied(&error) {
+                return Err(error);
+            }
             job.emit(
                 Stage::WaitingForBootloader,
                 format!("Could not request BOOTSEL: {error:#}"),
@@ -831,6 +850,7 @@ fn wait_for_pico_flash(
             }
             "The selected Pico did not enter BOOTSEL automatically".to_owned()
         }
+        Some(Err(error)) if crate::diagnostics::linux_access_denied(&error) => return Err(error),
         Some(Err(error)) => format!("Could not request BOOTSEL: {error:#}"),
         None => "Automatic BOOTSEL is unavailable".to_owned(),
     };
@@ -905,13 +925,20 @@ fn touch_nano_every(path: &Path, job: &Job<'_>) -> Result<()> {
 }
 
 fn touch_baud(path: &Path, baud: u32) -> Result<()> {
+    let access_error = |error| {
+        crate::diagnostics::device_access_error(error, devices::AccessTransport::Serial, Some(path))
+    };
     let mut port = serialport::new(path.to_str().context("Unsupported serial port name")?, baud)
         .dtr_on_open(true)
         .timeout(Duration::from_millis(500))
-        .open()?;
+        .open()
+        .with_context(|| format!("Could not open {} for the serial reset", path.display()))
+        .map_err(access_error)?;
     // Give firmware time to observe DTR asserted before sending the falling edge.
     thread::sleep(Duration::from_millis(50));
-    port.write_data_terminal_ready(false)?;
+    port.write_data_terminal_ready(false)
+        .context("Could not signal the serial reset")
+        .map_err(access_error)?;
     Ok(())
 }
 
@@ -922,6 +949,38 @@ pub fn helper_smoke_test() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn denied_pico_reset_reports_access_instead_of_waiting_for_bootsel() {
+        let reset = crate::diagnostics::device_access_error(
+            std::io::Error::from_raw_os_error(libc::EACCES).into(),
+            devices::AccessTransport::Serial,
+            Some(Path::new("/dev/ttyACM0")),
+        );
+        let mut job = Job {
+            cancel: &Cancel::default(),
+            progress: &mut |_| panic!("A denied reset must not start a manual wait"),
+            changed: false,
+            stage: None,
+            prepared: Default::default(),
+            evidence: Evidence::default(),
+        };
+        let error = wait_for_pico_flash(
+            Some(Err(reset)),
+            Duration::from_secs(30),
+            "Hold BOOTSEL while reconnecting the board.",
+            &mut job,
+            |_, _| panic!("A denied reset must not poll for a bootloader"),
+        )
+        .unwrap_err();
+        let remedy = crate::diagnostics::Remedy::for_error(&error).unwrap();
+        assert_eq!(remedy.reason, "permission_denied");
+        assert_eq!(remedy.transport, Some(devices::AccessTransport::Serial));
+        assert!(remedy.action.contains("/dev/ttyACM0"));
+        assert!(remedy.action.contains("fff setup"));
+        assert!(!job.changed);
+    }
 
     #[test]
     fn pico_flash_prompts_only_when_automatic_bootsel_fails() -> Result<()> {

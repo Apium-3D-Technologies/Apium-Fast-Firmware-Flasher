@@ -326,7 +326,19 @@ mod linux {
         let authorized = parent.join("authorized");
         // Open before disconnecting: permission failures must leave USB untouched.
         let mut control = fs::OpenOptions::new().write(true).open(&authorized)
-            .context("Automatic Klipper USB takeover needs write access to the selected USB authorized attribute; run this operation with the required Linux permissions")?;
+            .map_err(|error| {
+                let denied = error.kind() == std::io::ErrorKind::PermissionDenied;
+                let error = anyhow::Error::from(error).context(format!(
+                    "Automatic Klipper USB takeover could not open {} for writing", authorized.display()
+                ));
+                if denied && unsafe { libc::geteuid() } != 0 {
+                    return error.context(crate::diagnostics::Remedy::new(
+                        "permission_denied",
+                        "Automatic Klipper USB takeover requires write access to USB sysfs. Run this FFF command with sudo or release the serial port manually.",
+                    ));
+                }
+                error
+            })?;
         cycle_authorization(&mut control, || fs::write(&authorized, b"1")).context(
             "USB takeover failed; if the device is absent, reconnect the selected board",
         )?;

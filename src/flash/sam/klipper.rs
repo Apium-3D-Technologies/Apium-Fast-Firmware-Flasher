@@ -105,7 +105,7 @@ fn with_rom<T>(
     );
     // Klipper's SAM3X 1200-baud handler selects ROM boot using GPNVM1 and resets.
     // The Arduino Due Programming port implements a different, destructive reset.
-    let touch_error = touch_1200(port).err();
+    let touch_error = super::super::recovery::serial_bootloader_request(touch_1200(port))?;
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut monitor = loop {
         if let Some(boot) = super::super::recovery::boot_candidate(
@@ -113,9 +113,14 @@ fn with_rom<T>(
             target,
             board,
             Protocol::SamBa,
-        )? && let Ok(monitor) = SerialMonitor::connect(boot.serial_path()?, true)
-        {
-            break monitor;
+        )? {
+            match SerialMonitor::connect(boot.serial_path()?, true) {
+                Ok(monitor) => break monitor,
+                Err(error) if crate::diagnostics::linux_access_denied(&error) => {
+                    return Err(error).context("The selected SAM-BA bootloader appeared");
+                }
+                Err(_) => {}
+            }
         }
         if Instant::now() >= deadline {
             return match touch_error {

@@ -11,7 +11,11 @@ use picoboot_nusb::UsbDevice;
 
 use super::mcu_info::{Report, hex};
 use super::{Job, Prepared, Stage, Verification};
-use crate::{boards::Board, devices::Device, firmware::Segment};
+use crate::{
+    boards::Board,
+    devices::{AccessTransport, Device},
+    firmware::Segment,
+};
 
 fn selected_info(target: &Device) -> Result<nusb::DeviceInfo> {
     nusb::list_devices()
@@ -31,7 +35,8 @@ fn open(target: &Device) -> Result<Picoboot> {
         return Err(issue.clone().into());
     }
     let usb = pollster::block_on(UsbDevice::new(selected_info(target)?))
-        .context("Could not open PICOBOOT; check USB permissions / the PICOBOOT interface's WinUSB driver (fff guide permissions)")?;
+        .context("Could not open PICOBOOT; check USB permissions / the PICOBOOT interface's WinUSB driver (fff guide permissions)")
+        .map_err(|error| crate::diagnostics::device_access_error(error, AccessTransport::Picoboot, None))?;
     let mut pico = Picoboot::new(usb)?;
     pollster::block_on(pico.connect())?;
     Ok(pico)
@@ -47,13 +52,19 @@ pub(super) fn request_flash_boot(target: &Device) -> Result<()> {
 }
 
 fn request_reset(target: &Device, request: u8) -> Result<()> {
+    let access_error =
+        |error| crate::diagnostics::device_access_error(error, AccessTransport::Picoboot, None);
     if let Some(issue) = target.protocol_access_issue(crate::boards::Protocol::Picoboot) {
         return Err(issue.clone().into());
     }
     let number = target
         .pico_reset_interface
         .context("No Pico USB reset interface")?;
-    let device = selected_info(target)?.open().wait()?;
+    let device = selected_info(target)?
+        .open()
+        .wait()
+        .context("Could not open the Pico USB reset device")
+        .map_err(access_error)?;
     ensure!(
         device
             .active_configuration()?
@@ -69,7 +80,8 @@ fn request_reset(target: &Device, request: u8) -> Result<()> {
     let interface = device
         .claim_interface(number)
         .wait()
-        .context("Could not claim Pico reset interface; check USB permissions / WinUSB binding")?;
+        .context("Could not claim Pico reset interface; check USB permissions / WinUSB binding")
+        .map_err(access_error)?;
     let result = interface
         .control_out(
             ControlOut {

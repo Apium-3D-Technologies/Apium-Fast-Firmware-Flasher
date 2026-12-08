@@ -351,8 +351,12 @@ fn enter_bootloader(
         return SerialMonitor::connect(path, true)
             .context("Could not open the native SAM-BA bootloader");
     }
-    if !native && let Ok(monitor) = SerialMonitor::connect(path, false) {
-        return Ok(monitor);
+    if !native {
+        match SerialMonitor::connect(path, false) {
+            Ok(monitor) => return Ok(monitor),
+            Err(error) if crate::diagnostics::linux_access_denied(&error) => return Err(error),
+            Err(_) => {}
+        }
     }
     if native {
         ensure!(
@@ -366,7 +370,7 @@ fn enter_bootloader(
         None,
     );
     job.mutate()?;
-    let touch_error = touch_1200(path).err();
+    let touch_error = super::recovery::serial_bootloader_request(touch_1200(path))?;
     if !native && let Some(error) = touch_error {
         return Err(error).context("Could not trigger the Programming port reset");
     }
@@ -386,8 +390,12 @@ fn enter_bootloader(
         };
         if let Some(device) = candidate {
             let boot_port = if native { device.serial_path()? } else { path };
-            if let Ok(monitor) = SerialMonitor::connect(boot_port, native) {
-                return Ok(monitor);
+            match SerialMonitor::connect(boot_port, native) {
+                Ok(monitor) => return Ok(monitor),
+                Err(error) if crate::diagnostics::linux_access_denied(&error) => {
+                    return Err(error).context("The selected SAM-BA bootloader appeared");
+                }
+                Err(_) => {}
             }
         }
         if Instant::now() >= deadline {
@@ -460,7 +468,15 @@ impl SerialMonitor {
         )
         .dtr_on_open(true)
         .timeout(Duration::from_millis(450))
-        .open()?;
+        .open()
+        .with_context(|| format!("Could not open {} for SAM-BA", path.display()))
+        .map_err(|error| {
+            crate::diagnostics::device_access_error(
+                error,
+                devices::AccessTransport::Serial,
+                Some(path),
+            )
+        })?;
         port.clear(serialport::ClearBuffer::Input)?;
         if !native {
             // The ROM UART synchronizes with two autobaud bytes and a delimiter.
