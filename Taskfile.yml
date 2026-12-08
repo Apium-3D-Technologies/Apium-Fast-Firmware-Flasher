@@ -55,7 +55,7 @@ tasks:
       - cargo xtask setup {{.CLI_ARGS}}
 
   build:
-    desc: Build one release executable or copy all six to dist with --all
+    desc: Build the local fff or write cross-builds to dist. Use --all for all six release executables.
     cmds:
       - cargo update --workspace --offline
       - cargo xtask build {{default .CLI_ARGS .BUILD_ARGS}}

@@ -254,17 +254,22 @@ impl Workspace {
             }
             Action::Build { targets } => {
                 let all = targets.all;
+                let native_target = self.target(None).ok();
                 let mut executables = Vec::new();
                 for target in self.release_targets(targets)? {
                     let helper = self.prepare(&target)?;
                     let executable = self.build(&target, &helper)?;
-                    if all {
+                    let native = native_target.as_deref() == Some(target.as_str());
+                    if native {
+                        self.copy_root_executable(&executable)?;
+                    }
+                    if all || !native {
                         executables.push(executable);
                     } else {
                         println!("{}", executable.display());
                     }
                 }
-                if all {
+                if !executables.is_empty() {
                     self.publish_executables(&executables)?;
                 }
             }
@@ -326,13 +331,15 @@ impl Workspace {
                         profile,
                         "--bin",
                         "fff",
+                        "--target",
+                        &self.host,
                         "--message-format=json-render-diagnostics",
                     ])
                     .stderr(Stdio::inherit())
                     .output()?;
                 ensure!(build.status.success(), "Development build failed.");
                 let executable = dev::executable(&build.stdout)?;
-                self.copy_root_executable(&self.host, &executable)?;
+                self.copy_root_executable(&executable)?;
                 dev::install(&executable)?;
                 let status = Command::new(&executable)
                     .current_dir(&self.root)
@@ -660,18 +667,11 @@ impl Workspace {
         verify_binary(&cargo_executable, target)?;
         let executable = outputs.join(BundleNames::new(target).executable);
         copy_executable(&cargo_executable, &executable)?;
-        self.copy_root_executable(target, &executable)?;
         Ok(executable)
     }
 
-    fn copy_root_executable(&self, target: &str, executable: &Path) -> Result<()> {
-        let native = target == self.host || self.target(None).is_ok_and(|native| native == target);
-        let name = if native {
-            fff_name(target).to_owned()
-        } else {
-            BundleNames::new(target).executable
-        };
-        let destination = self.root.join(name);
+    fn copy_root_executable(&self, executable: &Path) -> Result<()> {
+        let destination = self.root.join(NAME);
         copy_executable(executable, &destination)
             .with_context(|| format!("Could not update {}.", destination.display()))
     }

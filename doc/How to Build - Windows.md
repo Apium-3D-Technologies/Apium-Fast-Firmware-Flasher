@@ -34,6 +34,8 @@ task bundle
 ```
 
 The Rust target is `x86_64-pc-windows-msvc`. The build writes `target/fff/build/fff_windows_amd64.exe` and the bundle produces `dist/fff_windows_amd64.exe` and `dist/fff_windows_amd64.msi`.
+To run the extensionless `fff` copy from the repository root in PowerShell, use `Start-Process -FilePath .\fff -ArgumentList '--version' -NoNewWindow -Wait`.
+
 The MSI installs for all users and requires administrator approval. To include
 the optional public desktop shortcut in an unattended deployment, run this from
 an elevated PowerShell.
