@@ -1731,6 +1731,7 @@ fn system_dll(name: &str) -> bool {
                 | "wintrust.dll"
                 | "winusb.dll"
                 | "ws2_32.dll"
+                | "wtsapi32.dll"
         )
 }
 
