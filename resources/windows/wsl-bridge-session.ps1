@@ -101,9 +101,12 @@ try {
     $trigger.StartBoundary = (Get-Date).AddDays(-1).ToString('s')
     $trigger.EndBoundary = (Get-Date).AddMinutes(2).ToString('s')
     $action = $task.Actions.Create(0)
-    $action.Path = Join-Path $PSHOME 'powershell.exe'
+    # Task Scheduler can allocate a console before PowerShell reads its
+    # window style. Start it inside a headless Windows console instead.
+    $action.Path = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
     $action.WorkingDirectory = [Environment]::SystemDirectory
-    $action.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $action.Arguments = '--headless "{0}" -NoProfile -NonInteractive -EncodedCommand {1}' -f $powershell, $encoded
     $registered = $folder.RegisterTaskDefinition($name, $task, 2, $sid.Value, $null, 3)
     $connection = $pipe.WaitForConnectionAsync()
     $registered.RunEx($null, 4, $payload.session, $null) | Out-Null # TASK_RUN_USE_SESSION_ID
