@@ -28,6 +28,10 @@ use windows_sys::Win32::{
 
 use crate::{devices, flash::Cancel};
 
+mod accounts;
+
+use accounts::Account;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RETRY_INTERVAL: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -84,6 +88,34 @@ struct Connected {
     last_error: Option<String>,
 }
 
+struct Destination {
+    account: Account,
+    distribution: String,
+}
+
+impl Destination {
+    fn label(&self) -> String {
+        format!(
+            "{} · {}",
+            clean(&self.account.name),
+            clean(&self.distribution)
+        )
+    }
+
+    fn attach(&self, usbipd: &Path, bus_id: &str, cancel: &Cancel) -> Result<String> {
+        self.account.run(
+            usbipd,
+            &[
+                "attach",
+                "--busid",
+                bus_id,
+                &format!("--wsl={}", self.distribution),
+            ],
+            cancel,
+        )
+    }
+}
+
 fn usb_id(instance: &str) -> Option<(u16, u16)> {
     let instance = instance.strip_prefix("USB\\VID_")?;
     let (vid, instance) = instance.split_once("&PID_")?;
@@ -116,6 +148,7 @@ fn target(
 
 pub(super) fn run(
     distribution: Option<&str>,
+    windows_user: Option<&str>,
     can_prompt: bool,
     extra: &[(u16, u16)],
     cancel: &Cancel,
@@ -133,28 +166,12 @@ pub(super) fn run(
         "Update usbipd-win to version 5 or later."
     );
     check_service()?;
-    let distributions = running_distributions(cancel)?;
-    let distribution = if let Some(name) = distribution {
-        distributions
-            .iter()
-            .find(|candidate| candidate.eq_ignore_ascii_case(name))
-            .with_context(|| {
-                format!(
-                    "WSL 2 distribution '{name}' is not running. Available: {}.",
-                    distributions.join(", ")
-                )
-            })?
-    } else {
-        ensure!(
-            can_prompt,
-            "Select a running WSL 2 distribution with --distribution <NAME>."
-        );
-        &distributions
-            [super::prompt::select("Choose a running WSL 2 distribution", &distributions)?]
-    };
+    let destinations = destinations(windows_user, can_bind, cancel)?;
+    let destination = select_destination(&destinations, distribution, can_prompt)?;
+    let label = destination.label();
 
     log(&format!(
-        "Watching for USB microcontrollers via '{distribution}'. Keep its WSL 2 shell open. Press Ctrl+C to stop."
+        "Watching for USB microcontrollers via {label}. Keep its WSL 2 shell open. Press Ctrl+C to stop."
     ))?;
     let mut connected = BTreeMap::<DeviceKey, Connected>::new();
     let mut last_scan_error = None;
@@ -167,7 +184,7 @@ pub(super) fn run(
                     &devices,
                     &mut connected,
                     extra,
-                    distribution,
+                    destination,
                     can_bind,
                     cancel,
                 )?;
@@ -185,6 +202,120 @@ pub(super) fn run(
     }
     log("WSL bridge stopped.")?;
     Ok(())
+}
+
+fn matches_account(account: &str, requested: &str) -> bool {
+    account.eq_ignore_ascii_case(requested)
+        || (!requested.contains('\\')
+            && account
+                .rsplit('\\')
+                .next()
+                .is_some_and(|user| user.eq_ignore_ascii_case(requested)))
+}
+
+fn destinations(
+    windows_user: Option<&str>,
+    elevated: bool,
+    cancel: &Cancel,
+) -> Result<Vec<Destination>> {
+    let wsl = crate::setup::system_directory()?.join("wsl.exe");
+    ensure!(wsl.is_file(), "WSL is missing. Run wsl --install.");
+    let current = Account::current()?;
+    if !elevated && let Some(requested) = windows_user {
+        ensure!(
+            matches_account(&current.name, requested),
+            "Run as Administrator to select another Windows account."
+        );
+    }
+    let mut accounts = if elevated {
+        match current.other_sessions() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                log(&format!("Could not list other Windows sessions: {error:#}"))?;
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    accounts.insert(0, current);
+    if let Some(requested) = windows_user {
+        accounts.retain(|account| matches_account(&account.name, requested));
+        ensure!(
+            !accounts.is_empty(),
+            "Windows account '{requested}' has no signed-in session."
+        );
+        ensure!(
+            accounts.len() == 1,
+            "Several Windows accounts match '{requested}'. Use --windows-user DOMAIN\\USER."
+        );
+    }
+    let mut destinations = Vec::new();
+    for account in accounts {
+        if cancel.requested() {
+            break;
+        }
+        match running_distributions(&account, &wsl, cancel) {
+            Ok(names) => destinations.extend(names.into_iter().map(|distribution| Destination {
+                account: account.clone(),
+                distribution,
+            })),
+            Err(error) if !cancel.requested() => {
+                log(&format!(
+                    "Could not query WSL for {}: {error:#}",
+                    account.name
+                ))?;
+            }
+            Err(_) => break,
+        }
+    }
+    if !elevated {
+        ensure!(
+            !destinations.is_empty(),
+            "No WSL 2 distribution is running for this Windows account. Open a WSL 2 shell or run as Administrator to include other signed-in accounts."
+        );
+    }
+    ensure!(
+        !destinations.is_empty(),
+        "No running WSL 2 distribution found in the selected Windows sessions."
+    );
+    Ok(destinations)
+}
+
+fn select_destination<'a>(
+    destinations: &'a [Destination],
+    distribution: Option<&str>,
+    can_prompt: bool,
+) -> Result<&'a Destination> {
+    if let Some(name) = distribution {
+        let mut matches = destinations
+            .iter()
+            .filter(|item| item.distribution.eq_ignore_ascii_case(name));
+        let destination = matches.next().with_context(|| {
+            format!(
+                "WSL 2 distribution '{name}' is not running. Available: {}.",
+                destinations
+                    .iter()
+                    .map(Destination::label)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        ensure!(
+            matches.next().is_none(),
+            "Several Windows accounts are running '{name}'. Specify --windows-user DOMAIN\\USER."
+        );
+        return Ok(destination);
+    }
+    ensure!(
+        can_prompt,
+        "Select a running WSL 2 distribution with --distribution <NAME>."
+    );
+    let labels: Vec<_> = destinations.iter().map(Destination::label).collect();
+    Ok(&destinations[super::prompt::select(
+        "Choose a running WSL 2 distribution by Windows account",
+        &labels,
+    )?])
 }
 
 fn snapshot(usbipd: &Path, cancel: &Cancel) -> Result<BTreeMap<DeviceKey, UsbipdDevice>> {
@@ -259,7 +390,7 @@ fn forward(
     devices: &BTreeMap<DeviceKey, UsbipdDevice>,
     connected: &mut BTreeMap<DeviceKey, Connected>,
     extra: &[(u16, u16)],
-    distribution: &str,
+    destination: &Destination,
     can_bind: bool,
     cancel: &Cancel,
 ) -> Result<()> {
@@ -289,16 +420,18 @@ fn forward(
         && when <= Instant::now()
         && !cancel.requested()
     {
-        let mut args = vec![action, "--busid", bus_id.as_str()];
-        if action == "attach" {
-            args.extend(["--wsl", distribution]);
-        }
-        match process(usbipd, &args, cancel) {
+        let result = if action == "attach" {
+            destination.attach(usbipd, bus_id, cancel)
+        } else {
+            process(usbipd, &["bind", "--busid", bus_id], cancel)
+        };
+        match result {
             Ok(_) => {
                 if action == "attach" {
                     log(&format!(
-                        "Forwarded to WSL {} via '{distribution}'",
-                        entry.label
+                        "Forwarded to WSL {} via {}",
+                        entry.label,
+                        destination.label()
                     ))?;
                 }
                 entry.last_error = None;
@@ -325,7 +458,7 @@ fn forward(
 
 fn transfer_error(action: &str, error: &str) -> String {
     if action == "attach" && error.starts_with("There is no WSL 2 distribution running") {
-        return "attach: No WSL 2 distribution is running for this Windows account. Run fff wsl-bridge from the Windows account that runs WSL.".into();
+        return "attach: No WSL 2 distribution is running in the selected Windows account. Reopen its WSL shell.".into();
     }
     format!("{action}: {error}")
 }
@@ -397,33 +530,22 @@ fn check_service() -> Result<()> {
     Ok(())
 }
 
-fn running_distributions(cancel: &Cancel) -> Result<Vec<String>> {
-    let wsl = crate::setup::system_directory()?.join("wsl.exe");
-    ensure!(wsl.is_file(), "WSL is missing. Run wsl --install.");
-    let list = match process(&wsl, &["--list", "--verbose"], cancel) {
+fn running_distributions(account: &Account, wsl: &Path, cancel: &Cancel) -> Result<Vec<String>> {
+    let list = match account.run(wsl, &["--list", "--verbose"], cancel) {
         Ok(list) => list,
         Err(error) if !cancel.requested() => {
             ensure!(
-                process(&wsl, &["--status"], cancel).is_ok(),
+                account.run(wsl, &["--status"], cancel).is_ok(),
                 "WSL is unavailable: {error}. Check wsl --status or run wsl --install."
             );
-            bail!(
-                "Could not list WSL distributions: {error} Run fff wsl-bridge from the Windows account that runs WSL."
-            );
+            bail!("Could not list WSL distributions: {error}");
         }
         Err(error) => return Err(error),
     };
     // Some WSL versions ignore --running when it is combined with --verbose.
     // Match the names from the quiet list against the versions in the verbose list.
-    let running = process(&wsl, &["--list", "--running", "--quiet"], cancel).context(
-        "Could not list running WSL distributions. Open a WSL 2 shell with this Windows account.",
-    )?;
-    let distributions = running_wsl2(&list, &running);
-    ensure!(
-        !distributions.is_empty(),
-        "No WSL 2 distribution is running for this Windows account. Open a WSL 2 shell with this account or run fff wsl-bridge from the account that runs WSL."
-    );
-    Ok(distributions)
+    let running = account.run(wsl, &["--list", "--running", "--quiet"], cancel)?;
+    Ok(running_wsl2(&list, &running))
 }
 
 fn running_wsl2(list: &str, running: &str) -> Vec<String> {
@@ -441,6 +563,15 @@ fn running_wsl2(list: &str, running: &str) -> Vec<String> {
 }
 
 fn process(exe: &Path, args: &[&str], cancel: &Cancel) -> Result<String> {
+    process_with_timeout(exe, args, COMMAND_TIMEOUT, cancel)
+}
+
+fn process_with_timeout(
+    exe: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     let mut child = Command::new(exe)
@@ -451,7 +582,7 @@ fn process(exe: &Path, args: &[&str], cancel: &Cancel) -> Result<String> {
         .stderr(stderr.try_clone()?)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -629,7 +760,7 @@ mod tests {
                 "attach",
                 "There is no WSL 2 distribution running; keep a command prompt open."
             )
-            .contains("the Windows account that runs WSL")
+            .contains("the selected Windows account")
         );
         assert_eq!(
             transfer_error(
@@ -666,5 +797,35 @@ mod tests {
             ["Ubuntu", "podman-machine-default"]
         );
         assert!(running_wsl2(verbose, "").is_empty());
+    }
+
+    #[test]
+    fn account_qualifies_duplicate_distribution_names() -> Result<()> {
+        let mut first = Account::current()?;
+        first.name = r"WORKSTATION\julian".into();
+        let mut second = first.clone();
+        second.name = r"WORKSTATION\operator".into();
+        let choices = [
+            Destination {
+                account: first,
+                distribution: "Ubuntu".into(),
+            },
+            Destination {
+                account: second,
+                distribution: "Ubuntu".into(),
+            },
+        ];
+        assert!(matches_account(&choices[0].account.name, "Julian"));
+        assert!(!matches_account(&choices[0].account.name, r"OTHER\julian"));
+        assert!(
+            select_destination(&choices, Some("Ubuntu"), false)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("--windows-user")
+        );
+        let destination = select_destination(&choices[..1], Some("ubuntu"), false)?;
+        assert_eq!(destination.label(), r"WORKSTATION\julian · Ubuntu");
+        Ok(())
     }
 }

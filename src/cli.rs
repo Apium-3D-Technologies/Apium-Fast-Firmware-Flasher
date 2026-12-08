@@ -350,8 +350,8 @@ enum Command {
 pub(crate) enum WindowsCommand {
     /// Automatically forward connected USB microcontrollers to WSL 2 from Windows.
     ///
-    /// Run from the Windows account that runs WSL 2, with usbipd-win 5+ installed.
-    /// Select a running WSL 2 distribution when prompted.
+    /// With usbipd-win 5+ installed, select a running WSL 2 distribution.
+    /// Run as Administrator to include other signed-in Windows accounts.
     /// An administrator can share new devices with usbipd bind or allow them with an
     /// AutoBind policy. The live log continues until Ctrl+C.
     #[command(display_order = 12)]
@@ -359,6 +359,9 @@ pub(crate) enum WindowsCommand {
         /// Select a running WSL 2 distribution by name for unattended use.
         #[arg(long, value_name = "NAME")]
         distribution: Option<String>,
+        /// Select the distribution's Windows account, such as WORKSTATION\julian.
+        #[arg(long, value_name = "ACCOUNT")]
+        windows_user: Option<String>,
         /// Also forward this USB vendor and product ID, such as 1209:0001. Repeat as needed.
         #[arg(long, value_name = "VID:PID", value_parser = parse_usb_id)]
         vid_pid: Vec<(u16, u16)>,
@@ -969,6 +972,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
     #[cfg(windows)]
     if let Command::Windows(WindowsCommand::WslBridge {
         distribution,
+        windows_user,
         vid_pid,
     }) = &command
     {
@@ -981,7 +985,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
                 ),
             ))
         } else {
-            run_wsl_bridge(distribution.as_deref(), vid_pid, options)
+            run_wsl_bridge(
+                distribution.as_deref(),
+                windows_user.as_deref(),
+                vid_pid,
+                options,
+            )
         };
         return match result {
             Ok(()) => 0,
@@ -1062,11 +1071,18 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
 #[cfg(windows)]
 fn run_wsl_bridge(
     distribution: Option<&str>,
+    windows_user: Option<&str>,
     vid_pid: &[(u16, u16)],
     options: RunOptions,
 ) -> Result<(), Error> {
     let cancel = interruptible()?;
-    let result = wsl_bridge::run(distribution, options.can_prompt(), vid_pid, &cancel);
+    let result = wsl_bridge::run(
+        distribution,
+        windows_user,
+        options.can_prompt(),
+        vid_pid,
+        &cancel,
+    );
     if cancel.requested() {
         return Ok(());
     }

@@ -1,6 +1,6 @@
 # `fff wsl-bridge`
 
-Run the command in PowerShell on the Windows host using the account that runs WSL.
+Run the command in PowerShell on the Windows host.
 
 ```powershell
 fff wsl-bridge
@@ -10,17 +10,26 @@ Keep a WSL 2 distribution running in a separate terminal. The bridge requires
 usbipd-win 5 or later. Install it with
 `winget install --interactive --exact dorssel.usbipd-win`.
 
-Select one of the running WSL 2 distributions in the terminal menu. For
-scripts, select it explicitly with `fff wsl-bridge --distribution Ubuntu`.
-The selection tells usbipd which distribution to use for the attach command.
+Select a running WSL 2 distribution in the terminal menu. Each target shows its
+Windows account and distribution name. Run as Administrator to also see
+distributions from other signed-in Windows users, including disconnected
+desktop sessions. FFF uses the selected account's existing Windows session
+for USB/IP, and it does not start stopped distributions.
+
+For scripts, select a target explicitly. Use the full Windows account name to
+distinguish distributions with the same name.
+
+```powershell
+fff wsl-bridge --windows-user 'WORKSTATION\julian' --distribution Ubuntu
+```
+
 The attached USB device is visible across distributions that share the WSL 2 VM.
 
 An administrator can share a device once with `usbipd bind --busid 4-4` using
-its bus ID from `usbipd list`. Then run the bridge from the account that owns
-the WSL distribution. A standard Windows account can attach shared devices and
-devices covered by an administrator's usbipd AutoBind policy. When the WSL
-account also has administrator rights, an elevated bridge can share new devices
-as they arrive.
+its bus ID from `usbipd list`. A standard Windows account can attach shared
+devices and devices covered by an administrator's usbipd AutoBind policy to
+its own WSL distributions. An elevated bridge can share new devices as they
+arrive.
 
 The bridge forwards supported USB boards and bootloaders, known USB-to-serial
 adapters, and devices that advertise CDC-ACM or DFU. It handles devices already
