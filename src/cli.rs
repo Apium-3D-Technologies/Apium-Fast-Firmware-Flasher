@@ -75,6 +75,9 @@ pub struct Cli {
     /// Accept confirmations and run without prompting for input.
     #[arg(long, visible_aliases = ["nqa", "force"], global = true)]
     no_questions_asked: bool,
+    /// Terminate processes holding the selected serial port without asking. Required to do so with --nqa.
+    #[arg(long, visible_alias = "kp", global = true)]
+    kill_process: bool,
     /// Use embedded and local driver packages only; never download during access repair.
     #[arg(long, global = true)]
     offline: bool,
@@ -898,6 +901,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             json_pretty: matches!(json_requested, Some(JsonFormat::Pretty)),
             concise: concise_requested,
             no_questions_asked: false,
+            kill_process: false,
             offline: false,
             command: Some(Command::Version),
         },
@@ -922,6 +926,18 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         unattended: cli.no_questions_asked,
         offline: cli.offline,
     };
+    let policy = if cli.kill_process {
+        crate::access::PortPolicy::Terminate
+    } else if options.can_prompt() {
+        crate::access::PortPolicy::Ask(Box::new(|message| {
+            progress::suspend_active(|| {
+                prompt::ask(message, "Terminate the listed processes and continue")
+            })
+        }))
+    } else {
+        crate::access::PortPolicy::Keep
+    };
+    let _port_policy = policy.install();
     crate::setup::set_access_policy(crate::setup::AccessPolicy {
         interactive: options.can_prompt(),
         offline: options.offline,
@@ -1509,7 +1525,7 @@ fn dispatch(
                 board,
                 target,
                 yes,
-                allow_klipper_takeover || options.unattended,
+                allow_klipper_takeover,
                 &interruptible()?,
                 |p| progress.update(p),
             )
@@ -2199,7 +2215,7 @@ fn erase_command(
         baud: args.baud.and_then(flash::BaudMode::fixed),
         confirmed_erase: args.yes || !args.dry_run,
         allow_inactive_firmware: args.allow_inactive_firmware,
-        allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
+        allow_klipper_takeover: args.allow_klipper_takeover,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
         ..Settings::default()
     };
@@ -2465,7 +2481,7 @@ fn flash_command(
         allow_unverified: args.allow_unverified || (options.unattended && !args.require_verify),
         require_verify: args.require_verify,
         allow_inactive_firmware: false,
-        allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
+        allow_klipper_takeover: args.allow_klipper_takeover,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
     };
     if args.erase.is_none()
@@ -3114,7 +3130,7 @@ fn monitor_stream(
             timestamps: args.timestamps,
             dtr: args.dtr || !args.no_dtr,
             rts: args.rts,
-            allow_klipper_takeover: args.allow_klipper_takeover || options.unattended,
+            allow_klipper_takeover: args.allow_klipper_takeover,
             log: args.log,
         },
     )?;

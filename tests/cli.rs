@@ -2,6 +2,139 @@ use std::process::Command;
 
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn occupied_port_requires_separate_consent_and_resumes_the_same_read() -> anyhow::Result<()> {
+    use std::{
+        ffi::CStr,
+        fs::File,
+        io::{Read, Write},
+        os::fd::FromRawFd,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    // Keep only the master in the test runner. The disposable child exclusively
+    // owns the slave, and EOF on its stdin cleans it up if an assertion fails.
+    let fd = unsafe {
+        libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK)
+    };
+    assert!(fd >= 0);
+    let mut master = unsafe { File::from_raw_fd(fd) };
+    assert_eq!(unsafe { libc::grantpt(fd) }, 0);
+    assert_eq!(unsafe { libc::unlockpt(fd) }, 0);
+    let mut name = [0; 128];
+    assert_eq!(
+        unsafe { libc::ptsname_r(fd, name.as_mut_ptr(), name.len()) },
+        0
+    );
+    let path = unsafe { CStr::from_ptr(name.as_ptr()) }.to_str()?;
+    let mut holder = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(File::options().write(true).open(path)?)
+        .spawn()?;
+    let run = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fff"));
+        cmd.args([
+            "info",
+            "--port",
+            path,
+            "--protocol",
+            "stm32-uart",
+            "--nqa",
+            "--json",
+        ]);
+        cmd
+    };
+    let denied = run().output()?;
+    let report: Value = serde_json::from_slice(&denied.stdout)?;
+    assert!(!denied.status.success(), "{report}");
+    assert_eq!(
+        report["error"]["details"]["port_owners"][0]["pid"],
+        holder.id(),
+        "{report}"
+    );
+    assert!(holder.try_wait()?.is_none());
+
+    let temp = tempfile::tempdir()?;
+    std::fs::write(temp.path().join("app.bin"), [0x00, 0xc0])?;
+    for args in [
+        vec!["flash", "arduino-uno-r3", "app.bin"],
+        vec!["erase", "arduino-uno-r3"],
+        vec!["reset", "arduino-uno-r3"],
+        vec!["extract", "arduino-uno-r3", "backup.bin"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(temp.path())
+            .args(&args)
+            .args(["--port", path, "--nqa", "--json"])
+            .output()?;
+        let message = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.status.success() && message.contains(&format!("cat (PID {})", holder.id())),
+            "{args:?}: {message}"
+        );
+        assert!(holder.try_wait()?.is_none());
+    }
+    let preview = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .current_dir(temp.path())
+        .args([
+            "--kill-process",
+            "flash",
+            "arduino-uno-r3",
+            "app.bin",
+            "--port",
+            path,
+            "--dry-run",
+        ])
+        .output()?;
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert!(holder.try_wait()?.is_none());
+
+    let read = run()
+        .arg("--kp")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Answer the STM32 ROM sync and GET commands after FFF reopens the port.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut request = Vec::new();
+    while request.len() < 3 && Instant::now() < deadline {
+        let mut byte = [0];
+        match master.read(&mut byte) {
+            Ok(1) => {
+                request.push(byte[0]);
+                match request.as_slice() {
+                    [0x7f] => master.write_all(&[0x79])?,
+                    [0x7f, 0x00, 0xff] => master.write_all(&[0x79, 1, 0x31, 0, 0x79])?,
+                    _ => {}
+                }
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == Some(libc::EIO) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => anyhow::bail!("Unexpected pseudo-terminal read: {other:?}"),
+        }
+    }
+    let output = read.wait_with_output()?;
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(request, [0x7f, 0x00, 0xff]);
+    assert!(holder.wait()?.code().is_none());
+    Ok(())
+}
+
 #[test]
 fn katapult_preview_checks_image_before_opening_ssh_or_hardware() -> anyhow::Result<()> {
     use std::io::Write;

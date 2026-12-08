@@ -33,6 +33,7 @@ Erase firmware on a connected controller. Preview the intended range with `--dry
 | `--wait-for-bootloader` | Integer, 1–600 seconds | `--wait-for-bootloader 30` | Wait for the target to enter bootloader mode. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
 | `-h`, `--help` | — | `fff erase --help` | Print command help. |

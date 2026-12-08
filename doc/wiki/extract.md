@@ -28,6 +28,7 @@ Read firmware from a target that supports readback and save it to a new file.
 | `--probe` | VID:PID:SERIAL | `--probe 0d28:0204:ABC123` | Select a debug probe reported by `fff list`. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
 | `-h`, `--help` | — | `fff extract --help` | Print command help. |

@@ -22,6 +22,7 @@ Reset a connected controller using the method supported by its board and connect
 | `--board` | Board profile ID | `--board pico` | Use a specific profile from `fff boards`. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
 | `-h`, `--help` | — | `fff reset --help` | Print command help. |

@@ -24,6 +24,7 @@ Switch a connected board into its supported bootloader or onboard programming mo
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
 | `-h`, `--help` | — | `fff bootloader --help` | Print command help. |

@@ -35,6 +35,7 @@ Upload a local firmware image. Use `--dry-run` to inspect addresses and erase ra
 | `--allow-unverified` | — | `--allow-unverified` | Allow a transport without immediate readback, such as a UF2 drive. |
 | `--require-verify` | — | `--require-verify` | Require device verification. Conflicts with `--allow-unverified`. |
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. Required for unattended process termination. |
 | `--wait-for-bootloader` | Integer, 1–600 seconds | `--wait-for-bootloader 30` | Wait for the target to enter bootloader mode. |
 | `--can` | — | `--can` | Use Klipper CAN and Katapult targets. |
 | `--host` | SSH host alias or user@hostname | `--host printer` | Connect to the Linux printer host using OpenSSH. |
