@@ -54,6 +54,7 @@ pub(super) struct Wizard {
     host: Option<String>,
     inventory: Option<Inventory>,
     position: usize,
+    viewport: Viewport,
     input: PathInput,
     target: Option<Target>,
     board: Option<&'static Board>,
@@ -76,6 +77,7 @@ impl Default for Wizard {
             host: None,
             inventory: None,
             position: 0,
+            viewport: Viewport::default(),
             input: PathInput::default(),
             target: None,
             board: None,
@@ -155,6 +157,7 @@ impl App {
         wizard.view = View::Devices;
         wizard.inventory = None;
         wizard.position = 0;
+        wizard.viewport.first.set(0);
         wizard.status = "Reading CAN interfaces and Klipper targets…".into();
         self.pending = self.pending.wrapping_add(1);
         let id = self.pending;
@@ -652,7 +655,10 @@ impl App {
                 )];
                 if let Some(inventory) = &wizard.inventory {
                     let visible = usize::from(body.height).saturating_sub(5).max(1);
-                    let start = wizard.position.saturating_sub(visible.saturating_sub(1));
+                    let start =
+                        wizard
+                            .viewport
+                            .start(wizard.position, inventory.targets.len(), visible);
                     for (index, target) in inventory
                         .targets
                         .iter()

@@ -144,6 +144,39 @@ enum Message {
     CanFinished(u64, Result<crate::katapult::Report>),
 }
 
+#[derive(Default)]
+struct Viewport {
+    first: std::cell::Cell<usize>,
+}
+
+impl Viewport {
+    fn start(&self, selected: usize, count: usize, height: usize) -> usize {
+        let height = height.max(1);
+        let selected = selected.min(count.saturating_sub(1));
+        let first = self.first.get().clamp(
+            selected.saturating_sub(height - 1),
+            selected.min(count.saturating_sub(height)),
+        );
+        self.first.set(first);
+        first
+    }
+
+    fn render_list(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        list: List<'_>,
+        selected: Option<usize>,
+    ) {
+        let height = panel("").inner(area).height;
+        let first = self.start(selected.unwrap_or(0), list.len(), usize::from(height));
+        let mut state = ListState::default()
+            .with_offset(first)
+            .with_selected(selected);
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+}
+
 struct App {
     #[cfg(feature = "showcase")]
     showcase: bool,
@@ -161,6 +194,7 @@ struct App {
     profile_back: Screen,
     index: usize,
     home_index: usize,
+    viewport: Viewport,
     logo_corners: logo::Corners,
     devices: Vec<Device>,
     scan_ready: bool,
@@ -246,6 +280,7 @@ impl App {
             profile_back: Screen::Devices,
             index: 0,
             home_index: 0,
+            viewport: Viewport::default(),
             logo_corners: logo::Corners::Rounded,
             devices: Vec::new(),
             scan_ready: false,
@@ -309,6 +344,7 @@ impl App {
             self.monitor_baud_menu = None;
         }
         self.screen = screen;
+        self.viewport.first.set(0);
         self.index = if screen == Screen::Home {
             self.home_index
         } else {
@@ -702,6 +738,7 @@ impl App {
     }
 
     fn open_monitor_baud_menu(&mut self) {
+        self.viewport.first.set(0);
         self.monitor_baud_menu = Some(if self.monitor_options.detect_baud {
             0
         } else {
@@ -2703,11 +2740,8 @@ impl App {
             )
             .highlight_symbol("> ");
         frame.render_widget(Clear, popup);
-        frame.render_stateful_widget(
-            list,
-            popup,
-            &mut ListState::default().with_selected(Some(selected)),
-        );
+        self.viewport
+            .render_list(frame, popup, list, Some(selected));
     }
 
     fn render_list(&self, frame: &mut Frame<'_>, area: Rect, title: &str, rows: Vec<String>) {
@@ -2729,11 +2763,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol("> ");
-        frame.render_stateful_widget(
-            list,
-            area,
-            &mut ListState::default().with_selected(Some(selected)),
-        );
+        self.viewport.render_list(frame, area, list, Some(selected));
     }
 
     fn render_path(&self, frame: &mut Frame<'_>, area: Rect) {

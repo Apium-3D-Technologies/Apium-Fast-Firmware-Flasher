@@ -218,11 +218,7 @@ impl App {
             .block(panel("Operations"))
             .highlight_symbol(" › ")
             .highlight_style(Style::new().fg(ON_ACCENT).bg(ACCENT).bold());
-        frame.render_stateful_widget(
-            list,
-            area,
-            &mut ListState::default().with_selected(selected),
-        );
+        self.viewport.render_list(frame, area, list, selected);
     }
 }
 

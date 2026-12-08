@@ -381,14 +381,13 @@ impl App {
         } else {
             vec![Constraint::Fill(3), Constraint::Fill(2)]
         };
-        device_table(
+        self.device_table(
             frame,
             list,
             &format!("Boards · {}", devices.len()),
             &headers,
             rows,
             widths,
-            self.index,
             devices
                 .iter()
                 .map(|d| self.device_availability(d).is_err())
@@ -467,7 +466,7 @@ impl App {
 
     pub(super) fn render_profiles(&self, frame: &mut Frame<'_>, area: Rect) {
         let narrow = area.width < 65;
-        selection_table(
+        self.selection_table(
             frame,
             area,
             "Board profiles",
@@ -504,7 +503,6 @@ impl App {
                     Constraint::Length(11),
                 ]
             },
-            self.index,
         );
     }
 
@@ -549,7 +547,7 @@ impl App {
                 }
             })
             .collect();
-        selection_table(
+        self.selection_table(
             frame,
             area,
             title,
@@ -560,7 +558,6 @@ impl App {
                 Constraint::Length(6),
                 Constraint::Length(12),
             ],
-            self.index,
         );
     }
 
@@ -639,7 +636,7 @@ impl App {
                 vec![label.into(), value, shortcut]
             })
             .collect();
-        selection_table(
+        self.selection_table(
             frame,
             area,
             "Advanced settings",
@@ -650,7 +647,6 @@ impl App {
                 Constraint::Fill(1),
                 Constraint::Length(3),
             ],
-            self.index,
         );
     }
 
@@ -1076,71 +1072,85 @@ fn detail_field((label, value): (&str, String)) -> DetailRow {
     DetailRow::Field(label.to_owned(), Text::styled(value, style))
 }
 
-fn selection_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: &[&str],
-    values: Vec<Vec<String>>,
-    widths: Vec<Constraint>,
-    index: usize,
-) {
-    if values.is_empty() {
-        frame.render_widget(panel(title), area);
-        return;
+impl App {
+    fn table_state(&self, area: Rect, count: usize) -> TableState {
+        // Data rows alternate with separators below the header and its margin.
+        let rows = count.saturating_mul(2).saturating_sub(1);
+        let selected = self.index.min(count.saturating_sub(1)) * 2;
+        let height = panel("").inner(area).height.saturating_sub(2);
+        let offset = self.viewport.start(selected, rows, usize::from(height));
+        TableState::default()
+            .with_offset(offset)
+            .with_selected(Some(selected))
     }
-    let mut state = TableState::default().with_selected(Some(index.min(values.len() - 1) * 2));
-    let rows = table_rows(values.into_iter().map(Row::new), area.width, headers.len());
-    frame.render_stateful_widget(
-        Table::new(rows, widths)
-            .header(
-                Row::new(headers.iter().map(|value| value.to_string()))
-                    .style(Style::new().fg(MUTED))
-                    .bottom_margin(1),
-            )
-            .block(panel(title))
-            .column_spacing(2)
-            .highlight_symbol("› ")
-            .row_highlight_style(Style::new().fg(ON_ACCENT).bg(ACCENT).bold()),
-        area,
-        &mut state,
-    );
-}
 
-#[allow(clippy::too_many_arguments)]
-fn device_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: &[&str],
-    values: Vec<Vec<String>>,
-    widths: Vec<Constraint>,
-    index: usize,
-    disabled: Vec<bool>,
-) {
-    let rows = values.into_iter().enumerate().map(|(i, values)| {
-        let style = if disabled[i] {
-            Style::new().fg(MUTED)
-        } else if i == index {
-            Style::new().fg(ON_ACCENT).bg(ACCENT).bold()
-        } else {
-            Style::default()
-        };
-        Row::new(values).style(style)
-    });
-    frame.render_stateful_widget(
-        Table::new(table_rows(rows, area.width, headers.len()), widths)
-            .header(
-                Row::new(headers.iter().copied())
-                    .style(Style::new().fg(MUTED))
-                    .bottom_margin(1),
-            )
-            .block(panel(title))
-            .column_spacing(2)
-            .highlight_symbol("› "),
-        area,
-        &mut TableState::default().with_selected(Some(index * 2)),
-    );
+    fn selection_table(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        headers: &[&str],
+        values: Vec<Vec<String>>,
+        widths: Vec<Constraint>,
+    ) {
+        if values.is_empty() {
+            frame.render_widget(panel(title), area);
+            return;
+        }
+        let mut state = self.table_state(area, values.len());
+        let rows = table_rows(values.into_iter().map(Row::new), area.width, headers.len());
+        frame.render_stateful_widget(
+            Table::new(rows, widths)
+                .header(
+                    Row::new(headers.iter().map(|value| value.to_string()))
+                        .style(Style::new().fg(MUTED))
+                        .bottom_margin(1),
+                )
+                .block(panel(title))
+                .column_spacing(2)
+                .highlight_symbol("› ")
+                .row_highlight_style(Style::new().fg(ON_ACCENT).bg(ACCENT).bold()),
+            area,
+            &mut state,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn device_table(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        headers: &[&str],
+        values: Vec<Vec<String>>,
+        widths: Vec<Constraint>,
+        disabled: Vec<bool>,
+    ) {
+        let mut state = self.table_state(area, values.len());
+        let rows = values.into_iter().enumerate().map(|(i, values)| {
+            let style = if disabled[i] {
+                Style::new().fg(MUTED)
+            } else if i == self.index {
+                Style::new().fg(ON_ACCENT).bg(ACCENT).bold()
+            } else {
+                Style::default()
+            };
+            Row::new(values).style(style)
+        });
+        frame.render_stateful_widget(
+            Table::new(table_rows(rows, area.width, headers.len()), widths)
+                .header(
+                    Row::new(headers.iter().copied())
+                        .style(Style::new().fg(MUTED))
+                        .bottom_margin(1),
+                )
+                .block(panel(title))
+                .column_spacing(2)
+                .highlight_symbol("› "),
+            area,
+            &mut state,
+        );
+    }
 }
 
 fn table_rows<'a>(
@@ -1164,9 +1174,47 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn file_browser_scrolls_only_when_the_selection_leaves_the_view() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Files);
+        app.files = (0..6)
+            .map(|i| Entry {
+                path: PathBuf::from(format!("{i}.bin")),
+                directory: false,
+                size: Some(1),
+            })
+            .collect();
+        let mut terminal = Terminal::new(TestBackend::new(44, 9))?;
+        // Three files fit, with one separator between adjacent files.
+        use KeyCode::{Down, End, Home, Up};
+        for (key, first, selected_y) in [
+            (Home, "0", 3),
+            (Down, "0", 5),
+            (Down, "0", 7),
+            (Down, "1", 7),
+            (Up, "1", 5),
+            (Up, "1", 3),
+            (Up, "0", 3),
+            (Down, "0", 5),
+            (End, "3", 7),
+            (Down, "3", 7),
+            (Up, "3", 5),
+        ] {
+            app.key(KeyEvent::new(key, KeyModifiers::NONE));
+            terminal.draw(|frame| app.render_files(frame, frame.area(), "Firmware"))?;
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(3, 3)].symbol(), first);
+            assert_eq!(buffer[(3, selected_y)].bg, ACCENT);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn table_separators_keep_the_selected_row_visible() -> Result<(), std::convert::Infallible> {
         let mut terminal = Terminal::new(TestBackend::new(32, 7))?;
         for devices in [false, true] {
+            let mut app = App::new(mpsc::channel().0);
+            app.index = 2;
             terminal.draw(|frame| {
                 let area = frame.area();
                 let rows = ["First", "Second", "Third"]
@@ -1174,18 +1222,17 @@ mod tests {
                     .to_vec();
                 let widths = vec![Constraint::Fill(1)];
                 if devices {
-                    device_table(
+                    app.device_table(
                         frame,
                         area,
                         "Boards",
                         &["Name"],
                         rows,
                         widths,
-                        2,
                         vec![false; 3],
                     );
                 } else {
-                    selection_table(frame, area, "Boards", &["Name"], rows, widths, 2);
+                    app.selection_table(frame, area, "Boards", &["Name"], rows, widths);
                 }
             })?;
             let buffer = terminal.backend().buffer();

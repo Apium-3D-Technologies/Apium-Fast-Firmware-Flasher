@@ -34,6 +34,7 @@ pub(super) struct Plotter {
     paused: Option<History>,
     hidden: BTreeSet<String>,
     selected: usize,
+    viewport: Viewport,
 }
 
 impl App {
@@ -89,6 +90,7 @@ impl Plotter {
         self.paused = None;
         self.hidden.clear();
         self.selected = 0;
+        self.viewport.first.set(0);
     }
 
     fn history(&self) -> &History {
@@ -149,7 +151,9 @@ impl Plotter {
         if legend_height == 0 {
             return;
         }
-        let offset = (self.selected + 1).saturating_sub(legend_height);
+        let offset = self
+            .viewport
+            .start(self.selected, history.series.len(), legend_height);
         let lines: Vec<_> = history
             .series
             .iter()
