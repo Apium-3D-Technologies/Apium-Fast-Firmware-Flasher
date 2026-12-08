@@ -58,7 +58,7 @@ mod showcase;
 pub use showcase::record_showcase;
 
 use details::{DetailPanel, DetailRow};
-use path_input::{PathInput, clean_path_label, explorer_directory, resolve_path, visible_path};
+use path_input::{PathInput, clean_path_label, resolve_path, visible_path};
 use port_consent::PortConsent;
 
 const ACCENT: Color = Color::Rgb(0xBA, 0x07, 0x13);
@@ -211,6 +211,7 @@ struct App {
     device: Option<Device>,
     board: Option<&'static Board>,
     profiles: Vec<&'static Board>,
+    launch_directory: Option<PathBuf>,
     directory: Option<PathBuf>,
     files: Vec<Entry>,
     path_input: Option<PathInput>,
@@ -266,14 +267,17 @@ impl App {
                 format!("Could not load device names: {error:#}"),
             ),
         };
-        Self::with_context(sender, aliases, status, explorer_directory())
+        let launch_directory = std::env::current_dir()
+            .ok()
+            .or_else(|| cfg!(unix).then(|| PathBuf::from("/")));
+        Self::with_context(sender, aliases, status, launch_directory)
     }
 
     fn with_context(
         sender: Sender<Message>,
         aliases: aliases::Aliases,
         status: String,
-        directory: Option<PathBuf>,
+        launch_directory: Option<PathBuf>,
     ) -> Self {
         Self {
             #[cfg(feature = "showcase")]
@@ -303,7 +307,8 @@ impl App {
             device: None,
             board: None,
             profiles: Vec::new(),
-            directory,
+            directory: launch_directory.clone(),
+            launch_directory,
             files: Vec::new(),
             path_input: None,
             segments: Vec::new(),
@@ -1210,7 +1215,7 @@ impl App {
             showcase::list_firmware(self);
             return;
         }
-        self.directory = explorer_directory();
+        self.directory.clone_from(&self.launch_directory);
         if let Some(directory) = self.directory.clone() {
             self.load_directory(directory);
         } else {
@@ -3532,7 +3537,10 @@ mod tests {
         app.select_board(boards::get("pico")?);
         assert_eq!(app.settings.protocol, Some(Protocol::Picoboot));
         assert!(!app.settings.allow_unverified);
-        assert_eq!(app.directory, explorer_directory());
+        assert_eq!(
+            app.directory.as_deref(),
+            Some(std::env::current_dir()?.as_path())
+        );
         assert!(app.load_directory(directory.path().to_owned()));
         assert!(app.files.iter().any(|entry| entry.path == image));
         app.path_input = Some(PathInput::new("blink.bin".into()));

@@ -124,10 +124,16 @@ mod tests {
         let subfolder = folder.path().join("subfolder");
         fs::create_dir(&subfolder)?;
         let (sender, _) = mpsc::channel();
-        let mut app = App::new(sender);
+        let mut app = App::with_context(
+            sender,
+            aliases::Aliases::default(),
+            String::new(),
+            Some(folder.path().into()),
+        );
         app.purpose = Purpose::Extract;
         app.board = Some(boards::get("arduino-uno-r3")?);
-        assert!(app.load_directory(folder.path().into()));
+        app.open_firmware_explorer();
+        assert_eq!(app.directory.as_deref(), Some(folder.path()));
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Enter));
         let default = "arduino-uno-r3-0x00000000.bin";
@@ -151,6 +157,8 @@ mod tests {
         app.key(key(KeyCode::Enter));
         assert!(app.screen == Screen::Review && app.edit.is_none());
         assert_eq!(app.extract_output, Some(subfolder.join("backup.bin")));
+        app.open_firmware_explorer();
+        assert_eq!(app.directory.as_deref(), Some(folder.path()));
         Ok(())
     }
 }
