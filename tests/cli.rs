@@ -376,6 +376,10 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
         vec!["help"],
         vec!["help", "detect"],
         vec!["detect", "--help"],
+        #[cfg(windows)]
+        vec!["wsl-bridge", "--help"],
+        #[cfg(windows)]
+        vec!["help", "wsl-bridge"],
         vec!["version", "--help"],
     ] {
         let output = Command::new(app)
@@ -420,13 +424,34 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
                 [
                     vec!["setup", "help", "version"],
                     vec![
-                        "list", "detect", "info", "reset", "flash", "erase", "extract", "monitor"
+                        "list",
+                        "detect",
+                        "info",
+                        #[cfg(windows)]
+                        "wsl-bridge",
+                        "reset",
+                        "flash",
+                        "erase",
+                        "extract",
+                        "monitor"
                     ],
                     vec!["guide", "boards", "programmers"],
                     vec!["alias", "rename", "bootloader", "can-status", "can-restore"],
                 ]
             );
         }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn wsl_bridge_is_an_unknown_subcommand() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for args in [["wsl-bridge", "--help"], ["help", "wsl-bridge"]] {
+        let output = Command::new(app).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
     }
 }
 

@@ -28,6 +28,8 @@ pub(crate) mod prompt;
 pub(crate) mod reports;
 mod resolve;
 mod terminal;
+#[cfg(windows)]
+mod wsl_bridge;
 
 use terminal::JsonFormat;
 
@@ -97,6 +99,9 @@ enum Command {
         #[command(flatten)]
         can: CanArgs,
     },
+    #[cfg(windows)]
+    #[command(flatten)]
+    Windows(WindowsCommand),
     /// Read the progress or result of an existing remote Katapult job.
     #[command(display_order = 33)]
     CanStatus {
@@ -334,10 +339,32 @@ enum Command {
     HelperSmokeTest,
 }
 
+#[cfg(any(windows, feature = "maintainer"))]
+#[derive(Subcommand)]
+pub(crate) enum WindowsCommand {
+    /// Automatically forward connected USB microcontrollers to WSL 2 from Windows.
+    ///
+    /// Run from the Windows account that runs WSL 2, with usbipd-win 5+ installed.
+    /// Select a running WSL 2 distribution when prompted.
+    /// An administrator can share new devices with usbipd bind or allow them with an
+    /// AutoBind policy. The live log continues until Ctrl+C.
+    #[command(display_order = 12)]
+    WslBridge {
+        /// Select a running WSL 2 distribution by name for unattended use.
+        #[arg(long, value_name = "NAME")]
+        distribution: Option<String>,
+        /// Also forward this USB vendor and product ID, such as 1209:0001. Repeat as needed.
+        #[arg(long, value_name = "VID:PID", value_parser = parse_usb_id)]
+        vid_pid: Vec<(u16, u16)>,
+    },
+}
+
 impl Command {
     fn progress_label(&self) -> &'static str {
         match self {
             Self::List { .. } => "Scanning for devices",
+            #[cfg(windows)]
+            Self::Windows(WindowsCommand::WslBridge { .. }) => "Bridging USB devices",
             Self::CanStatus { .. } => "Checking remote Katapult job",
             Self::CanRestore { .. } => "Restoring original bootloader",
             Self::Detect { active: true, .. } => "Identifying device",
@@ -360,6 +387,19 @@ impl Command {
             Self::HelperSmokeTest => "Checking embedded AVRDUDE",
         }
     }
+}
+
+#[cfg(any(windows, feature = "maintainer"))]
+fn parse_usb_id(value: &str) -> Result<(u16, u16), String> {
+    let hex = |part: &str| {
+        (part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| u16::from_str_radix(part, 16).ok())
+            .flatten()
+    };
+    value
+        .split_once(':')
+        .and_then(|(vid, pid)| Some((hex(vid)?, hex(pid)?)))
+        .ok_or_else(|| "Expected two four-digit hexadecimal IDs, such as 1209:0001".into())
 }
 
 #[derive(Args, Default)]
@@ -914,6 +954,28 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             ),
         );
     }
+    #[cfg(windows)]
+    if let Command::Windows(WindowsCommand::WslBridge {
+        distribution,
+        vid_pid,
+    }) = &command
+    {
+        let result = if let Some(format) = options.json {
+            Err(Error::new(
+                2,
+                format!(
+                    "WSL bridge is a live terminal log. Remove {}.",
+                    format.flag()
+                ),
+            ))
+        } else {
+            run_wsl_bridge(distribution.as_deref(), vid_pid, options)
+        };
+        return match result {
+            Ok(()) => 0,
+            Err(error) => send_error(options, error),
+        };
+    }
     let mut progress = progress::Bar::start(command.progress_label(), !raw && !options.concise);
     if let Command::Monitor(args) = command {
         let result = if let Some(format) = options.json {
@@ -983,6 +1045,20 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             send_error(options, error)
         }
     }
+}
+
+#[cfg(windows)]
+fn run_wsl_bridge(
+    distribution: Option<&str>,
+    vid_pid: &[(u16, u16)],
+    options: RunOptions,
+) -> Result<(), Error> {
+    let cancel = interruptible()?;
+    let result = wsl_bridge::run(distribution, options.can_prompt(), vid_pid, &cancel);
+    if cancel.requested() {
+        return Ok(());
+    }
+    result.map_err(|error| Error::from_anyhow(1, error))
 }
 
 fn shell_argument(value: &str) -> String {
@@ -1154,6 +1230,10 @@ fn dispatch(
             ))
         }
         Command::List { can, .. } if can.enabled() => katapult::list(&can),
+        #[cfg(windows)]
+        Command::Windows(WindowsCommand::WslBridge { .. }) => {
+            unreachable!("WSL bridge streams its own output")
+        }
         Command::List { verbose, .. } => {
             let (devices, warnings) =
                 devices::scan_with_diagnostics().map_err(|error| Error::from_anyhow(3, error))?;

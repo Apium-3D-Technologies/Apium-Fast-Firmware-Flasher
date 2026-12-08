@@ -294,7 +294,7 @@ fn boot_profile(vid: u16, pid: u16, product: Option<&str>) -> Vec<&'static Board
         .collect()
 }
 
-fn usb_profiles(
+pub(crate) fn usb_profiles(
     vid: u16,
     pid: u16,
     product: Option<&str>,

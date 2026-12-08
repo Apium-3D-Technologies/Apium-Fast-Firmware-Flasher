@@ -33,4 +33,8 @@ fff setup --yes --allow-download
 
 Driver or permission changes may require administrator approval. See the [device permissions guide](../../resources/help/permissions.md).
 
+## Windows and WSL 2
+
+The Windows build includes [`fff wsl-bridge`](wsl-bridge.md) for forwarding USB microcontrollers to WSL 2.
+
 [Back to the command overview](overview.md)

@@ -1070,7 +1070,10 @@ impl Workspace {
     }
 
     fn package_support(&self, target: &str, files: &Path, helper: &Helper) -> Result<()> {
-        fff::manpages::generate(&files.join("share/man/man1"))?;
+        fff::manpages::generate_for_package(
+            &files.join("share/man/man1"),
+            target.ends_with("windows-msvc"),
+        )?;
         let licenses = files.join("licenses");
         fs::create_dir_all(&licenses)?;
         fs::copy(self.root.join("LICENSE"), licenses.join("fff.txt"))?;

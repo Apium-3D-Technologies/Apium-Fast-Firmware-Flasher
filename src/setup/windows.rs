@@ -123,7 +123,7 @@ impl Driver {
     }
 }
 
-fn system_directory() -> Result<PathBuf> {
+pub(crate) fn system_directory() -> Result<PathBuf> {
     let mut buffer = vec![0u16; 32768];
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     ensure!(

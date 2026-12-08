@@ -126,13 +126,37 @@ fn user_directory() -> Result<PathBuf> {
     directory.context("Could not find the user manpage directory.")
 }
 
-/// Shared by the runtime updater and release packaging.
+/// Generate manuals for the running build.
 pub fn generate(out: &Path) -> Result<()> {
+    generate_from(Cli::command(), out)
+}
+
+#[cfg(feature = "maintainer")]
+pub fn generate_for_package(out: &Path, windows: bool) -> Result<()> {
+    use clap::Subcommand;
+
+    let cli = Cli::command();
+    let cli = match (cfg!(windows), windows) {
+        (false, true) => crate::cli::WindowsCommand::augment_subcommands(cli),
+        (true, false) => cli.mut_subcommand("wsl-bridge", |command| command.hide(true)),
+        _ => cli,
+    };
+    generate_from(cli, out)
+}
+
+fn generate_from(cli: clap::Command, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
-    let mut cli = Cli::command().disable_help_subcommand(true);
+    let mut cli = cli.disable_help_subcommand(true);
     cli.build();
+    let stale_bridge_page = cli
+        .find_subcommand("wsl-bridge")
+        .is_none_or(clap::Command::is_hide_set)
+        .then_some("fff-wsl-bridge.1");
     render_command(cli, "fff".into(), out)?;
-    for obsolete in ["fff-mcu-info.1", "fff-doctor.1"] {
+    for obsolete in ["fff-mcu-info.1", "fff-doctor.1"]
+        .into_iter()
+        .chain(stale_bridge_page)
+    {
         match fs::remove_file(out.join(obsolete)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -255,6 +279,8 @@ mod tests {
         for obsolete in ["fff-mcu-info.1", "fff-doctor.1"] {
             fs::write(directory.path().join(obsolete), "outdated manual")?;
         }
+        let bridge = directory.path().join("fff-wsl-bridge.1");
+        fs::write(&bridge, "outdated bridge manual")?;
         generate(directory.path())?;
         let page = fs::read_to_string(&root)?;
         assert!(page.contains(&format!("fff {VERSION}")));
@@ -263,9 +289,29 @@ mod tests {
         assert!(!directory.path().join("fff-__helper-smoke-test.1").exists());
         assert!(!directory.path().join("fff-mcu-info.1").exists());
         assert!(!directory.path().join("fff-doctor.1").exists());
+        assert_eq!(bridge.exists(), cfg!(windows));
+        assert_eq!(page.contains(r"wsl\-bridge"), cfg!(windows));
+        if cfg!(windows) {
+            assert!(fs::read_to_string(bridge)?.contains("usbipd"));
+        }
         let modified = fs::metadata(&root)?.modified()?;
         generate(directory.path())?;
         assert_eq!(fs::metadata(&root)?.modified()?, modified);
+        Ok(())
+    }
+
+    #[cfg(feature = "maintainer")]
+    #[test]
+    fn packaged_manuals_follow_the_target_platform() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("fff.1");
+        let bridge = directory.path().join("fff-wsl-bridge.1");
+        generate_for_package(directory.path(), true)?;
+        assert!(bridge.is_file());
+        assert!(fs::read_to_string(&root)?.contains(r"wsl\-bridge"));
+        generate_for_package(directory.path(), false)?;
+        assert!(!bridge.exists());
+        assert!(!fs::read_to_string(root)?.contains(r"wsl\-bridge"));
         Ok(())
     }
 

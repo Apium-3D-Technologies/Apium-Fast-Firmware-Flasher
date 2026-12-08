@@ -17,6 +17,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::system_directory;
 
 #[derive(Args, Default)]
 pub(crate) struct Options {
