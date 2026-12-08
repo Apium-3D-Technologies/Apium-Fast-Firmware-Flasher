@@ -177,7 +177,7 @@ fn collect_report<'a>(ports: impl Iterator<Item = &'a String>) -> Result<File> {
     Ok(report.into_file())
 }
 
-fn port_name(path: &Path) -> Option<String> {
+pub(super) fn port_name(path: &Path) -> Option<String> {
     let name = path.to_str()?.to_ascii_uppercase();
     let name = name.strip_prefix(r"\\.\").unwrap_or(&name);
     let number = name.strip_prefix("COM")?;
@@ -404,7 +404,7 @@ fn last_error_is(code: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(code as i32)
 }
 
-fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
+pub(super) fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
     let handle = unsafe { OpenProcess(access, 0, pid) };
     (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
 }

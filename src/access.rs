@@ -36,6 +36,9 @@ impl fmt::Display for Owner {
     }
 }
 
+mod release;
+pub(crate) use release::{PortBusy, PortPolicy, release_for_protocol, release_port};
+
 pub fn owners(device: &Device) -> Vec<Owner> {
     #[cfg(target_os = "linux")]
     {
@@ -43,8 +46,13 @@ pub fn owners(device: &Device) -> Vec<Owner> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = device;
-        Vec::new()
+        let mut holders: Vec<_> = port_usage(device.ports.iter().map(|p| p.as_path()))
+            .into_values()
+            .flat_map(|usage| usage.owners)
+            .collect();
+        holders.sort_by_key(|owner| owner.pid);
+        holders.dedup_by_key(|owner| owner.pid);
+        holders
     }
 }
 
@@ -77,6 +85,9 @@ mod windows;
 pub use windows::{PORT_USAGE_WORKER_ARGUMENT, port_usage_worker};
 
 pub(crate) fn is_klipper_owned(device: &Device) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
     let owners = owners(device);
     !owners.is_empty() && owners.iter().all(|owner| owner.klipper)
 }
@@ -85,14 +96,13 @@ pub(crate) fn is_klipper_owned(device: &Device) -> bool {
 pub fn prepare(device: &Device, allow_klipper_takeover: bool) -> Result<Device> {
     let device = crate::setup::prepare_active(device)?;
     #[cfg(target_os = "linux")]
-    {
-        linux::prepare(&device, allow_klipper_takeover)
+    if allow_klipper_takeover && is_klipper_owned(&device) {
+        return linux::takeover(&device);
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        let _ = allow_klipper_takeover;
-        Ok(device.clone())
-    }
+    let _ = allow_klipper_takeover;
+    release_port(&device)?;
+    Ok(device)
 }
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -284,29 +294,7 @@ mod linux {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn prepare(device: &Device, allow_klipper_takeover: bool) -> Result<Device> {
-        let holders = super::owners(device);
-        if holders.is_empty() {
-            return Ok(device.clone());
-        }
-        ensure!(
-            holders.iter().all(|p| p.klipper),
-            crate::diagnostics::Remedy::new(
-                "port_busy",
-                format!(
-                    "Serial connection is in use: {holders:?}. Close the owning application before retrying."
-                )
-            )
-        );
-        ensure!(
-            allow_klipper_takeover,
-            crate::diagnostics::Remedy::new(
-                "port_busy",
-                format!(
-                    "Klipper owns the port: {holders:?}. Free the port or explicitly allow a temporary USB disconnect (--allow-klipper-takeover)."
-                )
-            )
-        );
+    pub(super) fn takeover(device: &Device) -> Result<Device> {
         ensure!(
             device.board_candidates.len() == 1 && device.location.is_some(),
             "Klipper owns this connection, but its board profile is ambiguous. Select a supported device first."

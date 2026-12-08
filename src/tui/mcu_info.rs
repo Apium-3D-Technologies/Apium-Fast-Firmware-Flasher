@@ -111,7 +111,8 @@ impl App {
         let Some(protocol) = self.mcu_info_protocol() else {
             self.set_screen(Screen::McuInfo);
             self.status = "Choose a ROM transport or a board profile for this connection.".into();
-            if let Err(busy) = flash::mcu_info::check_port_owners(&target) {
+            let owners = crate::access::owners(&target);
+            if !owners.is_empty() {
                 let mut rows = vec![
                     DetailRow::Heading("Connection"),
                     DetailRow::Field("Device".into(), Text::raw(self.device_name(&target))),
@@ -125,7 +126,7 @@ impl App {
                 rows.push(DetailRow::Field(
                     "Owner Process".into(),
                     Text::from(
-                        busy.owners
+                        owners
                             .iter()
                             .map(|owner| Line::raw(owner.to_string()))
                             .collect::<Vec<_>>(),
@@ -250,7 +251,7 @@ mod tests {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
         app.purpose = Purpose::McuInfo;
-        app.finish_mcu_info(Err(flash::mcu_info::PortBusy {
+        app.finish_mcu_info(Err(crate::access::PortBusy {
             owners: vec![
                 crate::access::Owner {
                     pid: 31,

@@ -865,7 +865,7 @@ impl Error {
     }
 
     fn from_anyhow(code: u8, error: anyhow::Error) -> Self {
-        let details = if let Some(busy) = error.downcast_ref::<flash::mcu_info::PortBusy>() {
+        let details = if let Some(busy) = error.downcast_ref::<crate::access::PortBusy>() {
             Some(json!({"port_owners": busy.owners}))
         } else {
             crate::diagnostics::Remedy::for_error(&error).map(|r| json!({"remedy": r}))
@@ -2022,7 +2022,7 @@ mod operation_arrival_tests {
 
     #[test]
     fn busy_mcu_info_exposes_owner_names_and_pids_in_json_details() {
-        let error = flash::mcu_info::PortBusy {
+        let error = crate::access::PortBusy {
             owners: vec![
                 crate::access::Owner {
                     pid: 31,

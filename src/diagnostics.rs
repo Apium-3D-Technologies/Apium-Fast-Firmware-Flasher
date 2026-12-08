@@ -43,6 +43,9 @@ impl Remedy {
                 transport: Some(issue.transport),
             });
         }
+        if let Some(busy) = error.downcast_ref::<crate::access::PortBusy>() {
+            return Some(Self::new("port_busy", busy.to_string()));
+        }
         if let Some(remedy) = error.downcast_ref::<Self>() {
             return Some(remedy.clone());
         }
@@ -85,6 +88,7 @@ pub fn doctor(active: bool, selected: Option<&str>) -> Result<Value> {
             .serial_path()?
             .to_str()
             .context("Unsupported port path")?;
+        crate::access::release_port(device)?;
         let _port=serialport::new(path,115200).dtr_on_open(false).timeout(std::time::Duration::from_millis(250)).open().context("Cannot open serial port. Check competing applications, driver binding and fff guide permissions")?;
         json!({"device":device.id,"serial_access":"opened","chip_identity":"not_probed"})
     } else {

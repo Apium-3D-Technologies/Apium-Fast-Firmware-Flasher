@@ -1,34 +1,7 @@
 use super::*;
-use crate::access::Owner;
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 pub(super) use crate::checksum::hex;
-
-#[derive(Debug)]
-pub(crate) struct PortBusy {
-    pub(crate) owners: Vec<Owner>,
-}
-
-impl fmt::Display for PortBusy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("The selected serial interface is in use. Close its monitor or host software before reading the MCU.")?;
-        for owner in &self.owners {
-            write!(f, "\nOwner Process: {owner}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for PortBusy {}
-
-pub(crate) fn check_port_owners(target: &Device) -> Result<(), PortBusy> {
-    let owners = crate::access::owners(target);
-    if owners.is_empty() {
-        Ok(())
-    } else {
-        Err(PortBusy { owners })
-    }
-}
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -391,7 +364,7 @@ pub(crate) fn inspect(
         evidence: Evidence::default(),
     };
     job.check()?;
-    let lock = lock_target(&target, protocol);
+    let _lock = lock_target(&target, protocol)?;
     let mut target = if target.id.starts_with("explicit:")
         || (target.programmer().is_some() && target.vid.is_none())
     {
@@ -400,8 +373,6 @@ pub(crate) fn inspect(
         target.revalidate(&devices::scan()?)?
     };
     job.check()?;
-    check_port_owners(&target)?;
-    let _lock = lock?;
     if let Some(board) = board {
         ensure!(
             target.compatible_protocol(board, protocol),
@@ -409,6 +380,7 @@ pub(crate) fn inspect(
         );
     }
     target = crate::setup::prepare_active(&target)?;
+    crate::access::release_for_protocol(&target, protocol)?;
     let mut report = Report::new(&target, protocol, board);
     if protocol == Protocol::Picoboot && !target.boot_ready(protocol) {
         let board = board
