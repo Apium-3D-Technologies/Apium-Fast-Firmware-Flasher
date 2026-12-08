@@ -82,6 +82,8 @@ pub struct Device {
     pub(crate) interfaces: BTreeMap<PathBuf, u8>,
     #[serde(skip)]
     pub(crate) usb_manufacturer: Option<String>,
+    #[serde(skip)]
+    pub(crate) usb_product: Option<String>,
 }
 
 impl Device {
@@ -458,6 +460,7 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                 pid: Some(info.product_id()),
                 usb_revision: Some(info.device_version()),
                 usb_manufacturer: manufacturer,
+                usb_product: product.map(str::to_owned),
                 serial: info
                     .serial_number()
                     .filter(|s| !s.trim().is_empty())
@@ -539,6 +542,8 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
                     .product
                     .as_deref()
                     .map_or_else(|| port.port_name.clone(), clean_label),
+                usb_product: meta.product.clone(),
+                usb_manufacturer: meta.manufacturer.clone(),
                 vid: Some(meta.vid),
                 pid: Some(meta.pid),
                 serial: meta

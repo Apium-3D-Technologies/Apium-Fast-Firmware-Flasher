@@ -11,6 +11,7 @@ pub mod katapult;
 pub mod manpages;
 mod setup;
 pub mod tui;
+mod usb_name;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 pub const DISPLAY_NAME: &str = "FFF";
