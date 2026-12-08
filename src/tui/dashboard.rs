@@ -1054,6 +1054,7 @@ pub(super) fn stage_name(stage: Stage) -> (&'static str, usize) {
     match stage {
         Stage::Connecting => ("Connecting", 0),
         Stage::WaitingForBootloader => ("Waiting for bootloader", 0),
+        Stage::WaitingForReconnect => ("Waiting for reconnection", 4),
         Stage::Reading => ("Reading", 0),
         Stage::Erasing => ("Erasing", 1),
         Stage::Writing => ("Writing", 2),

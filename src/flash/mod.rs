@@ -317,6 +317,7 @@ impl Prepared {
 pub enum Stage {
     Connecting,
     WaitingForBootloader,
+    WaitingForReconnect,
     Reading,
     Erasing,
     Writing,

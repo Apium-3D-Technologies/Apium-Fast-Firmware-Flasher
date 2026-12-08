@@ -115,6 +115,40 @@ pub(crate) struct Identity {
     image: Vec<u8>,
 }
 
+#[derive(Debug, thiserror::Error, Serialize)]
+#[error(
+    "USB storage was written and read back. Reconnect at {location} and retry verification. Backup: {backup:?}"
+)]
+pub(crate) struct PendingVerification {
+    pub location: String,
+    pub expected: Strings,
+    pub backup: PathBuf,
+}
+
+pub(crate) fn read_current(target: &Device) -> Result<Strings> {
+    bridge::enumerated_values(target)
+}
+
+pub(crate) fn verify_reconnected(target: &Device, expected: &Strings) -> Result<Device> {
+    let location = target.location.as_deref().context("Missing USB location")?;
+    let snapshot = devices::scan()?;
+    let mut candidates = snapshot.into_iter().filter(|d| {
+        d.location.as_deref() == Some(location)
+            && d.vid == target.vid
+            && d.pid == target.pid
+            && d.usb_revision == target.usb_revision
+    });
+    let device = candidates
+        .next()
+        .context("Waiting for device at the selected USB port")?;
+    ensure!(candidates.next().is_none(), "Ambiguous USB connection");
+    ensure!(
+        read_current(&device)? == *expected,
+        "USB descriptors at {location} differ from the expected values"
+    );
+    Ok(device)
+}
+
 impl Identity {
     pub fn validate(&self, edits: &Strings) -> Result<Strings> {
         let mut next = self.values.clone();
@@ -195,4 +229,78 @@ pub(crate) fn backup(chip: &str, data: &[u8]) -> Result<PathBuf> {
     file.write_all(data)?;
     file.as_file().sync_all()?;
     Ok(file.keep()?.1)
+}
+
+impl PendingVerification {
+    fn wait(
+        self,
+        cancel: &Cancel,
+        timeout: Option<Duration>,
+        mut verify: impl FnMut(&Strings) -> Result<Device>,
+    ) -> Result<Device> {
+        let start = Instant::now();
+        while !cancel.requested() {
+            if let Ok(verified) = verify(&self.expected) {
+                return Ok(verified);
+            }
+            if timeout.is_some_and(|limit| start.elapsed() >= limit) {
+                break;
+            }
+            thread::sleep(devices::POLL_INTERVAL);
+        }
+        Err(self.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written() -> PendingVerification {
+        PendingVerification {
+            location: "usb:001:2".into(),
+            expected: Strings {
+                product: Some("A3D_Test".into()),
+                ..Strings::default()
+            },
+            backup: PathBuf::from("ft232r.bin"),
+        }
+    }
+
+    #[test]
+    fn reconnect_retries_until_the_updated_descriptors_appear() -> Result<()> {
+        let mut probes = 0;
+        let device = written().wait(&Cancel::default(), None, |expected| {
+            probes += 1;
+            match probes {
+                1 => bail!("Old descriptors"),
+                2 => bail!("Device disconnected"),
+                _ => Ok(Device {
+                    usb_product: expected.product.clone(),
+                    ..Device::default()
+                }),
+            }
+        })?;
+        assert_eq!(device.usb_product.as_deref(), Some("A3D_Test"));
+        assert_eq!(probes, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_and_timed_out_verification_preserve_the_written_state() {
+        for timeout in [None, Some(Duration::ZERO)] {
+            let cancel = Cancel::default();
+            let error = written()
+                .wait(&cancel, timeout, |_| {
+                    if timeout.is_none() {
+                        cancel.request();
+                    }
+                    bail!("Waiting for device")
+                })
+                .unwrap_err();
+            let pending = error.downcast_ref::<PendingVerification>().unwrap();
+            assert_eq!(pending.expected, written().expected);
+            assert_eq!(pending.backup, written().backup);
+        }
+    }
 }

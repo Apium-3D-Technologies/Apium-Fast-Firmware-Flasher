@@ -129,7 +129,12 @@ impl Bar {
             {
                 return;
             }
-            if line.stage != Some(progress.stage) && progress.stage == Stage::WaitingForBootloader {
+            if line.stage != Some(progress.stage)
+                && matches!(
+                    progress.stage,
+                    Stage::WaitingForBootloader | Stage::WaitingForReconnect
+                )
+            {
                 Line::clear();
                 eprintln!("{}", progress.message);
             }
