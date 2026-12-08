@@ -26,6 +26,7 @@ mod esp;
 pub(crate) mod esp8266;
 mod pico;
 mod sam;
+pub(crate) mod usb_descriptors;
 pub(crate) use sam::klipper::{
     board_name as klipper_board_name, product_name as klipper_product_name,
     rename as rename_klipper,

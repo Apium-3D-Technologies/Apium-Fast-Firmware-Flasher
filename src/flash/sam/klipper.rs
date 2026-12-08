@@ -176,19 +176,7 @@ struct Rename {
 impl Rename {
     fn prepare(flash: &[u8], old: &str, new: &str) -> Result<Self> {
         let old = string_descriptor(old)?;
-        let mut matches = flash
-            .windows(5 * ENTRY_BYTES)
-            .step_by(4)
-            .enumerate()
-            .filter_map(|(index, table)| {
-                let entry = product_entry(flash, table, &old)?;
-                Some(index * 4 + entry)
-            });
-        let entry = matches.next().context("The installed firmware has no supported Klipper USB descriptor table matching the current name")?;
-        ensure!(
-            matches.next().is_none(),
-            "Several USB descriptor tables matched the current name"
-        );
+        let entry = locate_product(FLASH_BASE, flash, &old)?;
         let page = entry / PAGE_SIZE * PAGE_SIZE;
         let offset = entry - page;
         ensure!(
@@ -261,7 +249,24 @@ fn string_descriptor(value: &str) -> Result<Vec<u8>> {
     Ok(descriptor)
 }
 
-fn product_entry(flash: &[u8], table: &[u8], old: &[u8]) -> Option<usize> {
+pub(in crate::flash) fn locate_product(base: u32, flash: &[u8], old: &[u8]) -> Result<usize> {
+    let mut matches = flash
+        .windows(5 * ENTRY_BYTES)
+        .step_by(4)
+        .enumerate()
+        .filter_map(|(index, table)| {
+            let entry = product_entry(base, flash, table, old)?;
+            Some(index * 4 + entry)
+        });
+    let entry = matches.next().context("The installed firmware has no supported Klipper USB descriptor table matching the current name")?;
+    ensure!(
+        matches.next().is_none(),
+        "Several USB descriptor tables matched the current name"
+    );
+    Ok(entry)
+}
+
+fn product_entry(base: u32, flash: &[u8], table: &[u8], old: &[u8]) -> Option<usize> {
     // Klipper CDC's ARM table has four 32-bit fields per entry.
     let keys = [
         (0x0100, 0),
@@ -285,7 +290,7 @@ fn product_entry(flash: &[u8], table: &[u8], old: &[u8]) -> Option<usize> {
                 if (word(0)?, word(4)?) != (value, index) {
                     return None;
                 }
-                let start = word(8)?.checked_sub(FLASH_BASE)? as usize;
+                let start = word(8)?.checked_sub(base)? as usize;
                 let size = word(12)? as usize;
                 flash.get(start..start.checked_add(size)?)
             });
