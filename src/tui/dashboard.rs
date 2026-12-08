@@ -805,7 +805,16 @@ impl App {
             ));
         }
         if let Some(plan) = &self.prepared {
-            if self.settings.erase != Erase::Chip && plan.protocol != Protocol::Uf2 {
+            rows.push(("Protocol", plan.protocol.name().into()));
+            if plan.protocol == Protocol::Bossac {
+                rows.push((
+                    "Erase",
+                    format!(
+                        "Entire application (0x{:x}..0x{:x})",
+                        plan.board.flash_start, plan.board.flash_end
+                    ),
+                ));
+            } else if self.settings.erase != Erase::Chip && plan.protocol != Protocol::Uf2 {
                 let sectors = plan.upload_erase_sectors().map_or(0, |v| v.len());
                 rows.push(("Erase", format!("{sectors} units · preserve other bytes")));
             }

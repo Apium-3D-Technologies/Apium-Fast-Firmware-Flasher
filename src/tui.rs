@@ -128,6 +128,7 @@ struct Entry {
 
 enum Message {
     Snapshot(Result<Vec<Device>>, Vec<String>),
+    ProgrammerIdentified(u64, Result<&'static Board>),
     Prepared(u64, Result<Box<Prepared>>),
     Progress(u64, Progress),
     OperationFailed(u64),
@@ -175,6 +176,7 @@ struct App {
     source: Option<Source>,
     offset: Option<u32>,
     settings: Settings,
+    explicit_transport: bool,
     pending: u64,
     prepared: Option<Prepared>,
     edit: Option<Edit>,
@@ -275,6 +277,7 @@ impl App {
             diagnostics: String::new(),
             waiting_for_access: None,
             can_wizard: None,
+            explicit_transport: false,
             pending: 0,
             prepared: None,
             edit: None,
@@ -359,6 +362,22 @@ impl App {
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::ProgrammerIdentified(id, result) if self.operation == Some(id) => {
+                self.finish_operation();
+                if self.cancel.requested() {
+                    self.set_screen(Screen::Devices);
+                } else {
+                    match result {
+                        Ok(board) => self.select_board(board),
+                        Err(error) => {
+                            self.choose_profile(false);
+                            self.status = format!(
+                                "Automatic AVR identification: {error:#}. Select the exact profile."
+                            );
+                        }
+                    }
+                }
+            }
             Message::CanInventory(id, result) if self.pending == id => self.can_inventory(result),
             Message::CanPreview(id, result) if self.pending == id => self.can_preview(result),
             Message::CanFinished(id, result) if self.operation == Some(id) => {
@@ -900,10 +919,28 @@ impl App {
     }
 
     fn select_device(&mut self, device: Option<Device>) {
+        self.explicit_transport = false;
         self.settings.allow_klipper_takeover = false;
         self.settings.allow_inactive_firmware = false;
         self.klipper_owns_target = self.check_klipper_owner(device.as_ref());
         self.device = device;
+        if let Some(target) = self.device.as_ref()
+            && let Some(programmer) = target.programmer().map(str::to_owned)
+        {
+            let target = target.clone();
+            self.settings.programmer = Some(programmer.clone());
+            self.settings.protocol = Some(Protocol::AvrProgrammer);
+            let id = self.begin_operation();
+            let cancel = self.cancel.clone();
+            let sender = self.sender.clone();
+            self.status = "Reading AVR signature".into();
+            thread::spawn(move || {
+                let profile = flash::programmer_board(&target, &programmer, &cancel);
+                let _ = sender.send(Message::ProgrammerIdentified(id, profile));
+            });
+            return;
+        }
+        self.settings.programmer = None;
         if self
             .device
             .as_ref()
@@ -1342,7 +1379,7 @@ impl App {
         let device = self.device.clone();
         let mut settings = self.settings.clone();
         // Preparation is read-only. Enter on the review screen confirms the upload.
-        if settings.protocol == Some(Protocol::Picoboot) && !settings.require_verify {
+        if settings.protocol == Some(Protocol::Picoboot) && !self.explicit_transport {
             settings.protocol = None;
         }
         settings.confirmed_erase = settings.erase == Erase::Chip;
@@ -1443,8 +1480,7 @@ impl App {
             }
             Edit::ProgrammerPort(programmer) => {
                 anyhow::ensure!(!input.is_empty(), "Enter a programmer port");
-                let mut device = Device::explicit_port(Path::new(input));
-                device.id = format!("programmer:{programmer}:{input}");
+                let device = Device::programmer_port(&programmer, Path::new(input));
                 self.settings.programmer = Some(programmer.clone());
                 self.settings.protocol = Some(Protocol::AvrProgrammer);
                 self.select_device(Some(device));
@@ -1826,7 +1862,11 @@ impl App {
             (Screen::Devices, KeyCode::Char('p' | 'P'))
                 if matches!(
                     self.purpose,
-                    Purpose::Flash | Purpose::Erase | Purpose::Extract | Purpose::McuInfo
+                    Purpose::Flash
+                        | Purpose::Erase
+                        | Purpose::Extract
+                        | Purpose::McuInfo
+                        | Purpose::Reset
                 ) =>
             {
                 match flash::avr::programmers() {
@@ -1839,12 +1879,18 @@ impl App {
             }
             (Screen::Programmers, KeyCode::Enter) => {
                 if let Some(programmer) = self.programmers.get(self.index) {
-                    let default = if self.purpose == Purpose::McuInfo {
-                        ""
-                    } else {
-                        "usb"
-                    };
-                    self.start_input(Edit::ProgrammerPort(programmer.id.clone()), default.into());
+                    let mut matches = self
+                        .devices
+                        .iter()
+                        .filter(|device| device.programmer() == Some(&programmer.id));
+                    let default = matches
+                        .next()
+                        .and_then(|device| device.serial_path().ok())
+                        .filter(|_| matches.next().is_none())
+                        .and_then(|path| path.to_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.start_input(Edit::ProgrammerPort(programmer.id.clone()), default);
                 }
             }
             (Screen::Devices, KeyCode::Char('i' | 'I' | 's' | 'S'))
@@ -1976,6 +2022,7 @@ impl App {
             (Screen::Advanced, KeyCode::Char('u' | 'U')) if self.can_use_uf2() => {
                 self.settings.allow_unverified = !self.settings.allow_unverified;
                 self.settings.require_verify = !self.settings.allow_unverified;
+                self.explicit_transport = true;
                 self.settings.protocol = Some(if self.settings.allow_unverified {
                     Protocol::Uf2
                 } else {
@@ -1995,6 +2042,7 @@ impl App {
                         .iter()
                         .position(|p| Some(*p) == self.settings.protocol);
                     let next = options[index.map_or(0, |i| (i + 1) % options.len())];
+                    self.explicit_transport = true;
                     self.settings.protocol = Some(next);
                     self.settings.require_verify = next == Protocol::Picoboot;
                     self.settings.allow_unverified = false;
