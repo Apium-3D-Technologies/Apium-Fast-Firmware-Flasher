@@ -225,24 +225,35 @@ enum Command {
         after_long_help = "Examples\n  fff extract pico backup.fff\n  fff extract pico backup.bin --manifest backup.json\n  fff extract arduino-due-programming backup.bin --probe VID:PID:SERIAL"
     )]
     Extract(ExtractArgs),
-    /// Change the USB product name of a supported Klipper device.
-    ///
-    /// Use the Native USB port of an Arduino Due running Klipper. The device
-    /// restarts to apply the new name. Use --yes to confirm from scripts or
-    /// with --json. Use fff alias set to give a device a local name in FFF.
+    /// Inspect and edit persistent USB descriptors, or open the device menu.
     #[command(
         display_order = 31,
-        after_long_help = "Examples\n  fff rename arduino-due-native printer-main\n  fff rename workshop-due printer-main --yes"
+        after_long_help = "Examples\n  fff rename\n  fff rename workbench --show\n  fff rename workbench --product 'Fan Control' --yes\n  fff rename arduino-due-native printer-main"
     )]
     Rename {
-        /// Native USB board profile, device ID, or saved alias.
+        /// USB device ID, path, board profile or alias.
         #[arg(value_name = "USB_BOARD")]
-        target: String,
-        /// Use 1 to 118 ASCII letters, digits, underscores, or hyphens.
-        #[arg(value_name = "NEW_NAME")]
-        name: String,
-        /// Confirm a restart and an update to installed flash.
-        #[arg(long)]
+        target: Option<String>,
+        /// Product name (Klipper Due shorthand omits _sam3x8e).
+        #[arg(value_name = "NEW_NAME", conflicts_with = "product")]
+        name: Option<String>,
+        /// Read current descriptors and field permissions.
+        #[arg(long, requires = "target", conflicts_with_all = ["name","manufacturer","product","serial","yes"])]
+        show: bool,
+        /// Compare the specified fields with the current USB descriptors without writing.
+        #[arg(long, requires = "target", conflicts_with_all = ["show", "yes", "name"])]
+        verify: bool,
+        /// Set the USB manufacturer string.
+        #[arg(long, requires = "target")]
+        manufacturer: Option<String>,
+        /// Set the full USB product string.
+        #[arg(long, requires = "target")]
+        product: Option<String>,
+        /// Set the USB serial number.
+        #[arg(long, requires = "target")]
+        serial: Option<String>,
+        /// Confirm changes.
+        #[arg(long, requires = "target")]
         yes: bool,
     },
     /// Configure host drivers and device permissions.
@@ -868,7 +879,13 @@ impl Error {
     }
 
     fn from_anyhow(code: u8, error: anyhow::Error) -> Self {
-        let details = if let Some(busy) = error.downcast_ref::<crate::access::PortBusy>() {
+        let details = if let Some(pending) =
+            error.downcast_ref::<crate::usb_name::PendingVerification>()
+        {
+            Some(
+                json!({"status":"verification_pending","changed":true,"verified":false,"verification":pending}),
+            )
+        } else if let Some(busy) = error.downcast_ref::<crate::access::PortBusy>() {
             Some(json!({"port_owners": busy.owners}))
         } else {
             crate::diagnostics::Remedy::for_error(&error).map(|r| json!({"remedy": r}))
@@ -1360,9 +1377,30 @@ fn dispatch(
         Command::Flash(args) => flash_command(*args, options, progress),
         Command::Erase(args) => erase_command(args, options, progress),
         Command::Extract(args) => extract_command(args, options, progress),
-        Command::Rename { target, name, yes } => {
-            rename_command(&target, &name, yes, options, progress)
-        }
+        Command::Rename {
+            target,
+            name,
+            manufacturer,
+            product,
+            serial,
+            yes,
+            verify,
+            ..
+        } => rename_command(
+            target
+                .as_deref()
+                .ok_or_else(|| Error::new(2, "Select a USB target"))?,
+            name.as_deref(),
+            crate::usb_name::Strings {
+                manufacturer,
+                product,
+                serial,
+            },
+            yes,
+            verify,
+            options,
+            progress,
+        ),
         Command::Setup(mut setup_options) => {
             setup_options.offline = options.offline;
             if setup_options.offline && setup_options.allow_download {
@@ -1733,6 +1771,7 @@ fn info_command(
 
 pub(crate) fn relevant(device: &Device) -> bool {
     device.id.starts_with("probe:")
+        || crate::usb_name::candidate(device)
         || device.pico_reset_interface.is_some()
         || device.boot_protocol.is_some()
         || !device.ports.is_empty()
@@ -2005,7 +2044,8 @@ fn operation_target_with_refresh(
                     d.compatible(board)
                         && match operation {
                             Operation::Reset => flash::reset::available(board, d),
-                            Operation::Monitor | Operation::Rename => {
+                            Operation::Rename => true,
+                            Operation::Monitor => {
                                 crate::detection::availability(d, operation).is_ok()
                             }
                             _ => true,
@@ -2935,8 +2975,10 @@ fn extract_command(
 
 fn rename_command(
     target: &str,
-    name: &str,
+    shorthand: Option<&str>,
+    mut edits: crate::usb_name::Strings,
     yes: bool,
+    verify: bool,
     options: RunOptions,
     progress: &progress::Bar,
 ) -> Result<Output, Error> {
@@ -2949,40 +2991,112 @@ fn rename_command(
         .map(boards::get)
         .transpose()
         .map_err(|e| Error::from_anyhow(2, e))?;
-    let product = flash::klipper_product_name(name).map_err(|e| Error::from_anyhow(2, e))?;
+    if board.is_some_and(|b| b.id == "arduino-due-native")
+        && let Some(name) = shorthand
+    {
+        flash::klipper_product_name(name).map_err(|e| Error::from_anyhow(2, e))?;
+    }
     let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
     let target = operation_target(&selector, &snapshot, board, Operation::Rename, options)
         .map_err(|e| Error::from_anyhow(3, e))?;
-    crate::detection::availability(&target, Operation::Rename).map_err(|e| Error::new(3, e))?;
+    if verify {
+        if edits == crate::usb_name::Strings::default() {
+            return Err(Error::new(
+                2,
+                "Use --verify with --manufacturer, --product or --serial",
+            ));
+        }
+        let live = crate::usb_name::read_current(&target).map_err(|e| Error::from_anyhow(3, e))?;
+        live.check_expected(&edits).map_err(|e| Error {
+            code: 3, message: e.to_string(),
+            details: Some(json!({"verified": false, "changed": false, "device": target.id, "actual": live, "expected": edits})),
+        })?;
+        return Ok(Output::new(
+            json!({"verified":true,"changed":false,"device":target.id,"actual":live}),
+            format!("Verified USB descriptors for {}", target.id),
+        ));
+    }
+    let identity = crate::usb_name::Identity::inspect(&target);
+    if let Some(name) = shorthand {
+        edits.product = Some(
+            if identity.backend == crate::usb_name::Backend::KlipperDue {
+                flash::klipper_product_name(name).map_err(|e| Error::from_anyhow(2, e))?
+            } else if identity.backend == crate::usb_name::Backend::KlipperArm {
+                let full = identity
+                    .values
+                    .product
+                    .as_deref()
+                    .ok_or_else(|| Error::new(2, "Missing Klipper product"))?;
+                let suffix = full.rsplit(['_', '-', ' ']).next().unwrap();
+                format!("{name}_{suffix}")
+            } else {
+                name.to_owned()
+            },
+        );
+    }
+    let next = identity
+        .validate(&edits)
+        .map_err(|e| Error::from_anyhow(2, e))?;
+    if next == identity.values {
+        let mut rows = vec![
+            ("Device", target.id.clone()),
+            ("Storage / access", identity.reason.clone()),
+        ];
+        if let (Some(vid), Some(pid)) = (target.vid, target.pid) {
+            rows.push(("USB VID:PID", format!("{vid:04x}:{pid:04x}")));
+        }
+        for field in crate::usb_name::FIELDS {
+            rows.push((
+                field.label(),
+                format!(
+                    "{} ({})",
+                    identity.values.field(field).unwrap_or("(unavailable)"),
+                    if identity.writable.contains(&field) {
+                        "editable"
+                    } else {
+                        "read-only"
+                    }
+                ),
+            ));
+        }
+        let text = reports::fields(
+            "USB descriptors",
+            &rows
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        return Ok(Output::new(
+            json!({"device":target.id,"vid":target.vid,"pid":target.pid,"identity":identity,"changed":false}),
+            text,
+        ));
+    }
     if !yes {
+        let details = identity
+            .review(&next)
+            .into_iter()
+            .map(|(field, value)| format!("{field}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         confirm(
             options,
             progress,
-            &format!(
-                "{} ({}) will restart and update its installed USB descriptor to {product}.",
-                target.name, target.id
-            ),
-            "Rename the USB device",
+            &format!("{} ({})\n{details}", target.name, target.id),
+            "Update USB descriptors",
         )?;
     }
     let cancel = interruptible()?;
-    let renamed = flash::rename_klipper(&target, name, &cancel, |p| progress.update(p))
+    let renamed = identity
+        .apply(&target, &edits, &cancel, Some(UNATTENDED_TIMEOUT), |p| {
+            progress.update(p)
+        })
         .map_err(|e| Error::from_anyhow(if cancel.requested() { 130 } else { 3 }, e))?;
-    let text = if options.concise {
-        format!("Renamed {} to {}", target.name, renamed.name)
-    } else {
-        reports::fields(
-            "USB device renamed",
-            &[
-                ("Device ID", &renamed.id),
-                ("Previous name", &target.name),
-                ("New name", &renamed.name),
-            ],
-        )
-    };
     Ok(Output::new(
-        json!({"device": renamed.id, "old_name": target.name, "name": renamed.name, "serial": renamed.serial}),
-        text,
+        json!({"device":renamed.id,"old_name":target.name,"name":renamed.name,"serial":renamed.serial,"before":identity.values,"after":next,"verified":true,"changed":true}),
+        format!(
+            "Verified USB descriptors for {} ({})",
+            renamed.name, renamed.id
+        ),
     ))
 }
 

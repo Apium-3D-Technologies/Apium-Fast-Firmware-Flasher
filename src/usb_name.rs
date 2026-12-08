@@ -150,6 +150,68 @@ pub(crate) fn verify_reconnected(target: &Device, expected: &Strings) -> Result<
 }
 
 impl Identity {
+    pub fn inspect(target: &Device) -> Self {
+        let mut identity = Self {
+            values: Strings::from_device(target),
+            backend: Backend::ReadOnly,
+            writable: vec![],
+            reason: unsupported(target).into(),
+            image: vec![],
+        };
+        let mut target_info = target.clone();
+        if target_info.usb_revision.is_some()
+            && let Ok(raw) = bridge::enumerated_values(target)
+        {
+            target_info.usb_manufacturer.clone_from(&raw.manufacturer);
+            if let Some(product) = &raw.product {
+                target_info.name.clone_from(product);
+            }
+            identity.values = raw;
+        }
+        let target = &target_info;
+        if crate::detection::klipper_due_native(target) {
+            if let Some(error) = target.access_issue(devices::AccessTransport::Serial) {
+                identity.reason.clone_from(&error.message);
+            } else {
+                identity.backend = Backend::KlipperDue;
+                identity.writable.push(Field::Product);
+                identity.reason = "Klipper application flash; a firmware update can replace the product name. Manufacturer and serial are fixed by this firmware.".into();
+                identity
+                    .values
+                    .product
+                    .get_or_insert_with(|| target.name.clone());
+            }
+        } else if flash::usb_descriptors::suffix(target).is_some() {
+            identity.backend = Backend::KlipperArm;
+            identity.writable = vec![Field::Product];
+            identity.reason = "Klipper application flash. Enter ROM programming mode when prompted. Keep the MCU suffix. Firmware updates can replace this name.".into();
+        } else if let Some(backend) = arduino::backend(target) {
+            identity.backend = backend;
+            identity.writable = vec![Field::Manufacturer, Field::Product];
+            identity.reason = format!(
+                "{} Firmware is checked before writing. The serial comes from silicon.",
+                arduino::instructions(target, backend)
+            );
+        } else if bridge::candidate(target) {
+            match bridge::inspect(target, &mut identity.values) {
+                Ok((backend, fields, image)) => {
+                    identity.backend = backend;
+                    identity.writable = fields;
+                    identity.image = image;
+                    identity.reason = match backend {
+                        Backend::Ft232r => "FT232R EEPROM",
+                        Backend::FtX => "FT-X configuration memory",
+                        Backend::Cp2102n => "CP2102N configuration memory",
+                        _ => "CP210x EEPROM",
+                    }
+                    .into();
+                }
+                Err(error) => identity.reason = format!("{error:#}"),
+            }
+        }
+        identity
+    }
+
     pub fn validate(&self, edits: &Strings) -> Result<Strings> {
         let mut next = self.values.clone();
         for field in FIELDS {
@@ -215,20 +277,131 @@ impl Identity {
         }
         Ok(next)
     }
-}
 
-pub(crate) fn backup(chip: &str, data: &[u8]) -> Result<PathBuf> {
-    let dir = crate::aliases::configuration_root()?
-        .join(crate::NAME)
-        .join("rename-backups");
-    fs::create_dir_all(&dir)?;
-    let mut file = tempfile::Builder::new()
-        .prefix(&format!("{chip}-"))
-        .suffix(".bin")
-        .tempfile_in(dir)?;
-    file.write_all(data)?;
-    file.as_file().sync_all()?;
-    Ok(file.keep()?.1)
+    pub fn review(&self, next: &Strings) -> Vec<(&'static str, String)> {
+        let mut rows = vec![("Storage", self.reason.clone())];
+        for field in FIELDS {
+            if next.field(field) != self.values.field(field) {
+                rows.push((
+                    field.label(),
+                    format!(
+                        "{} → {}",
+                        self.values.field(field).unwrap_or("(absent)"),
+                        next.field(field).unwrap_or("(absent)")
+                    ),
+                ));
+            }
+        }
+        if next.serial != self.values.serial {
+            rows.push((
+                "Serial change",
+                "Device aliases, serial paths and port assignments may need updating.".into(),
+            ));
+        }
+        rows
+    }
+
+    pub fn apply(
+        &self,
+        target: &Device,
+        edits: &Strings,
+        cancel: &Cancel,
+        reconnect_timeout: Option<Duration>,
+        mut report: impl FnMut(Progress),
+    ) -> Result<Device> {
+        let next = self.validate(edits)?;
+        let current = target.revalidate(&devices::scan()?)?;
+        ensure!(!cancel.requested(), "Cancelled before writing");
+        if next == self.values {
+            return Ok(current);
+        }
+        let _lock = flash::lock_connection(&current, None)?;
+        crate::access::release_port(&current)?;
+        let snapshot = devices::scan()?;
+        let mut current = target.revalidate(&snapshot)?;
+        let live = read_current(&current)?;
+        ensure!(
+            live == self.values,
+            "USB descriptors changed since review; inspect the device again"
+        );
+        current.usb_manufacturer.clone_from(&live.manufacturer);
+        if matches!(self.backend, Backend::KlipperDue | Backend::KlipperArm)
+            && let Some(product) = &live.product
+        {
+            current.name.clone_from(product);
+        }
+        let location = target
+            .location
+            .clone()
+            .context("A physical USB location is required to verify reconnection")?;
+        let send = |report: &mut dyn FnMut(Progress), stage, message: String| {
+            report(Progress {
+                stage,
+                message,
+                fraction: None,
+            })
+        };
+        send(
+            &mut report,
+            Stage::Writing,
+            "Preparing USB descriptor update".into(),
+        );
+        let backup = if self.backend == Backend::KlipperDue {
+            ensure!(
+                crate::detection::klipper_due_native(&current),
+                "The selected firmware changed"
+            );
+            flash::rename_klipper(
+                &current,
+                flash::klipper_board_name(next.product.as_deref().unwrap()),
+                cancel,
+                &mut report,
+            )?
+        } else {
+            if next.serial != self.values.serial {
+                ensure!(
+                    !snapshot.iter().any(|d| d.id != current.id
+                        && d.vid == current.vid
+                        && d.pid == current.pid
+                        && d.serial == next.serial),
+                    "Another attached device already uses this serial number"
+                );
+            }
+            if self.backend == Backend::KlipperArm {
+                flash::usb_descriptors::write(
+                    &current,
+                    next.product.as_deref().context("Missing product")?,
+                    cancel,
+                    &mut report,
+                )?
+            } else if matches!(self.backend, Backend::ArduinoDfu | Backend::MuxTo) {
+                let mut changed = Strings::default();
+                for field in FIELDS {
+                    if self.values.field(field) != next.field(field) {
+                        changed.set(field, next.field(field).map(str::to_owned));
+                    }
+                }
+                arduino::write(&current, self.backend, &changed, cancel, &mut report)?
+            } else {
+                bridge::write(&current, self, &next, cancel)?
+            }
+        };
+        send(
+            &mut report,
+            Stage::WaitingForReconnect,
+            format!(
+                "Unplug the controller and reconnect it to the same USB port ({location}). FFF will verify the USB descriptors automatically."
+            ),
+        );
+        let pending = PendingVerification {
+            location,
+            expected: next,
+            backup,
+        };
+        pending.wait(cancel, reconnect_timeout, |expected| {
+            verify_reconnected(&current, expected)
+        })
+    }
 }
 
 impl PendingVerification {
@@ -250,6 +423,40 @@ impl PendingVerification {
         }
         Err(self.into())
     }
+}
+
+fn unsupported(d: &Device) -> &'static str {
+    if d.programmer().is_some() || d.id.starts_with("probe:") {
+        "USB identity belongs to the external programmer or debug probe."
+    } else if d.boot_protocol.is_some() {
+        "This USB identity belongs to the bootloader. Reconnect the application to inspect its USB identity."
+    } else if matches!(d.vid, Some(0x1a86 | 0x0403 | 0x10c4)) {
+        "No verified rewritable descriptor layout for this USB bridge variant."
+    } else if d.vid.is_none() {
+        "This connection exposes no USB device descriptors."
+    } else {
+        "The active USB interface has no identified writable descriptor layout."
+    }
+}
+
+pub(crate) fn candidate(d: &Device) -> bool {
+    bridge::candidate(d)
+        || arduino::backend(d).is_some()
+        || flash::usb_descriptors::suffix(d).is_some()
+}
+
+pub(crate) fn backup(chip: &str, data: &[u8]) -> Result<PathBuf> {
+    let dir = crate::aliases::configuration_root()?
+        .join(crate::NAME)
+        .join("rename-backups");
+    fs::create_dir_all(&dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("{chip}-"))
+        .suffix(".bin")
+        .tempfile_in(dir)?;
+    file.write_all(data)?;
+    file.as_file().sync_all()?;
+    Ok(file.keep()?.1)
 }
 
 #[cfg(test)]

@@ -410,7 +410,9 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
                 && device.access_issue(AccessTransport::Serial).is_none()
         }
         Operation::Rename => {
-            klipper_due_native(device) && device.access_issue(AccessTransport::Serial).is_none()
+            crate::usb_name::candidate(device)
+                || (klipper_due_native(device)
+                    && device.access_issue(AccessTransport::Serial).is_none())
         }
         Operation::McuInfo => {
             profiles_for(device, operation).next().is_some()
@@ -457,11 +459,9 @@ pub fn availability(device: &Device, operation: Operation) -> Result<(), String>
             Operation::Reset => "Use RESET button or a compatible programming connection",
             Operation::Bootloader => "Bootloader entry requires an identified board profile",
             Operation::Rename if device.boot_protocol.is_some() => {
-                "Start Klipper to check USB rename support"
+                "Inspect the application USB connection to check its writable fields"
             }
-            Operation::Rename => {
-                "USB renaming requires a supported board running Klipper over Native USB"
-            }
+            Operation::Rename => "Inspect the USB connection in Rename for device-specific support",
             Operation::McuInfo => "Connect the MCU by serial, ROM USB, or debug probe",
         }
         .into())
@@ -473,7 +473,7 @@ mod operation_tests {
     use super::*;
 
     #[test]
-    fn rename_requires_a_supported_controller_running_klipper_over_native_usb() {
+    fn rename_recognizes_supported_usb_paths() {
         let due = Device {
             name: "printer_sam3x8e".into(),
             vid: Some(0x1d50),
@@ -484,11 +484,14 @@ mod operation_tests {
             ..Device::default()
         };
         assert!(operations(&due)["rename"].available);
-        for device in [
-            Device {
+        assert!(
+            operations(&Device {
                 name: "printer_rp2040".into(),
                 ..due.clone()
-            },
+            })["rename"]
+                .available
+        );
+        for device in [
             Device {
                 usb_manufacturer: Some("Arduino".into()),
                 ..due.clone()

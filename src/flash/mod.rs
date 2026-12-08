@@ -593,10 +593,15 @@ fn dispatch(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result<Verif
 }
 
 pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
+    lock_connection(device, Some(protocol))
+}
+
+/// USB configuration uses the same physical lock as firmware and monitor sessions.
+pub(crate) fn lock_connection(device: &Device, protocol: Option<Protocol>) -> Result<File> {
     let dir = crate::aliases::target_lock_directory()?;
     fs::create_dir_all(&dir)?;
     let mut hash = DefaultHasher::new();
-    if protocol == Protocol::AvrProgrammer
+    if protocol == Some(Protocol::AvrProgrammer)
         && let Ok(port) = device.serial_path()
         && port
             .to_str()
@@ -625,7 +630,11 @@ pub(crate) fn lock_target(device: &Device, protocol: Protocol) -> Result<File> {
         Err(std::fs::TryLockError::WouldBlock) => {
             // A separate fff monitor holds both the port and the target lock.
             // Keep the lock authoritative for transfers that do not hold this port.
-            crate::access::release_for_protocol(device, protocol)?;
+            if let Some(protocol) = protocol {
+                crate::access::release_for_protocol(device, protocol)?;
+            } else {
+                crate::access::release_port(device)?;
+            }
             file.try_lock()
                 .context("The selected target is already being used by another fff process")?;
         }

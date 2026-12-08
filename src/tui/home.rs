@@ -133,7 +133,12 @@ impl App {
         self.spawn_operation(
             operation,
             move || {
-                flash::rename_klipper(&target, &name, &cancel, |progress| {
+                let identity = crate::usb_name::Identity::inspect(&target);
+                let edits = crate::usb_name::Strings {
+                    product: Some(flash::klipper_product_name(&name)?),
+                    ..Default::default()
+                };
+                identity.apply(&target, &edits, &cancel, Some(Duration::from_secs(30)), |progress| {
                     let _ = sender.send(Message::Progress(operation, progress));
                 })
             },

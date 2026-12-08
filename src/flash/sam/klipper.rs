@@ -1,5 +1,5 @@
 use super::*;
-use crate::flash::{Cancel, Evidence, Progress, lock_target};
+use crate::flash::{Cancel, Evidence, Progress};
 
 const ERASE_WRITE_PAGE: u8 = 0x03;
 const FLASH_BYTES: usize = (FLASH_END - FLASH_BASE) as usize;
@@ -26,10 +26,9 @@ pub(crate) fn rename(
     name: &str,
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
-) -> Result<Device> {
+) -> Result<std::path::PathBuf> {
     let product = product_name(name)?;
-    let _lock = lock_target(target, Protocol::SamBa)?;
-    let target = target.revalidate(&devices::scan()?)?;
+    target.revalidate(&devices::scan()?)?;
     let mut job = Job {
         cancel,
         progress: &mut progress,
@@ -38,7 +37,7 @@ pub(crate) fn rename(
         prepared: Default::default(),
         evidence: Evidence::default(),
     };
-    with_rom(&target, &mut job, |monitor, _, job| {
+    with_rom(target, &mut job, |monitor, _, job| {
         let mut flash = vec![0; FLASH_BYTES];
         for (index, chunk) in flash.chunks_mut(4 * 1024).enumerate() {
             job.check()?;
@@ -53,12 +52,12 @@ pub(crate) fn rename(
         let rename = Rename::prepare(&flash, &target.name, &product)?;
         job.check()?;
         job.emit(Stage::Writing, "Updating the USB product descriptor", None);
-        rename.write(monitor)?;
-        Ok(())
-    })?;
-
-    wait_for_application(&target, &product)
-        .context("The new USB descriptor was written and verified")
+        let backup = crate::usb_name::backup("sam3x8e", &flash)?;
+        rename
+            .write(monitor)
+            .with_context(|| format!("Original SAM3X8E flash: {}", backup.display()))?;
+        Ok(backup)
+    })
 }
 
 pub(in crate::flash) fn inspect(target: &Device, job: &mut Job<'_>) -> Result<u32> {
