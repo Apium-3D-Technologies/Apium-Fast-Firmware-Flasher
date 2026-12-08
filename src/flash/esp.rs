@@ -572,6 +572,8 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
             Chip::Esp32
                 | Chip::Esp32s2
                 | Chip::Esp32s3
+                | Chip::Esp32c2
+                | Chip::Esp32c61
                 | Chip::Esp32c3
                 | Chip::Esp32c6
                 | Chip::Esp32h2
@@ -636,7 +638,13 @@ pub(super) fn mcu_info(target: &Device, job: &Job<'_>, report: &mut Report) -> R
     job.check()?;
     if matches!(
         chip,
-        Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3 | Chip::Esp32c5 | Chip::Esp32p4
+        Chip::Esp32
+            | Chip::Esp32s2
+            | Chip::Esp32s3
+            | Chip::Esp32c5
+            | Chip::Esp32p4
+            | Chip::Esp32c2
+            | Chip::Esp32c61
     ) {
         report.read(
             "chip_features",

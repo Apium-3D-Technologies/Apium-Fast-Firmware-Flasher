@@ -761,3 +761,31 @@ flash_end = 32768
 elf_machine = 83
 chip_erase = true
 reference = "https://github.com/avrdudes/avrdude"
+
+[[board]]
+id = "esp32-c2"
+name = "ESP32-C2 (serial)"
+mcu = "esp32c2"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+erase_default = "full"
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
+
+[[board]]
+id = "esp32-c61"
+name = "ESP32-C61 (serial)"
+mcu = "esp32c61"
+protocol = "esp"
+reset = "esp"
+instructions = "Hold BOOT, tap RESET or EN, then release BOOT."
+baud = [115200]
+flash_start = 0
+flash_end = 0x02000000
+chip_erase = true
+erase_default = "full"
+reference = "https://docs.espressif.com/projects/esptool/en/latest/"
