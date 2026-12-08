@@ -332,6 +332,7 @@ impl Workspace {
                     .output()?;
                 ensure!(build.status.success(), "Development build failed.");
                 let executable = dev::executable(&build.stdout)?;
+                self.copy_root_executable(&self.host, &executable)?;
                 dev::install(&executable)?;
                 let status = Command::new(&executable)
                     .current_dir(&self.root)
@@ -659,7 +660,20 @@ impl Workspace {
         verify_binary(&cargo_executable, target)?;
         let executable = outputs.join(BundleNames::new(target).executable);
         copy_executable(&cargo_executable, &executable)?;
+        self.copy_root_executable(target, &executable)?;
         Ok(executable)
+    }
+
+    fn copy_root_executable(&self, target: &str, executable: &Path) -> Result<()> {
+        let native = target == self.host || self.target(None).is_ok_and(|native| native == target);
+        let name = if native {
+            fff_name(target).to_owned()
+        } else {
+            BundleNames::new(target).executable
+        };
+        let destination = self.root.join(name);
+        copy_executable(executable, &destination)
+            .with_context(|| format!("Could not update {}.", destination.display()))
     }
 
     fn publish_executables(&self, executables: &[PathBuf]) -> Result<()> {

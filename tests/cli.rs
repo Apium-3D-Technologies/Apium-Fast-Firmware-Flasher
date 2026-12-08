@@ -489,6 +489,7 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
         (&["list"][..], &compact[..]),
         (&["list", "--verbose"][..], &verbose[..]),
         (&["list", "--v"][..], &verbose[..]),
+        (&["--", "list", "--v"][..], &verbose[..]),
     ] {
         let list = run(args);
         if list.trim() == "No firmware targets detected." {

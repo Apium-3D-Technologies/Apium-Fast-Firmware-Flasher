@@ -89,8 +89,10 @@ tasks:
     desc: Build and run the development CLI. Forward FFF commands after --.
     summary: |
       Build FFF, expose the development executable on the user PATH, and run it.
-      Arguments after -- go to FFF.
+      Arguments after the task's -- go to FFF, so task dev -- list --v runs fff list --v.
 
+      task dev -- list --v
+      task dev -- --json list --v
       task dev -- info arduino-uno-r3
       task dev -- info usbmodem1101 --auto --no-reset
       task dev -- flash pico "my images/blink.uf2" --dry-run

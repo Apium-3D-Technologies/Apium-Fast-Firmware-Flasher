@@ -41,6 +41,8 @@ Follow the guide for your operating system for prerequisites and source build in
 > task build
 > ```
 
+The build and development tasks copy the executable to the repository root as `fff.exe` on Windows or `fff` on Linux and macOS. Cross-built copies use the platform and architecture in their filenames.
+
 
 ### License
 `Apium Fast Firmware Flasher` is licensed under the GNU General Public License, version 3 [(GPL-3.0-only)](LICENSE).

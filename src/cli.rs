@@ -824,7 +824,10 @@ impl Error {
 }
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
-    let args: Vec<_> = args.into_iter().collect();
+    let mut args: Vec<_> = args.into_iter().collect();
+    if args.get(1).is_some_and(|arg| arg == "--") {
+        args.remove(1);
+    }
     let has_flag = |flag: &str| {
         args.iter()
             .take_while(|arg| arg.as_os_str() != "--")
