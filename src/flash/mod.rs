@@ -1,6 +1,7 @@
 pub(crate) mod avr;
 mod baud;
 mod bossac;
+pub(crate) use bossac::rename_muxto;
 pub(crate) mod planner;
 pub use baud::BaudMode;
 mod erase;

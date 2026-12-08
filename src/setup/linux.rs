@@ -38,6 +38,7 @@ fn rules() -> String {
                 .map(|&(vid, pid, _)| (vid, pid)),
         )
         .chain(REFERENCE_PROBES.iter().copied())
+        .chain(crate::usb_name::DFU_IDS)
         .collect();
     let mut rules = "# Managed by fff setup. Reconnect devices after changes.\n".to_owned();
     use std::fmt::Write as _;
@@ -307,6 +308,10 @@ mod tests {
     #[test]
     fn rules_are_scoped_and_allow_headless_access() {
         let rules = rules();
+        assert!(
+            rules
+                .contains("ATTR{idVendor}==\"03eb\", ATTR{idProduct}==\"2fef\", GROUP=\"fff-usb\"")
+        );
         assert!(rules.contains(
             "ATTR{idVendor}==\"2e8a\", ATTR{idProduct}==\"0003\", GROUP=\"fff-usb\", MODE=\"0660\""
         ));

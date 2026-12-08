@@ -13,6 +13,9 @@ use crate::{
     devices::{self, Device},
     flash::{self, Cancel, Progress, Stage},
 };
+mod arduino;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use arduino::DFU_IDS;
 mod bridge;
 #[cfg(windows)]
 mod d2xx;

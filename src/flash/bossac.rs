@@ -222,6 +222,46 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     Ok(Verification::Verified)
 }
 
+pub(crate) fn rename_muxto(
+    target: &Device,
+    cancel: &Cancel,
+    progress: &mut impl FnMut(Progress),
+    patch: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<PathBuf> {
+    let board = crate::boards::get("arduino-nano-every-muxto")?;
+    let mut job = Job {
+        cancel,
+        progress,
+        changed: false,
+        stage: None,
+        evidence: Default::default(),
+        prepared: Default::default(),
+    };
+    let conn = connect(board, target, &mut job)?;
+    ensure!(conn.unlocked, "MuxTO application is locked");
+    let original = read_application(board, &conn, &mut job)?;
+    let updated = patch(&original)?;
+    ensure!(
+        updated.len() == original.len(),
+        "Invalid MuxTO application length"
+    );
+    let backup = crate::usb_name::backup("muxto", &original)?;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("muxto.bin");
+    fs::write(&file, &updated)?;
+    let mut cmd = conn.command()?;
+    job.mutate()?;
+    avr::helper_output(cmd.args(["-e", "-w", "-v"]).arg(file), &mut job, false)
+        .with_context(|| format!("Original MuxTO application: {}", backup.display()))?;
+    ensure!(
+        read_application(board, &conn, &mut job)? == updated,
+        "MuxTO verification failed. Backup: {}",
+        backup.display()
+    );
+    avr::helper_output(conn.command()?.arg("-R"), &mut job, false)?;
+    Ok(backup)
+}
+
 pub(super) fn reset(board: &Board, target: &Device) -> Result<()> {
     let mut job = Job {
         cancel: &Cancel::default(),

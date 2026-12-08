@@ -131,6 +131,7 @@ fn target(
     let product = info.and_then(nusb::DeviceInfo::product_string);
     let (boards, boot_protocol) = devices::usb_profiles(vid, pid, product);
     extra.contains(&id)
+        || crate::usb_name::DFU_IDS.contains(&id)
         || !boards.is_empty()
         || boot_protocol.is_some()
         || devices::USB_SERIAL_BRIDGES
@@ -742,6 +743,8 @@ mod tests {
 
     #[test]
     fn includes_bootloaders_serial_bridges_and_explicit_ids() {
+        assert!(target((0x03eb, 0x2fef), None, &[]));
+        assert!(target((0x03eb, 0x2fee), None, &[]));
         assert!(target((0x03eb, 0x6124), None, &[]));
         assert!(target((0x1a86, 0x7523), None, &[]));
         assert!(!target((0x1209, 0xfedc), None, &[]));
