@@ -486,7 +486,14 @@ impl App {
                     } else {
                         board.protocol
                     };
-                    let name = self.operation_board_name(board, protocol).to_owned();
+                    let name = self.operation_board_name(board, protocol);
+                    let name = if area.width < 80 && matches!(board.id.as_str(), "pico" | "pico-w")
+                    {
+                        name.trim_start_matches("Raspberry Pi ")
+                            .replace(" (RP2040)", "")
+                    } else {
+                        name.to_owned()
+                    };
                     if narrow {
                         vec![name, protocol.name().into()]
                     } else {

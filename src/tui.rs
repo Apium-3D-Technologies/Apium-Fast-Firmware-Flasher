@@ -4100,6 +4100,37 @@ mod tests {
     }
 
     #[test]
+    fn rp2040_pico_profiles_show_wifi_labels_on_narrow_and_wide_screens() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Profiles);
+        let pico = boards::get("pico")?;
+        let pico_w = boards::get("pico-w")?;
+        app.profiles = vec![pico, pico_w];
+        for width in [40, 65, 80, 120] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 16))?;
+            terminal.draw(|frame| app.render(frame))?;
+            let rows = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>();
+            for (variant, label) in [
+                ("Pico / Pico H", "(no WiFi)"),
+                ("Pico W / Pico WH", "(WiFi)"),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row.contains(variant) && row.contains(label)),
+                    "{variant} at width {width}: {rows:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn narrow_home_shows_the_compact_operation_names_without_escape_hint() -> Result<()> {
         let (sender, _) = mpsc::channel();
         let app = App::new(sender);
