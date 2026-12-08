@@ -31,7 +31,7 @@ To enter a supported bootloader, replace `ID` with the detected device ID. Add `
 fff bootloader --device ID
 ```
 
-**Rename Klipper Device** changes the USB product name stored on a supported board running Klipper. The supported connection is currently Arduino Due / SAM3X8E over Native USB. FFF pre-fills the current name, enters SAM-BA after confirmation, updates the USB product descriptor in flash, and checks the new name after reboot. The USB serial number stays the same. On Linux, reconnect and use the new `/dev/serial/by-id/` path in Klipper's `printer.cfg` if it references the old name.
+**Rename USB Device** opens the USB descriptor editor. Select a controller to inspect its manufacturer, product, serial and storage. Confirm to write the supported fields. When prompted, unplug the controller and reconnect it to the same USB port. In WSL, forward it again if needed. FFF verifies the descriptors automatically. Press **Esc** to verify later. On Klipper, a product change can change the Linux serial-by-id path used in printer.cfg. Use `fff rename <target> --show` to inspect a connection and `--verify --product <expected>` to check it again.
 
 Use these operations while the printer is idle. MCU Info may reset the board or leave it in its bootloader. For a Due, select an already active SAM-BA endpoint. Add `--no-reset` to require an already active compatible ROM connection.
 

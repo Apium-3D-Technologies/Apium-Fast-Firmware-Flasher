@@ -55,7 +55,7 @@ Use the global `--kill-process` flag (alias `--kp`) to authorize termination wit
 | [`fff alias remove`](alias-remove.md) | Remove a saved alias. |
 | [`fff alias export-udev`](alias-export-udev.md) | Generate a Linux serial symlink rule. |
 | [`fff alias help`](alias-help.md) | Display help for alias commands. |
-| [`fff rename`](rename.md) | Change the USB product name of a supported Klipper device. |
+| [`fff rename`](rename.md) | Inspect and edit persistent USB manufacturer, product and serial strings on supported connections. |
 
 ## Maintain Klipper and Katapult
 
