@@ -375,14 +375,20 @@ fn styled_table<const COLUMNS: usize>(
             widths[column] -= 1;
         }
     }
-    let rule = |left: char, joint: char, right: char| {
+    let separator_style = AnsiColor::BrightBlack.on_default();
+    let rule = |left: char, joint: char, right: char, gray_horizontal: bool| {
         let mut line = String::new();
         line.push(left);
         for (index, width) in widths.iter().enumerate() {
             if index > 0 {
                 line.push(joint);
             }
-            line.extend(std::iter::repeat_n('─', width + 2));
+            let horizontal = "─".repeat(width + 2);
+            line.push_str(&terminal::highlight(
+                &horizontal,
+                separator_style,
+                gray_horizontal,
+            ));
         }
         line.push(right);
         line
@@ -394,15 +400,16 @@ fn styled_table<const COLUMNS: usize>(
             let _ = write!(text, " {rendered}{:padding$} │", "");
         }
     };
-    let mut text = rule('╭', '┬', '╮');
+    let mut text = rule('╭', '┬', '╮', false);
     format_row(
         &mut text,
         headers.map(|header| (header, terminal::highlight(header, TITLE, rich))),
     );
+    let horizontal_only = cfg!(target_os = "linux");
     let separator = terminal::highlight(
-        &rule('├', '┼', '┤'),
-        AnsiColor::BrightBlack.on_default(),
-        rich,
+        &rule('├', '┼', '┤', rich && horizontal_only),
+        separator_style,
+        rich && !horizontal_only,
     );
     let _ = write!(text, "\n{separator}");
     for (index, row) in rows.into_iter().enumerate() {
@@ -432,7 +439,7 @@ fn styled_table<const COLUMNS: usize>(
             format_row(&mut text, cells.map(Option::unwrap_or_default));
         }
     }
-    let _ = write!(text, "\n{}", rule('╰', '┴', '╯'));
+    let _ = write!(text, "\n{}", rule('╰', '┴', '╯', false));
     text
 }
 
@@ -965,15 +972,25 @@ mod tests {
     #[test]
     fn table_draws_gray_rules_between_logical_rows() {
         let text = styled_table(
-            ["Device"],
+            ["Device", "Port"],
             vec![
-                ["First\ncontinued".to_owned().into()],
-                ["Second".to_owned().into()],
+                [
+                    "First\ncontinued".to_owned().into(),
+                    "ACM0".to_owned().into(),
+                ],
+                ["Second".to_owned().into(), "USB0".to_owned().into()],
             ],
             true,
         );
         let lines: Vec<_> = text.lines().collect();
-        assert!(lines[2].starts_with("\x1b[90m├─"));
+        let device_rule = "─".repeat(11);
+        let port_rule = "─".repeat(6);
+        let expected = if cfg!(target_os = "linux") {
+            format!("├\x1b[90m{device_rule}\x1b[0m┼\x1b[90m{port_rule}\x1b[0m┤")
+        } else {
+            format!("\x1b[90m├{device_rule}┼{port_rule}┤\x1b[0m")
+        };
+        assert_eq!(lines[2], expected);
         assert!(lines[3].contains("First"));
         assert!(lines[4].contains("continued"));
         assert_eq!(lines[5], lines[2]);
