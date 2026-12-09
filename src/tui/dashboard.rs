@@ -9,51 +9,6 @@ const SUCCESS: Color = Color::Green;
 const WARNING: Color = Color::Yellow;
 
 impl App {
-    fn panel_with_flash_target<'a>(&self, title: &'a str, width: u16) -> Block<'a> {
-        if self.quit_confirmation
-            || self.purpose != Purpose::Flash
-            || !matches!(
-                self.screen,
-                Screen::Profiles
-                    | Screen::Files
-                    | Screen::Advanced
-                    | Screen::Review
-                    | Screen::Upload
-                    | Screen::Result
-            )
-        {
-            return panel(title);
-        }
-
-        let id = self
-            .device
-            .as_ref()
-            .map(|device| device.id.as_str())
-            .or_else(|| self.report.as_ref().map(|report| report.device.as_str()))
-            .unwrap_or("—");
-        let id = clean_path_label(id);
-        const LABEL: &str = " Board: ";
-        let inner_width = width.saturating_sub(2);
-        let id_width = inner_width.saturating_sub(LABEL.len() as u16 + 1);
-        let id = if Line::raw(id.as_str()).width() > usize::from(id_width) {
-            let (tail, _) = visible_path(&id, id.len(), id_width.saturating_sub(1));
-            format!("…{tail}")
-        } else {
-            id
-        };
-        let target = Line::from(vec![
-            Span::styled(LABEL, Style::new().fg(Color::Cyan)),
-            Span::styled(id, Style::new().fg(Color::White)),
-            Span::raw(" "),
-        ]);
-        let title_width = usize::from(inner_width).saturating_sub(target.width() + 1);
-        let title = [title, title.split(" · ").next().unwrap_or(title)]
-            .into_iter()
-            .find(|candidate| Line::raw(*candidate).width() <= title_width)
-            .unwrap_or_default();
-        panel(title).title_top(target.right_aligned())
-    }
-
     fn render_details(
         &self,
         frame: &mut Frame<'_>,
@@ -76,7 +31,7 @@ impl App {
         title: &str,
         rows: Vec<DetailRow>,
     ) {
-        let border = self.panel_with_flash_target(title, area.width);
+        let border = panel(title);
         let body = border.inner(area);
         frame.render_widget(border, area);
         let body = self.render_enter_hint(frame, body);
@@ -1099,6 +1054,16 @@ fn board_connection(device: &Device) -> String {
     serial_by_id_label(device).unwrap_or_else(|| endpoint(device))
 }
 
+pub(super) fn device_path_name(device: &Device) -> String {
+    serial_by_id_label(device).unwrap_or_else(|| {
+        device
+            .ports
+            .first()
+            .or(device.volume.as_ref())
+            .map_or_else(|| clean_path_label(&device.id), |path| file_label(path))
+    })
+}
+
 fn serial_by_id_label(device: &Device) -> Option<String> {
     device
         .serial_by_id
@@ -1168,7 +1133,7 @@ impl App {
         values: Vec<Vec<String>>,
         widths: Vec<Constraint>,
     ) {
-        let border = self.panel_with_flash_target(title, area.width);
+        let border = panel(title);
         if values.is_empty() {
             frame.render_widget(border, area);
             return;

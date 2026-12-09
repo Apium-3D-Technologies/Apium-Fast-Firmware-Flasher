@@ -177,6 +177,7 @@ impl App {
         self.round = None;
         self.device = None;
         self.board = None;
+        self.settings_board = None;
         self.profiles.clear();
         self.files.clear();
         self.source = None;

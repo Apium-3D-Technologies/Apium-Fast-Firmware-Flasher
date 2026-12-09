@@ -28,10 +28,7 @@ impl App {
             return;
         }
         if area.height >= 8 {
-            let header = Rect { height: 1, ..area };
-            render_header(frame, header, self.mode_title(header.width));
-            area.y += 1;
-            area.height -= 1;
+            area = self.render_operation_header(frame, area, self.mode_title(area.width), None);
         }
 
         let width = area.width.min(68);

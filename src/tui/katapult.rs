@@ -102,6 +102,23 @@ impl Default for Wizard {
 }
 
 impl Wizard {
+    pub(super) fn device_context(&self) -> Option<(String, &'static str)> {
+        if matches!(
+            self.view,
+            View::Devices
+                | View::Maintenance
+                | View::Edit(Field::Host | Field::Interface | Field::Bitrate | Field::Uuid)
+        ) {
+            return None;
+        }
+        let target = self.target.as_ref()?;
+        let controller = self
+            .board
+            .or_else(|| katapult::suggested_profile(target).ok())
+            .map_or("Unknown MCU", board_family_name);
+        Some((target.uuid.to_string(), controller))
+    }
+
     pub fn file_hint(&self) -> &'static str {
         if self.view == View::BootloaderFile {
             "Choose your Katapult bootloader image."
@@ -712,14 +729,13 @@ impl App {
             self.quit_shortcut(),
             self.help_available(),
         );
-        let [header, body, status, footer] = Layout::vertical([
-            Constraint::Length(1),
+        let area = self.render_operation_header(frame, frame.area(), Some("Klipper CAN"), None);
+        let [body, status, footer] = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(3),
             Constraint::Length(shortcuts.len() as u16),
         ])
-        .areas(frame.area());
-        render_header(frame, header, Some("Klipper CAN"));
+        .areas(area);
         frame.render_widget(shortcut_bar(shortcuts), footer);
         if self.quit_confirmation {
             self.render_quit_confirmation(frame, body);
@@ -1056,11 +1072,25 @@ mod tests {
         });
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.screen == Screen::Files);
+        assert_eq!(
+            app.device_context().map(|(device, _)| device),
+            Some("112233445566".into())
+        );
         app.select_file(image);
         app.message(receiver.recv_timeout(Duration::from_secs(5))?);
         let wizard = app.can_wizard.as_ref().unwrap();
         assert!(wizard.view == View::Review && wizard.preview.is_some());
         assert!(!app.operation_active());
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let rendered = terminal.backend().to_string();
+        assert!(
+            rendered
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains("Device: 112233445566 (")
+        );
         Ok(())
     }
 }

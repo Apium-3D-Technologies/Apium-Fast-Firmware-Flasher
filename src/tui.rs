@@ -212,6 +212,8 @@ struct App {
     round: Option<Round>,
     device: Option<Device>,
     board: Option<&'static Board>,
+    // Keep firmware settings when another device uses the same profile.
+    settings_board: Option<&'static Board>,
     profiles: Vec<&'static Board>,
     list_search: ListSearch,
     launch_directory: Option<PathBuf>,
@@ -309,6 +311,7 @@ impl App {
             round: None,
             device: None,
             board: None,
+            settings_board: None,
             profiles: Vec::new(),
             list_search: ListSearch::default(),
             directory: launch_directory.clone(),
@@ -490,7 +493,7 @@ impl App {
             if board.mcu == "sam3x8e" {
                 &board.name
             } else {
-                board.name.split(" (").next().unwrap_or(&board.name)
+                board_family_name(board)
             }
         });
         match self.aliases.labels(device).next() {
@@ -1048,6 +1051,7 @@ impl App {
             return;
         };
         self.device = Some(device);
+        self.board = None;
         self.set_screen(Screen::Identify);
         self.restart_verification(Instant::now());
     }
@@ -1120,6 +1124,7 @@ impl App {
         self.settings.allow_inactive_firmware = false;
         self.klipper_owns_target = self.check_klipper_owner(device.as_ref());
         self.device = device;
+        self.board = None;
         if let Some(target) = self.device.as_ref()
             && let Some(programmer) = target.programmer().map(str::to_owned)
         {
@@ -1257,7 +1262,7 @@ impl App {
             self.open_firmware_explorer();
             return;
         }
-        if self.board.map(|previous| &previous.id) != Some(&board.id) {
+        if self.settings_board.map(|previous| &previous.id) != Some(&board.id) {
             self.source = None;
             self.segments.clear();
             self.settings.baud = None;
@@ -1266,6 +1271,7 @@ impl App {
             self.settings.confirmed_erase = full_erase;
             self.offset = None;
         }
+        self.settings_board = Some(board);
         if self
             .device
             .as_ref()
@@ -2200,6 +2206,12 @@ impl App {
                     && let Some(path) = device.ports.get(index).cloned()
                 {
                     device.ports = vec![path];
+                    device.serial_by_id = device
+                        .serial_by_id
+                        .iter()
+                        .filter(|alias| device.matches_port(alias))
+                        .cloned()
+                        .collect();
                     self.select_device(self.device.clone());
                 }
             }
@@ -2655,6 +2667,87 @@ impl App {
         )
     }
 
+    fn device_context(&self) -> Option<(String, &str)> {
+        if let Some(wizard) = &self.can_wizard {
+            return wizard.device_context();
+        }
+        let screen = if self.screen == Screen::Help {
+            self.return_to
+        } else {
+            self.screen
+        };
+        let (device, board) = match screen {
+            Screen::Home | Screen::Settings | Screen::Devices | Screen::Programmers => return None,
+            Screen::Input if matches!(self.edit, Some(Edit::ProgrammerPort(_))) => return None,
+            Screen::Diagnostics => {
+                let (device, _, review) = self.waiting_for_access.as_ref()?;
+                (device, self.board.filter(|_| *review))
+            }
+            _ => (self.device.as_ref()?, self.board),
+        };
+        let controller = board
+            .or_else(|| self.detected_board(device))
+            .map(board_family_name)
+            .or_else(|| {
+                self.device_processor(device)
+                    .map(|(processor, _)| processor)
+            })
+            .unwrap_or("Unknown MCU");
+        Some((dashboard::device_path_name(device), controller))
+    }
+
+    fn render_operation_header(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        mode: Option<&str>,
+        workflow: Option<Line<'_>>,
+    ) -> Rect {
+        if area.is_empty() {
+            return area;
+        }
+        let show_workflow = workflow.is_some();
+        let [bar, navigation, rest] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(u16::from(show_workflow)),
+            Constraint::Min(0),
+        ])
+        .areas(area);
+        render_header(frame, bar, mode);
+        if let Some(workflow) = workflow {
+            frame.render_widget(workflow, bar_block().inner(navigation));
+        }
+        let Some((device, controller)) = self.device_context() else {
+            return rest;
+        };
+        let width = rest.width.saturating_sub(BAR_SIDE_PADDING);
+        let max_height = usize::from(area.height / 3);
+        let device_line = |name: &str| {
+            Line::from(vec![
+                Span::styled("Device: ", Style::new().fg(Color::Cyan)),
+                Span::raw(format!("{name} ({controller})")),
+            ])
+        };
+        let mut line = Paragraph::new(device_line(device.as_str())).wrap(Wrap { trim: true });
+        if line.line_count(width) > max_height {
+            let tail_width = usize::from(width).saturating_sub(device_line("…").width()) as u16;
+            let (tail, _) = visible_path(&device, device.len(), tail_width);
+            line = Paragraph::new(device_line(&format!("…{tail}"))).wrap(Wrap { trim: true });
+        }
+        let height = line.line_count(width).min(max_height) as u16;
+        let [_, label, body] = Layout::vertical([
+            Constraint::Length(u16::from(show_workflow && height > 0)),
+            Constraint::Length(height),
+            Constraint::Min(0),
+        ])
+        .areas(rest);
+        frame.render_widget(
+            line,
+            Rect::new(label.x + BAR_SIDE_PADDING, label.y, width, height),
+        );
+        body
+    }
+
     fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
         if let Some(consent) = &self.port_consent {
@@ -2667,6 +2760,7 @@ impl App {
             (40, 15)
         };
         if area.width < min_width || area.height < min_height {
+            let area = self.render_operation_header(frame, area, self.mode_title(area.width), None);
             let keys = if self.quit_confirmation {
                 self.shortcuts()
             } else {
@@ -2674,15 +2768,13 @@ impl App {
             };
             let shortcut_width = keys.first().map_or(self.quit_shortcut(), |key| *key).len() as u16;
             let show_shortcuts =
-                bar_content_width(area.width) >= shortcut_width && area.height >= 2;
-            let [header, message, _, footer] = Layout::vertical([
-                Constraint::Length(1),
+                bar_content_width(area.width) >= shortcut_width && area.height >= 1;
+            let [message, _, footer] = Layout::vertical([
                 Constraint::Min(0),
-                Constraint::Length(u16::from(show_shortcuts && area.height >= 3)),
+                Constraint::Length(u16::from(show_shortcuts && area.height >= 2)),
                 Constraint::Length(u16::from(show_shortcuts)),
             ])
             .areas(area);
-            render_header(frame, header, self.mode_title(header.width));
             if self.quit_confirmation {
                 self.render_quit_confirmation(frame, message);
             } else {
@@ -2722,6 +2814,8 @@ impl App {
             self.render_home_screen(frame, area);
             return;
         }
+        let workflow = self.workflow_navigation(bar_content_width(area.width));
+        let area = self.render_operation_header(frame, area, self.mode_title(area.width), workflow);
         let shortcuts = shortcut_lines(
             &self.shortcuts(),
             area.width,
@@ -2739,28 +2833,13 @@ impl App {
             })
             .sum::<usize>()
             .clamp(2, 4) as u16;
-        let panel_columns = panel("").inner(area);
-        let workflow = self.workflow_navigation(panel_columns.width);
-        let [header, navigation, content, status, _, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(u16::from(workflow.is_some())),
+        let [content, status, _, footer] = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(status_height),
             Constraint::Length(1),
             Constraint::Length(shortcuts.len() as u16),
         ])
         .areas(area);
-        render_header(frame, header, self.mode_title(header.width));
-        if let Some(workflow) = workflow {
-            frame.render_widget(
-                workflow,
-                Rect {
-                    x: panel_columns.x,
-                    width: panel_columns.width,
-                    ..navigation
-                },
-            );
-        }
         let show_search = self.list_search_visible();
         let top_height = if show_search {
             ListSearch::height(content.height)
@@ -2935,15 +3014,7 @@ impl App {
                 } else if self.purpose == Purpose::Extract {
                     "Save firmware".into()
                 } else if self.segments.is_empty() {
-                    self.board.map_or_else(
-                        || "Firmware".into(),
-                        |board| {
-                            format!(
-                                "Firmware · {}",
-                                board.name.split(" (").next().unwrap_or(&board.name)
-                            )
-                        },
-                    )
+                    "Firmware".into()
                 } else {
                     format!("Local firmware · {} ESP segments", self.segments.len())
                 };
@@ -3325,6 +3396,10 @@ impl App {
         }
         keys
     }
+}
+
+fn board_family_name(board: &Board) -> &str {
+    board.name.split(" (").next().unwrap_or(&board.name)
 }
 
 fn render_header(frame: &mut Frame<'_>, bar_area: Rect, mode: Option<&str>) {
@@ -4776,38 +4851,98 @@ mod command_center_tests {
     }
 
     #[test]
-    fn flash_panels_show_the_selected_device_id_on_the_top_border() -> Result<()> {
+    fn workflow_header_shows_the_selected_device_one_blank_line_below_navigation() -> Result<()> {
         let mut app = App::new(mpsc::channel().0);
-        app.purpose = Purpose::Flash;
-        app.board = Some(boards::get("pico-w")?);
+        app.board = Some(boards::get("arduino-due-native")?);
+        app.directory = Some(PathBuf::from("firmware"));
+        app.return_to = Screen::Devices;
+        let name =
+            "usb-Klipper_P400_Printhead_Motherboard_sam3x8e_203220444D3547503138303231303134-if00";
         app.device = Some(Device {
             id: "usb:001:1.3.1.2".into(),
+            serial_by_id: vec![Path::new("/dev/serial/by-id").join(name)],
+            ports: vec![PathBuf::from("/dev/ttyACM0")],
             ..Device::default()
         });
-        for width in [40, 100] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 20))?;
-            for screen in [
-                Screen::Files,
-                Screen::Review,
-                Screen::Upload,
-                Screen::Result,
-            ] {
-                app.set_screen(screen);
-                terminal.draw(|frame| app.render(frame))?;
-                let buffer = terminal.backend().buffer();
-                let (row, label) = (0..20)
-                    .filter(|&y| buffer[(0, y)].symbol() == "╭")
-                    .find_map(|y| {
-                        let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
-                        line.split_once("Board: usb:001:1.3.1.2")
-                            .map(|(before, _)| (y, before.chars().count() as u16))
-                    })
-                    .expect("board device ID in the panel border");
-                assert_eq!(buffer[(label, row)].fg, Color::Cyan);
-                assert_eq!(buffer[(label + 7, row)].fg, Color::White);
-            }
+        let mut terminal = Terminal::new(TestBackend::new(120, 20))?;
+        for (purpose, screen) in [
+            (Purpose::Flash, Screen::Files),
+            (Purpose::Flash, Screen::Review),
+            (Purpose::Flash, Screen::Upload),
+            (Purpose::Flash, Screen::Result),
+            (Purpose::Erase, Screen::EraseReview),
+            (Purpose::Extract, Screen::Files),
+            (Purpose::Reset, Screen::Review),
+            (Purpose::Bootloader, Screen::Review),
+            (Purpose::Monitor, Screen::Monitor),
+            (Purpose::Rename, Screen::Input),
+            (Purpose::McuInfo, Screen::McuInfo),
+        ] {
+            app.purpose = purpose;
+            app.set_screen(screen);
+            terminal.draw(|frame| app.render(frame))?;
+            let rendered = terminal.backend().to_string();
+            let mut rows = rendered.lines().skip(1);
+            let navigation = rows.next().unwrap().trim_matches('"').trim();
+            assert!(navigation.starts_with("Board"), "{rendered}");
+            assert!(rows.next().unwrap().trim_matches('"').trim().is_empty());
+            let device = rows.next().unwrap().trim_matches('"').trim();
+            assert_eq!(device, format!("Device: {name} (Arduino Due)"));
+            assert!(!rendered.contains("Firmware · Arduino Due"));
+            assert!(!rendered.contains("Board: usb:001:1.3.1.2"));
         }
+
+        app.purpose = Purpose::Flash;
+        app.set_screen(Screen::Files);
+        let mut narrow = Terminal::new(TestBackend::new(40, 15))?;
+        narrow.draw(|frame| app.render(frame))?;
+        let rendered = narrow.backend().to_string();
+        let header: String = rendered
+            .lines()
+            .skip(3)
+            .take_while(|line| !line.contains("Search:") && !line.contains('╭'))
+            .map(|line| line.trim_matches('"'))
+            .flat_map(str::chars)
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert_eq!(header, format!("Device:{name}(ArduinoDue)"));
+
+        let device = app.device.as_mut().unwrap();
+        device.serial_by_id = vec![PathBuf::from(format!("{}{name}", "Klipper_".repeat(20)))];
+        narrow.draw(|frame| app.render(frame))?;
+        assert!(
+            narrow
+                .backend()
+                .to_string()
+                .lines()
+                .nth(3)
+                .unwrap()
+                .contains("-if00 (Arduino Due)")
+        );
+
+        app.go_back();
+        terminal.draw(|frame| app.render(frame))?;
+        assert!(!terminal.backend().to_string().contains("Device:"));
         Ok(())
+    }
+
+    #[test]
+    fn device_header_uses_native_port_names_and_usb_id_fallback() {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Profiles);
+        for (port, name, controller) in [
+            (Some("COM4"), "COM4", "Arduino Due"),
+            (Some("/dev/cu.usbmodem123"), "cu.usbmodem123", "Arduino Due"),
+            (None, "usb:001:1.3.1.2", "Unknown MCU"),
+        ] {
+            app.device = Some(Device {
+                id: "usb:001:1.3.1.2".into(),
+                board_candidates: vec!["arduino-due-native".into()],
+                ports: port.map(PathBuf::from).into_iter().collect(),
+                ..Device::default()
+            });
+            assert_eq!(app.device_context(), Some((name.into(), controller)));
+        }
     }
 
     #[test]
