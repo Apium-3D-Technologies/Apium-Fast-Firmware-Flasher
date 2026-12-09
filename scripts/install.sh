@@ -30,6 +30,144 @@
   }
   trap cleanup EXIT
 
+  select_download() {
+    # Parse the release JSON using the awk provided by Linux and macOS.
+    LC_ALL=C awk -v os="$release_os" -v arch="$release_arch" -v package="$package_type" \
+      -v version="${tag#v}" -v base="$asset_url/" -v legacy="$asset" '
+      function invalid() { exit 1 }
+
+      function string_value(raw,    text, ch, hex, code, n) {
+        while (match(raw, /\\/)) {
+          text = text substr(raw, 1, RSTART - 1)
+          raw = substr(raw, RSTART + 1)
+          ch = substr(raw, 1, 1)
+          if (ch == "u") {
+            hex = tolower(substr(raw, 2, 4))
+            code = 0
+            for (n = 1; n <= 4; n++)
+              code = 16 * code + index("0123456789abcdef", substr(hex, n, 1)) - 1
+            # Only printable ASCII can occur in the fields used for downloads.
+            text = text (code >= 32 && code <= 126 ? sprintf("%c", code) : "\\u" hex)
+            raw = substr(raw, 6)
+          } else {
+            text = text (ch == "\"" || ch == "/" || ch == "\\" ? ch : "\\" ch)
+            raw = substr(raw, 2)
+          }
+        }
+        return text raw
+      }
+
+      function advance(    ch, count) {
+        sub(/^[ \t\r\n]+/, "", input)
+        value = ""
+        if (input == "") { token = "end"; return }
+        ch = substr(input, 1, 1)
+        if (index("{}[],:", ch)) {
+          token = ch
+          input = substr(input, 2)
+          return
+        }
+        if (match(input, /^"([^"\\[:cntrl:]]|\\["\\\/bfnrt]|\\u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])*"/)) {
+          token = "string"
+          count = RLENGTH
+          value = string_value(substr(input, 2, count - 2))
+        } else if (match(input, /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/)) {
+          token = "number"
+          count = RLENGTH
+          value = substr(input, 1, count)
+        } else if (match(input, /^(true|false|null)/)) {
+          token = "literal"
+          count = RLENGTH
+        } else invalid()
+        input = substr(input, count + 1)
+      }
+
+      function take(want) {
+        if (token != want) invalid()
+        advance()
+      }
+
+      function skip(depth) {
+        if (depth > 64) invalid()
+        if (token == "{") object("ignore", depth)
+        else if (token == "[") array(0, depth)
+        else if (token == "string" || token == "number" || token == "literal") advance()
+        else invalid()
+      }
+
+      function object(scope, depth,    key) {
+        take("{")
+        if (token != "}") {
+          while (1) {
+            key = value
+            take("string")
+            take(":")
+            if (scope == "root" && (key == "schema_version" || key == "version" || key == "artifacts" || key == legacy)) {
+              if (key in root_type) invalid()
+              root_type[key] = token
+              root[key] = value
+              if (key == "artifacts") array(1, depth + 1)
+              else skip(depth + 1)
+            } else if (scope == "asset" && key ~ /^(os|arch|type|url|sha256|size_bytes)$/) {
+              if (key in asset_type) invalid()
+              asset_type[key] = token
+              fields[key] = value
+              skip(depth + 1)
+            } else skip(depth + 1)
+            if (token != ",") break
+            advance()
+          }
+        }
+        take("}")
+      }
+
+      function read_asset(depth,    key, name) {
+        for (key in asset_type) { delete asset_type[key]; delete fields[key] }
+        object("asset", depth)
+        if (fields["os"] != os || fields["arch"] != arch || fields["type"] != package) return
+
+        url = fields["url"]
+        hash = fields["sha256"]
+        size = fields["size_bytes"]
+        name = substr(url, length(base) + 1)
+        if (++matches != 1 || asset_type["url"] != "string" || index(url, base) != 1 ||
+            name !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || asset_type["sha256"] != "string" ||
+            length(hash) != 64 || hash !~ /^[0-9a-f]+$/ || asset_type["size_bytes"] != "number" ||
+            size !~ /^[1-9][0-9]*$/ || size + 0 > 536870912) invalid()
+      }
+
+      function array(assets, depth) {
+        take("[")
+        if (token != "]") {
+          while (1) {
+            if (assets) read_asset(depth + 1)
+            else skip(depth + 1)
+            if (token != ",") break
+            advance()
+          }
+        }
+        take("]")
+      }
+
+      { input = input $0 "\n" }
+      END {
+        advance()
+        object("root", 0)
+        if (token != "end") invalid()
+        if ("schema_version" in root_type) {
+          if (root_type["schema_version"] != "number" || root["schema_version"] !~ /^1$/ ||
+              root_type["version"] != "string" || root["version"] != version || matches != 1) invalid()
+        } else {
+          if ("artifacts" in root_type || root_type[legacy] != "string") invalid()
+          url = base legacy
+          hash = tolower(root[legacy])
+          if (length(hash) != 64 || hash !~ /^[0-9a-f]+$/) invalid()
+        }
+        printf "%s\t%s\t%s\n", url, hash, size
+      }
+    ' "$manifest"
+  }
+
   download_release() {
     release_url=https://github.com/Apium-3D-Technologies/Apium-Fast-Firmware-Flasher/releases
     os=$(uname -s)
@@ -42,24 +180,30 @@
           arch=arm64
         fi
         case "$arch" in
-          arm64) asset=fff_macos_arm64.app.zip ;;
-          x86_64) asset=fff_macos_amd64.app.zip ;;
+          arm64) release_arch=arm64 ;;
+          x86_64) release_arch=amd64 ;;
           *) fail "Unsupported macOS architecture: $arch" ;;
         esac
+        release_os=macos
+        package_type=macos-app-zip
+        extension=app.zip
         ;;
       Linux)
         case "$arch" in
-          x86_64) asset=fff_linux_amd64.bin ;;
+          x86_64) release_arch=amd64 ;;
           aarch64)
             if [[ "$(getconf LONG_BIT 2>/dev/null || true)" == 32 ]]; then
-              asset=fff_linux_armv7.bin
+              release_arch=armv7
             else
-              asset=fff_linux_arm64.bin
+              release_arch=arm64
             fi
             ;;
-          armv7l|armv8l) asset=fff_linux_armv7.bin ;;
+          armv7l|armv8l) release_arch=armv7 ;;
           *) fail "Unsupported Linux architecture: $arch" ;;
         esac
+        release_os=linux
+        package_type=binary
+        extension=bin
         ;;
       *) fail "Unsupported operating system: $os" ;;
     esac
@@ -69,7 +213,7 @@
     # Ignore local curl settings and allow only HTTPS, including asset redirects.
     github_curl() {
       curl -q --fail --silent --show-error --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --retry 2 "$@"
+        --connect-timeout 15 --max-time 600 --retry 2 --retry-max-time 600 --max-redirs 8 "$@"
     }
 
     # Read GitHub's latest-release redirect once. Pin both downloads to its tag
@@ -77,53 +221,48 @@
     release_page=$(github_curl --head --output /dev/null --write-out '%{redirect_url}' \
       "$release_url/latest") || fail 'Could not resolve the latest published release.'
     tag=${release_page#"$release_url/tag/"}
-    [[ "$release_page" == "$release_url/tag/$tag" && "$tag" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] ||
+    [[ "$release_page" == "$release_url/tag/$tag" && "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
       fail 'GitHub did not return an expected release tag.'
     asset_url="$release_url/download/$tag"
 
     download_dir=$(mktemp -d)
 
-    legacy_asset=$asset
     manifest="$download_dir/checksum.json"
-    status=$(github_curl --no-fail --location --output "$manifest" --write-out '%{http_code}' \
+    status=$(github_curl --no-fail --location --max-filesize 262144 --output "$manifest" --write-out '%{http_code}' \
       "$asset_url/checksum.json") || fail 'Could not download the release checksums.'
+    legacy_asset="fff_${release_os}_${release_arch}.$extension"
     case "$status" in
-      200) asset="fff_${tag}_${asset#fff_}" ;;
-      404) github_curl --location --output "$manifest" "$asset_url/checksums.json" ;;
+      200) asset="fff_${tag}_${legacy_asset#fff_}" ;;
+      404)
+        asset=$legacy_asset
+        github_curl --location --max-filesize 262144 --output "$manifest" "$asset_url/checksums.json"
+        ;;
       *) fail "Could not download the release checksums (HTTP $status)." ;;
     esac
+    [[ $(wc -c < "$manifest") -le 262144 ]] || fail 'The release manifest is too large.'
 
-    # The release workflow writes a flat JSON map with one filename and hash per
-    # line. Require exactly one well-formed SHA-256 entry for the selected asset.
-    expected=$(LC_ALL=C awk -F '"' -v asset="$asset" '
-      $2 == asset {
-        matches++
-        if (NF != 5 || $1 !~ /^[[:blank:]]*$/ || $3 !~ /^[[:blank:]]*:[[:blank:]]*$/ ||
-            $5 !~ /^,?[[:space:]]*$/ || length($4) != 64 || $4 ~ /[^[:xdigit:]]/) {
-          invalid = 1
-        }
-        checksum = tolower($4)
-      }
-      END {
-        if (matches != 1 || invalid) exit 1
-        print checksum
-      }
-    ' "$manifest") || fail "Missing or invalid SHA-256 entry for $asset."
+    entry=$(select_download) || fail "Invalid manifest or missing $release_os/$release_arch $package_type release asset."
+    IFS=$'\t' read -r url expected size <<< "$entry"
+    download_limit=${size:-536870912}
 
-    binary="$download_dir/$asset"
-    github_curl --location --output "$binary" "$asset_url/$asset"
+    binary="$download_dir/payload.$extension"
+    github_curl --location --max-filesize "$download_limit" --output "$binary" "$url"
+    actual_size=$(wc -c < "$binary")
+    [[ $actual_size -le $download_limit && ( -z "$size" || $actual_size -eq $size ) ]] || fail 'Release download size mismatch.'
     if [[ "$os" == Darwin ]]; then
       digest=$(shasum -a 256 < "$binary")
     else
       digest=$(sha256sum < "$binary")
     fi
-    [[ "${digest%% *}" == "$expected" ]] || fail "SHA-256 mismatch for $asset."
+    [[ "${digest%% *}" == "$expected" ]] || fail 'Release download SHA-256 mismatch.'
 
     # Preserve the bundle signature and any stapled notarization ticket.
     if [[ "$os" == Darwin ]]; then
       mkdir -- "$download_dir/macos"
-      ditto -x -k "$download_dir/$asset" "$download_dir/macos"
-      mac_bundle="$download_dir/macos/${legacy_asset%.zip}"
+      ditto -x -k "$binary" "$download_dir/macos"
+      set -- "$download_dir/macos/"*.app
+      [[ $# == 1 && -d "$1" && ! -L "$1" && -x "$1/Contents/MacOS/fff" ]] || fail 'Expected one FFF app bundle.'
+      mac_bundle=$1
       codesign --verify --strict "$mac_bundle" || fail 'The macOS bundle failed signature verification.'
     fi
   }
@@ -162,6 +301,12 @@
     install -m 0755 "$binary" "$stage_dir/fff"
   fi
   mv -f -- "$stage_dir/fff" "$bin_dir/fff"
+  if [[ -n "$tag" ]]; then
+    printf 'quick-install-v1\n' > "$stage_dir/installation"
+    mv -f -- "$stage_dir/installation" "$bin_dir/.fff-installation"
+  else
+    rm -f -- "$bin_dir/.fff-installation"
+  fi
 
   # Add a guarded PATH entry once. Bash uses different startup files for
   # interactive and login shells. Fish uses a separate user configuration file.
