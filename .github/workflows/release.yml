@@ -387,7 +387,7 @@ jobs:
           names=$(jq -er '.[]' <<< "$ASSET_LIST")
           mapfile -t assets <<< "$names"
           gh release create "$RELEASE_TAG" "${assets[@]}" checksum.json \
-            --title "Apium Fast-Firmware-Flasher - $RELEASE_TAG" \
+            --title "fff - $RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --notes-file release-notes.md
       - name: Verify the GitHub release attestation

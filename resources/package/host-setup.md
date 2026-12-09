@@ -14,7 +14,7 @@ with the user's normal permissions after setup.
 
 Push a new tag in the form `vX.Y.Z` to GitHub. The tagged commit's
 `Cargo.toml` must have version `X.Y.Z`. After the builds and smoke tests
-pass, GitHub Actions publishes `Apium Fast-Firmware-Flasher - vX.Y.Z`
+pass, GitHub Actions publishes `fff - vX.Y.Z`
 with binaries and archives named `fff_vX.Y.Z_<os>_<arch>.<ext>`.
 
 Before pushing the first release tag, enable **Release immutability**
