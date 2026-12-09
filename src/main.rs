@@ -68,6 +68,7 @@ fn main() -> std::process::ExitCode {
             Err(_) => std::process::ExitCode::FAILURE,
         };
     }
+    fff::manpages::refresh_local();
     #[cfg(target_os = "macos")]
     match launch_from_app_bundle() {
         Ok(true) => return std::process::ExitCode::SUCCESS,
@@ -77,7 +78,6 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     }
-    fff::manpages::start_background_update();
     fff::cli::run(std::env::args_os()).into()
 }
 

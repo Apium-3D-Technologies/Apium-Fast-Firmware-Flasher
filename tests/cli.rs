@@ -346,6 +346,45 @@ fn serial_touch_worker_returns_errors_without_starting_background_maintenance() 
 }
 
 #[test]
+#[cfg(unix)]
+fn first_run_installs_manpages_for_each_entry_point() {
+    use std::fs;
+
+    for (arguments, exit_code) in [
+        (&[][..], 2), // Without a terminal, the bare invocation reports TUI requirements.
+        (&["--help"][..], 0),
+        (&["--version"][..], 0),
+        (&["boards", "--json"][..], 0),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("data");
+        let root = data.join("man");
+        let existing_config = "# Existing user configuration\nMANDATORY_MANPATH /opt/manuals";
+        let config = home.path().join(".manpath");
+        fs::write(&config, existing_config).unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(arguments)
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", &data)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit_code), "{arguments:?}");
+        assert!(root.join("man1/fff.1").is_file());
+        assert!(root.join("man1/fff-flash.1").is_file());
+
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            format!(
+                "{existing_config}\n# FFF manual pages\nMANDATORY_MANPATH {}\n",
+                root.display()
+            )
+        );
+    }
+}
+
+#[test]
 fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     use std::{
         fs,
@@ -372,6 +411,7 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     lock.lock().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_fff"))
         .arg("--help")
+        .env("HOME", directory.path())
         .env("XDG_DATA_HOME", directory.path())
         .env("LOCALAPPDATA", directory.path())
         .stdout(Stdio::piped())
@@ -401,6 +441,15 @@ fn manpages_finish_after_help_exits_without_blocking_on_another_updater() {
     assert!(help.contains("Fast Firmware Flasher"));
     assert!(output.stderr.is_empty());
     assert!(!manuals.join("fff.1").exists());
+    #[cfg(target_os = "linux")]
+    assert!(
+        fs::read_to_string(directory.path().join(".manpath"))
+            .unwrap()
+            .contains(&format!(
+                "MANDATORY_MANPATH {}\n",
+                directory.path().join("man").display()
+            ))
+    );
     lock.unlock().unwrap();
 
     // The foreground process is already gone; its worker must still finish.

@@ -10,6 +10,15 @@ terminal offers the same setup as `fff setup`. Admin approval is requested
 for driver or permission changes. Device commands continue to run offline
 with the user's normal permissions after setup.
 
+FFF generates its manual pages on the first launch, whether opened without
+arguments or started with a command. On Linux, startup ensures the user manual
+directory is registered in `~/.manpath` for `man-db` so `man fff` can find it
+from the same shell.
+On macOS, `man` finds the default manual directory when `~/.local/bin` is
+on `PATH`. If the directory is outside the shell's search path, open the
+page with `man -M "$HOME/.local/share/man" fff`, or use `$XDG_DATA_HOME/man`
+when `XDG_DATA_HOME` is set to an absolute path.
+
 ## Publishing a GitHub release
 
 Run `task release` from a clean Git branch with Python 3.11 or newer.

@@ -13,12 +13,38 @@ use crate::{VERSION, cli::Cli};
 /// Private process entry point; deliberately excluded from the CLI and manuals.
 pub const WORKER_ARGUMENT: &str = "--__fff-update-man-pages";
 
-/// Launch before parsing CLI arguments so even --help and --version update docs.
+/// Register manuals at startup and install the first Unix manuals before returning.
 /// The worker owns its lifetime and never holds the caller's terminal or pipes.
-pub fn start_background_update() {
+pub fn refresh_local() {
+    #[cfg(unix)]
+    if prepare_unix_manpages().unwrap_or(false) {
+        return;
+    }
     if let Ok(executable) = env::current_exe() {
         spawn_worker(&executable);
     }
+}
+
+#[cfg(unix)]
+fn prepare_unix_manpages() -> Result<bool> {
+    let out = user_directory()?;
+    #[cfg(target_os = "linux")]
+    if let Some(home) = env::home_dir() {
+        // Check the user configuration even when the manuals are up to date.
+        let _ = register_manpath(&home, out.parent().context("Missing manual search root")?);
+    }
+    if fs::read(out.join(".fff-version")).is_ok_and(|version| version == VERSION.as_bytes())
+        && out.join("fff.1").is_file()
+    {
+        return Ok(false);
+    }
+    let lock = open_lock(&out)?;
+    // Keep the CLI responsive if another process is already installing manuals.
+    if lock.try_lock().is_err() {
+        return Ok(false);
+    }
+    update_locked(&out)?;
+    Ok(true)
 }
 
 #[cfg(not(windows))]
@@ -100,15 +126,72 @@ fn spawn_worker(executable: &Path) {
 
 pub fn update_local() -> Result<()> {
     let out = user_directory()?;
-    fs::create_dir_all(&out)?;
-    let lock = OpenOptions::new()
+    let lock = open_lock(&out)?;
+    lock.lock()?;
+    update_locked(&out)
+}
+
+fn open_lock(out: &Path) -> Result<fs::File> {
+    fs::create_dir_all(out)?;
+    Ok(OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(out.join(".fff.lock"))?;
-    // Concurrent launches serialize here, entirely within the background worker.
-    lock.lock()?;
-    generate(&out)
+        .open(out.join(".fff.lock"))?)
+}
+
+fn update_locked(out: &Path) -> Result<()> {
+    generate(out)?;
+    #[cfg(unix)]
+    {
+        let stamp = out.join(".fff-version");
+        if !fs::read(&stamp).is_ok_and(|version| version == VERSION.as_bytes()) {
+            let mut staged = tempfile::NamedTempFile::new_in(out)?;
+            staged.write_all(VERSION.as_bytes())?;
+            staged.persist(stamp)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn register_manpath(home: &Path, root: &Path) -> Result<()> {
+    use std::{
+        io::Read,
+        os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+
+    let root = root.as_os_str().as_bytes();
+    // man-db reads this directive as one whitespace-delimited path.
+    if root.contains(&b':') || root.iter().any(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    let mut config = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(home.join(".manpath"))?;
+    if !config.metadata()?.is_file() || config.try_lock().is_err() {
+        return Ok(());
+    }
+
+    let mut existing = Vec::new();
+    config.read_to_end(&mut existing)?;
+    let registered = existing.split(|byte| *byte == b'\n').any(|line| {
+        let mut fields = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|field| !field.is_empty());
+        fields.next() == Some(b"MANDATORY_MANPATH") && fields.next() == Some(root)
+    });
+    if !registered {
+        let mut entry = b"\n# FFF manual pages\nMANDATORY_MANPATH ".to_vec();
+        entry.extend_from_slice(root);
+        entry.push(b'\n');
+        config.write_all(&entry)?;
+    }
+    Ok(())
 }
 
 fn user_directory() -> Result<PathBuf> {
