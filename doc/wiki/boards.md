@@ -29,4 +29,11 @@ fff boards arduino-uno-r3
 fff boards pico --json
 ```
 
+## Raspberry Pi Pico profiles
+
+| MCU | No WiFi | WiFi |
+| --- | --- | --- |
+| RP2040 | Pico / Pico H (`pico`) | Pico W / Pico WH (`pico-w`) |
+| RP2350 | Pico 2 with or without headers (`pico-2`) | Pico 2 W with or without headers (`pico-2-w`) |
+
 [Back to the command overview](overview.md)

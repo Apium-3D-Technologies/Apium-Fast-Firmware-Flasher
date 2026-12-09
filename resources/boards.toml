@@ -484,7 +484,7 @@ reference = "https://github.com/bigtreetech/SKR-Pico/blob/master/Klipper/README.
 
 [[board]]
 id = "pico-2"
-name = "Raspberry Pi Pico 2 / Pico 2 with headers (RP2350)"
+name = "Raspberry Pi Pico 2 / Pico 2 with headers (RP2350) (no WiFi)"
 mcu = "rp2350"
 protocol = "uf2"
 protocols = ["picoboot"]
@@ -504,7 +504,7 @@ reference = "https://www.raspberrypi.com/documentation/microcontrollers/pico-ser
 
 [[board]]
 id = "pico-2-w"
-name = "Raspberry Pi Pico 2 W / Pico 2 W with headers (RP2350)"
+name = "Raspberry Pi Pico 2 W / Pico 2 W with headers (RP2350) (WiFi)"
 mcu = "rp2350"
 protocol = "uf2"
 protocols = ["picoboot"]
