@@ -9,6 +9,7 @@ pub mod firmware;
 pub mod flash;
 pub mod katapult;
 pub mod manpages;
+pub mod release_manifest;
 mod setup;
 pub mod tui;
 mod usb_name;

@@ -1006,6 +1006,7 @@ dependencies = [
  "probe-rs",
  "ratatui",
  "regex",
+ "semver",
  "serde",
  "serde_json",
  "serialport",

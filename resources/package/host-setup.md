@@ -23,9 +23,19 @@ signs the release attestation when it publishes the release and locks its
 tag and assets. The workflow verifies the attestation after publishing.
 [Enable release immutability](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
 
-The `checksum.json` manifest contains the SHA-256 hash of every binary
-and archive. From the repository checkout, verify the release or a
-downloaded asset using the GitHub CLI.
+`cargo xtask prepare-release` writes `checksum.json` from the final binaries
+and archives. The v1 manifest has `schema_version`, `version` (SemVer without
+the `v` prefix), and an `artifacts` array. Each entry has `os`, `arch`, `type`,
+`url`, `sha256` (64 lowercase hex characters), and `size_bytes` (the exact
+download size). The `os`, `arch`, and `type` combination is unique. The
+current types are `binary`, `msi`, `macos-app-zip`, and `tar-gz`. URLs are
+HTTPS download links scoped to the published release tag. The manifest is
+the source of download URLs for the updater and the Quick Install scripts.
+A `macos-app-zip` download contains one top-level signed `.app` bundle with
+`Contents/MacOS/fff`. Its download filename can change independently.
+
+From the repository checkout, verify the release or a downloaded asset using
+the GitHub CLI.
 
 ```sh
 gh release verify v1.0.0

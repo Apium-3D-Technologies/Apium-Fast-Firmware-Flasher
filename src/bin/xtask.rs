@@ -17,9 +17,8 @@ use object::{
     read::macho::MachHeader,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION, checksum};
+use fff::{DESCRIPTION, DISPLAY_NAME, NAME, VERSION, checksum, release_manifest as release};
 
 #[path = "xtask/blink.rs"]
 mod blink;
@@ -176,9 +175,13 @@ fn main() -> Result<()> {
         Action::BuildFirmware { targets } => blink::build(&targets),
         Action::Checksums => refresh_dist_checksums(),
         Action::PrepareRelease { repository_url } => {
-            prepare_release(&Path::new(env!("CARGO_MANIFEST_DIR")).join("dist"))?;
             let repository_url = repository_url.trim_end_matches('/');
-            print_release_notes(&format!("{repository_url}/releases/download/v{VERSION}"));
+            let download_base = format!("{repository_url}/releases/download/v{VERSION}");
+            let manifest = prepare_release(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("dist"),
+                &download_base,
+            )?;
+            print_release_notes(&manifest, &download_base);
             Ok(())
         }
         Action::CheckTag { tag } => {
@@ -1254,13 +1257,21 @@ impl BundleNames {
     }
 
     fn release_downloads(&self) -> impl Iterator<Item = (&str, &str, String)> {
-        [self.executable.as_str(), self.archive.as_str()]
-            .into_iter()
-            .map(|source| {
-                let extension = &source[self.base.len()..];
-                let name = format!("fff_v{VERSION}_{}_{}{extension}", self.platform, self.arch);
-                (source, extension, name)
-            })
+        let archive_type = match self.platform {
+            "windows" => release::MSI,
+            "macos" => release::MACOS_APP_ZIP,
+            _ => release::TAR_GZ,
+        };
+        [
+            (self.executable.as_str(), release::BINARY),
+            (self.archive.as_str(), archive_type),
+        ]
+        .into_iter()
+        .map(move |(source, package_type)| {
+            let extension = &source[self.base.len()..];
+            let name = format!("fff_v{VERSION}_{}_{}{extension}", self.platform, self.arch);
+            (source, package_type, name)
+        })
     }
 }
 
@@ -1373,28 +1384,43 @@ fn write_checksums(out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_release(dist: &Path) -> Result<()> {
+fn prepare_release(dist: &Path, download_base: &str) -> Result<release::ReleaseManifest> {
     let staging = tempfile::tempdir_in(dist)?;
     let out = staging.path().join("release");
     fs::create_dir(&out)?;
-    let mut checksums = BTreeMap::new();
+    let mut artifacts = Vec::new();
     for target in TARGETS {
-        for (source, _, name) in BundleNames::new(target).release_downloads() {
+        let bundle = BundleNames::new(target);
+        for (source, package_type, name) in bundle.release_downloads() {
             let source = dist.join(source);
             let destination = out.join(&name);
             fs::copy(&source, &destination)
                 .with_context(|| format!("Staging release download {}", source.display()))?;
-            checksums.insert(name, sha(&destination)?);
+            artifacts.push(release::Artifact {
+                os: bundle.platform.to_owned(),
+                arch: bundle.arch.to_owned(),
+                package_type: package_type.to_owned(),
+                url: format!("{download_base}/{name}"),
+                sha256: sha(&destination)?,
+                size_bytes: fs::metadata(destination)?.len(),
+            });
         }
     }
-    write_checksum_manifest(&out, "checksum.json", &checksums)?;
-    replace_directory(&out, &dist.join("release"), staging.path())
+    let manifest = release::ReleaseManifest {
+        schema_version: release::SCHEMA_VERSION,
+        version: VERSION.to_owned(),
+        artifacts,
+    };
+    manifest.validate(&format!("v{VERSION}"), download_base)?;
+    write_checksum_manifest(&out, release::FILENAME, &manifest)?;
+    replace_directory(&out, &dist.join("release"), staging.path())?;
+    Ok(manifest)
 }
 
 fn write_checksum_manifest(
     out: &Path,
     filename: &str,
-    checksums: &BTreeMap<String, String>,
+    checksums: &impl serde::Serialize,
 ) -> Result<()> {
     let mut manifest = tempfile::NamedTempFile::new_in(out)?;
     serde_json::to_writer_pretty(&mut manifest, checksums)?;
@@ -1403,25 +1429,30 @@ fn write_checksum_manifest(
     Ok(())
 }
 
-fn print_release_notes(download_url: &str) {
-    let bundles: Vec<_> = TARGETS
-        .iter()
-        .map(|target| BundleNames::new(target))
-        .collect();
+fn print_release_notes(manifest: &release::ReleaseManifest, download_url: &str) {
     println!("## Downloads\n");
     println!("| Architecture | windows | macos | linux |");
     println!("| --- | --- | --- | --- |");
     for arch in ["amd64", "arm64", "armv7"] {
         print!("| {arch} |");
         for platform in ["windows", "macos", "linux"] {
-            let bundle = bundles
+            let links: Vec<_> = manifest
+                .artifacts
                 .iter()
-                .find(|names| names.arch == arch && names.platform == platform);
-            if let Some(bundle) = bundle {
-                let links: Vec<_> = bundle
-                    .release_downloads()
-                    .map(|(_, extension, name)| format!("[{extension}]({download_url}/{name})"))
-                    .collect();
+                .filter(|asset| asset.arch == arch && asset.os == platform)
+                .map(|asset| {
+                    let label = match (asset.os.as_str(), asset.package_type.as_str()) {
+                        ("windows", release::BINARY) => ".exe",
+                        (_, release::BINARY) => ".bin",
+                        (_, release::MSI) => ".msi",
+                        (_, release::MACOS_APP_ZIP) => ".app.zip",
+                        (_, release::TAR_GZ) => ".tar.gz",
+                        (_, package_type) => package_type,
+                    };
+                    format!("[{label}]({})", asset.url)
+                })
+                .collect();
+            if !links.is_empty() {
                 print!(" {} |", links.join(" · "));
             } else {
                 print!(" — |");
@@ -1459,18 +1490,7 @@ fn helper_name(target: &str) -> &'static str {
 }
 
 fn sha(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => hash.update(&buffer[..read]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(checksum::hex(&hash.finalize()))
+    Ok(checksum::sha256_file(path)?)
 }
 
 fn download(artifact: &Artifact, path: &Path) -> Result<()> {
@@ -1894,24 +1914,44 @@ mod tests {
             "linux_armv7.tar.gz",
         ];
         let release = dist.path().join("release");
-        let manifest = release.join("checksum.json");
+        let manifest = release.join(release::FILENAME);
+        let tag = format!("v{VERSION}");
+        let base = format!("{}/releases/download/{tag}", release::REPOSITORY);
         for source in sources {
             fs::write(dist.path().join(format!("fff_{source}")), source)?;
         }
-        prepare_release(dist.path())?;
-        let checksums: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&manifest)?)?;
-        assert_eq!(checksums.len(), sources.len());
+        let generated = prepare_release(dist.path(), &base)?;
+        let checksums = release::ReleaseManifest::parse(&fs::read(&manifest)?, &tag, &base)?;
+        assert_eq!(checksums, generated);
+        assert_eq!(checksums.artifacts.len(), sources.len());
+        assert_eq!(
+            checksums
+                .select("windows", "amd64", release::MSI)?
+                .filename(&base)?,
+            format!("fff_v{VERSION}_windows_amd64.msi")
+        );
+        assert_eq!(
+            checksums
+                .select("macos", "arm64", release::MACOS_APP_ZIP)?
+                .filename(&base)?,
+            format!("fff_v{VERSION}_macos_arm64.app.zip")
+        );
         for source in sources {
             let name = format!("fff_v{VERSION}_{source}");
             let source_hash = sha(&dist.path().join(format!("fff_{source}")))?;
-            assert_eq!(checksums[&name], source_hash);
-            assert_eq!(sha(&release.join(name))?, source_hash);
+            let artifact = checksums
+                .artifacts
+                .iter()
+                .find(|asset| asset.filename(&base).ok() == Some(&name))
+                .context("Missing test artifact")?;
+            assert_eq!(artifact.sha256, source_hash);
+            artifact.verify(&release.join(name))?;
         }
 
         fs::remove_file(dist.path().join("fff_macos_arm64.bin"))?;
-        assert!(prepare_release(dist.path()).is_err());
+        assert!(prepare_release(dist.path(), &base).is_err());
         assert_eq!(
-            serde_json::from_slice::<BTreeMap<String, String>>(&fs::read(&manifest)?)?,
+            release::ReleaseManifest::parse(&fs::read(&manifest)?, &tag, &base)?,
             checksums
         );
         Ok(())

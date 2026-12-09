@@ -328,18 +328,47 @@ jobs:
           name: release-files
           path: dist
       - name: Verify release checksums
+        id: assets
         working-directory: dist
         shell: bash
-        run: jq -r 'to_entries[] | "\(.value)  \(.key)"' checksum.json | sha256sum --check
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          download_base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/"
+          assets=$(jq -er --arg version "${RELEASE_TAG#v}" --arg base "$download_base" '
+            if .schema_version != 1 or .version != $version or (.artifacts | length) == 0 then
+              error("Invalid release manifest")
+            elif (.artifacts | unique_by([.os, .arch, .type]) | length) != (.artifacts | length) then
+              error("Duplicate release artifact")
+            else
+              .artifacts[] |
+              (.url | ltrimstr($base)) as $name |
+              if (.url | startswith($base) | not) or ($name | test("^[A-Za-z0-9][A-Za-z0-9._-]*$") | not)
+                or $name == "checksum.json" or (.sha256 | test("^[0-9a-f]{64}$") | not)
+                or (.size_bytes | type) != "number" or .size_bytes <= 0 or (.size_bytes | floor) != .size_bytes then
+                error("Invalid release asset")
+              else [$name, .sha256, .size_bytes] | @tsv end
+            end
+          ' checksum.json)
+          declare -A seen=()
+          while IFS=$'\t' read -r name sha256 size; do
+            [[ ! ${seen[$name]+present} ]]
+            seen[$name]=1
+            [[ "$(stat --format=%s -- "$name")" == "$size" ]]
+            printf '%s  %s\n' "$sha256" "$name" | sha256sum --strict --check
+          done <<< "$assets"
+          names=$(cut -f1 <<< "$assets" | jq -Rsc 'split("\n")[:-1]')
+          printf 'names=%s\n' "$names" >> "$GITHUB_OUTPUT"
       - name: Publish
         working-directory: dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+          ASSET_LIST: ${{ steps.assets.outputs.names }}
         run: |
-          asset_list=$(jq -r 'keys[]' checksum.json)
-          mapfile -t assets <<< "$asset_list"
+          names=$(jq -er '.[]' <<< "$ASSET_LIST")
+          mapfile -t assets <<< "$names"
           gh release create "$RELEASE_TAG" "${assets[@]}" checksum.json \
             --title "Apium Fast-Firmware-Flasher - $RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
