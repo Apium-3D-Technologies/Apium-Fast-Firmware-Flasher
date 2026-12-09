@@ -26,6 +26,13 @@ iwr -useb https://raw.githubusercontent.com/Apium-3D-Technologies/Apium-Fast-Fir
 ---
 
 
+### Usage
+Run `fff` to open the terminal interface or `fff --help` to list CLI commands.
+
+- [Terminal interface](doc/wiki/tui.md)
+- [Command reference](doc/wiki/overview.md)
+
+
 ### Build
 Follow the guide for your operating system for prerequisites and source build instructions.
 
@@ -41,10 +48,8 @@ Follow the guide for your operating system for prerequisites and source build in
 > task build
 > ```
 
-The build and development tasks copy the executable to the repository root as `fff.exe` on Windows or `fff` on Linux and macOS. Cross-built copies use the platform and architecture in their filenames.
-
 
 ### License
 `Apium Fast Firmware Flasher` is licensed under the GNU General Public License, version 3 [(GPL-3.0-only)](LICENSE).
 
-See the [NOTICE.md](resources/package/NOTICE.md).
+See the [NOTICE.md](resources/package/NOTICE.md) for third-party dependencies and assets.
