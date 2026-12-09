@@ -49,4 +49,6 @@ fff erase esp32 --mode full --yes
 
 FFF usually defaults to application erase. Reviewed profiles with independent programmers, such as Arduino Nano Every, can default to full erase. In scripts, confirm a write with `--yes` or an unattended flag.
 
+Pico erase uses Picoboot. FFF requests [BOOTSEL](bootloader.md#pico-bootsel) automatically when supported.
+
 [Back to the command overview](overview.md)

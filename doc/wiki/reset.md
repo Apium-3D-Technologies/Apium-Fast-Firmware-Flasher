@@ -20,6 +20,8 @@ Reset a connected controller using the method supported by its board and connect
 | `--port` | Port name or path | `--port COM4` | Select a serial endpoint. |
 | `--alias` | Alias name | `--alias workbench` | Select a saved device alias. |
 | `--board` | Board profile ID | `--board pico` | Use a specific profile from `fff boards`. |
+| `--programmer` | AVRDUDE programmer ID | `--programmer usbasp` | Reset through a supported ISP programmer. Use `--board` and `--port` to select the profile and endpoint. |
+| `--dry-run` | — | `--dry-run` | Preview the reset without opening the programming interface. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
@@ -39,6 +41,6 @@ fff reset --alias workbench
 
 Use the Programming Port to reset a running Arduino Due.
 
-For native USB Klipper on RP2040/RP2350, FFF requests BOOTSEL over USB serial and restarts the installed firmware through Picoboot. Firmware with a direct Pico SDK restart interface can restart the application over that interface.
+For supported native USB Klipper on RP2040/RP2350, FFF requests [BOOTSEL](bootloader.md#pico-bootsel) over USB serial and restarts the installed firmware through Picoboot. Firmware with a direct Pico SDK reset interface can restart the application over that interface.
 
 [Back to the command overview](overview.md)

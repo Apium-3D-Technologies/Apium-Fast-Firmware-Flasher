@@ -69,6 +69,8 @@ fff flash klipper.bin --can --host printer
 
 A firmware-only invocation can use `--board`, a detected device with a known profile, or the metadata in a `.fff` backup. Explicit board and offset settings must agree with backup metadata. For a Katapult dry run, specify the profile with `--board`.
 
-Use `--require-verify` to prevent Pico uploads from falling back to a BOOTSEL drive. For raw image layouts and Klipper workflows, see the [offsets guide](../../resources/help/offsets.md) and [Katapult guide](../../resources/help/katapult.md).
+FFF requests [Pico BOOTSEL](bootloader.md#pico-bootsel) automatically when supported. Use `--require-verify` to prevent Pico uploads from falling back to a BOOTSEL drive.
+
+See [firmware backup and restore](extract.md#backup-and-restore), the [offsets guide](../../resources/help/offsets.md), and the [Katapult guide](../../resources/help/katapult.md).
 
 [Back to the command overview](overview.md)

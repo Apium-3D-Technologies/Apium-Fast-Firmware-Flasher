@@ -24,10 +24,12 @@ Read MCU information from a connected target.
 | `--probe` | VID:PID:SERIAL | `--probe 0d28:0204:ABC123` | Select a debug probe reported by `fff list`. |
 | `--protocol` | [Protocol](overview.md#protocol-values) | `--protocol picoboot` | Override the programming transport. |
 | `--programmer` | AVRDUDE programmer ID | `--programmer usbasp` | Use an external AVR programmer. Requires `--board` and `--port`. |
+| `--dry-run` | — | `--dry-run` | Preview the selected operation without opening the programming interface. |
 | `--no-reset` | — | `--no-reset` | Skip resets and temporary probes. Connect in Pico BOOTSEL or STM32 DFU first. |
 | `--allow-reset` | — | `--allow-reset` | Explicit spelling for the default reset behavior. Conflicts with `--no-reset`. |
 | `--json` | — | `--json` | Write one JSON result to standard output. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
 | `-h`, `--help` | — | `fff info --help` | Print command help. |
@@ -43,7 +45,7 @@ fff info --auto --no-reset
 
 ## Notes
 
-FFF may reset the board or leave it in the bootloader. Use `--board` or `--protocol` if a generic adapter leaves the controller unidentified.
+FFF may reset the board or leave it in the bootloader. It requests [Pico BOOTSEL](bootloader.md#pico-bootsel) automatically when supported and resets are allowed. Use `--board` or `--protocol` if a generic adapter leaves the controller unidentified.
 
 On Windows, Linux, and macOS, MCU Info shows the names and PIDs of visible serial port owners and asks whether to terminate them and continue. Use `--kp` to authorize termination in advance. With `--nqa` alone, an occupied port stops the read. JSON errors include the owners under `error.details.port_owners`.
 
