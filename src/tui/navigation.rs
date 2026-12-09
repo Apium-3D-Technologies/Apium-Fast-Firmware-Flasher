@@ -147,6 +147,7 @@ impl App {
 
     pub(super) fn text_entry_active(&self) -> bool {
         self.path_input.is_some()
+            || (self.list_search_available() && self.list_search.focused)
             || self.screen == Screen::Input
             || (self.screen == Screen::Monitor
                 && !self.monitor_actions

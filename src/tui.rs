@@ -45,6 +45,7 @@ mod details;
 mod extract;
 mod home;
 mod katapult;
+mod list_search;
 mod logo;
 mod mcu_info;
 mod navigation;
@@ -58,6 +59,7 @@ mod showcase;
 pub use showcase::record_showcase;
 
 use details::{DetailPanel, DetailRow};
+use list_search::ListSearch;
 use path_input::{PathInput, clean_path_label, resolve_path, visible_path};
 use port_consent::PortConsent;
 
@@ -211,6 +213,7 @@ struct App {
     device: Option<Device>,
     board: Option<&'static Board>,
     profiles: Vec<&'static Board>,
+    list_search: ListSearch,
     launch_directory: Option<PathBuf>,
     directory: Option<PathBuf>,
     files: Vec<Entry>,
@@ -307,6 +310,7 @@ impl App {
             device: None,
             board: None,
             profiles: Vec::new(),
+            list_search: ListSearch::default(),
             directory: launch_directory.clone(),
             launch_directory,
             files: Vec::new(),
@@ -367,6 +371,7 @@ impl App {
             self.monitor_baud_menu = None;
         }
         self.screen = screen;
+        self.list_search = ListSearch::default();
         self.viewport.first.set(0);
         self.index = if screen == Screen::Home {
             self.home_index
@@ -379,10 +384,104 @@ impl App {
     }
 
     fn visible_devices(&self) -> Vec<&Device> {
+        let devices = self.unfiltered_devices();
+        if self.screen == Screen::Devices && self.list_search.has_filter() {
+            self.list_search.items(&devices).copied().collect()
+        } else {
+            devices
+        }
+    }
+
+    fn unfiltered_devices(&self) -> Vec<&Device> {
         self.devices
             .iter()
             .filter(|device| cli::relevant(device))
             .collect()
+    }
+
+    fn list_search_visible(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Devices
+                | Screen::Profiles
+                | Screen::Programmers
+                | Screen::Ports
+                | Screen::Files
+        ) && (self.can_wizard.is_none() || self.screen == Screen::Files)
+            && !self.quit_confirmation
+    }
+
+    fn list_search_available(&self) -> bool {
+        self.list_search_visible() && self.path_input.is_none() && !self.operation_active()
+    }
+
+    fn refresh_list_search(&mut self) {
+        let search = &self.list_search;
+        let matches = match self.screen {
+            Screen::Devices => search.rank(self.unfiltered_devices().into_iter().map(|device| {
+                let mut fields = vec![
+                    self.device_name(device),
+                    device.name.clone(),
+                    device.id.clone(),
+                ];
+                fields.extend(self.device_processor(device).map(|(mcu, _)| mcu.to_owned()));
+                fields.extend(device.serial.iter().cloned());
+                fields.extend(
+                    device
+                        .ports
+                        .iter()
+                        .chain(&device.serial_by_id)
+                        .map(|path| path.display().to_string()),
+                );
+                for id in &device.board_candidates {
+                    if let Ok(board) = boards::get(id) {
+                        fields.extend([board.id.clone(), board.name.clone(), board.mcu.clone()]);
+                    }
+                }
+                fields
+            })),
+            Screen::Profiles => search.rank(self.profiles.iter().map(|board| {
+                vec![
+                    board.name.clone(),
+                    board.id.clone(),
+                    board.mcu.clone(),
+                    board.protocol.name().into(),
+                ]
+            })),
+            Screen::Programmers => search.rank(
+                self.programmers
+                    .iter()
+                    .map(|programmer| vec![programmer.id.clone(), programmer.name.clone()]),
+            ),
+            Screen::Ports => search.rank(
+                self.device
+                    .iter()
+                    .flat_map(|device| &device.ports)
+                    .map(|port| vec![port.display().to_string()]),
+            ),
+            Screen::Files => search.rank(self.files.iter().map(|entry| {
+                let name = if self.purpose == Purpose::Extract
+                    && self.directory.as_ref() == Some(&entry.path)
+                {
+                    ".".into()
+                } else {
+                    file_label(&entry.path)
+                };
+                vec![name]
+            })),
+            _ => None,
+        };
+        self.list_search.update(matches);
+    }
+
+    fn list_search_changed(&mut self) {
+        self.refresh_list_search();
+        self.index = 0;
+        self.viewport.first.set(0);
+    }
+
+    fn selected_file(&self) -> Option<&Entry> {
+        self.files.get(self.list_search.index(self.index)?)
     }
 
     fn device_name(&self, device: &Device) -> String {
@@ -574,7 +673,11 @@ impl App {
                     .flatten();
                 self.devices = devices;
                 self.resume_after_setup();
-                if let Some(id) = previous
+                if self.screen == Screen::Devices && self.list_search.has_filter() {
+                    self.refresh_list_search();
+                }
+                if self.screen == Screen::Devices
+                    && let Some(id) = previous
                     && let Some(index) = self
                         .visible_devices()
                         .iter()
@@ -1339,7 +1442,7 @@ impl App {
     }
 
     fn open_selected(&mut self, include_files: bool) {
-        if let Some(entry) = self.files.get(self.index) {
+        if let Some(entry) = self.selected_file() {
             if entry.directory {
                 if include_files && self.purpose == Purpose::Extract {
                     self.prompt_extract_name(entry.path.clone());
@@ -1383,6 +1486,7 @@ impl App {
     }
 
     fn focus_path(&mut self) {
+        self.list_search.focused = false;
         let mut value = self.directory.as_deref().map_or_else(String::new, |path| {
             clean_path_label(&path.to_string_lossy())
         });
@@ -1685,6 +1789,21 @@ impl App {
             }
             return false;
         }
+        if self.list_search_available() {
+            let before = self.list_search.query().to_owned();
+            if self.list_search.key(key) {
+                if self.list_search.query() != before {
+                    self.list_search_changed();
+                }
+                return false;
+            }
+        }
+        if self.screen != Screen::Files
+            && let Some(wizard) = &mut self.can_wizard
+            && wizard.search_key(key)
+        {
+            return false;
+        }
         let quit = (control && matches!(key.code, KeyCode::Char('q' | 'Q' | 'c' | 'C')))
             || (plain && !self.text_entry_active() && matches!(key.code, KeyCode::Char('q' | 'Q')));
         if quit && key.kind == KeyEventKind::Press {
@@ -1896,6 +2015,14 @@ impl App {
                 self.index = self.item_count().saturating_sub(1);
                 return false;
             }
+            KeyCode::PageUp if self.list_search_available() => {
+                self.index = self.index.saturating_sub(8);
+                return false;
+            }
+            KeyCode::PageDown if self.list_search_available() => {
+                self.index = (self.index + 8).min(self.item_count().saturating_sub(1));
+                return false;
+            }
             _ => {}
         }
 
@@ -1993,7 +2120,11 @@ impl App {
                 }
             }
             (Screen::Programmers, KeyCode::Enter) => {
-                if let Some(programmer) = self.programmers.get(self.index) {
+                if let Some(programmer) = self
+                    .list_search
+                    .index(self.index)
+                    .and_then(|index| self.programmers.get(index))
+                {
                     let mut matches = self
                         .devices
                         .iter()
@@ -2024,7 +2155,7 @@ impl App {
             }
             (Screen::Devices, KeyCode::Char('b' | 'B'))
                 if self
-                    .visible_devices()
+                    .unfiltered_devices()
                     .iter()
                     .all(|d| self.device_availability(d).is_err())
                     && matches!(self.purpose, Purpose::Flash | Purpose::Erase) =>
@@ -2064,15 +2195,21 @@ impl App {
                 self.rename_device()
             }
             (Screen::Ports, KeyCode::Enter) => {
-                if let Some(device) = self.device.as_mut()
-                    && let Some(path) = device.ports.get(self.index).cloned()
+                if let Some(index) = self.list_search.index(self.index)
+                    && let Some(device) = self.device.as_mut()
+                    && let Some(path) = device.ports.get(index).cloned()
                 {
                     device.ports = vec![path];
                     self.select_device(self.device.clone());
                 }
             }
             (Screen::Profiles, KeyCode::Enter) => {
-                if let Some(board) = self.profiles.get(self.index).copied() {
+                if let Some(board) = self
+                    .list_search
+                    .index(self.index)
+                    .and_then(|index| self.profiles.get(index))
+                    .copied()
+                {
                     self.select_board(board);
                 }
             }
@@ -2092,7 +2229,7 @@ impl App {
                         .board
                         .is_some_and(|board| board.protocol == Protocol::Esp) =>
             {
-                if let Some(entry) = self.files.get(self.index).filter(|entry| !entry.directory) {
+                if let Some(entry) = self.selected_file().filter(|entry| !entry.directory) {
                     self.start_input(Edit::Segment(entry.path.clone()), String::new());
                 }
             }
@@ -2227,6 +2364,19 @@ impl App {
                 self.set_screen(Screen::Devices);
                 self.status = "Select the device to flash using the same firmware file.".into();
             }
+            (_, KeyCode::Char(ch))
+                if plain
+                    && !ch.is_control()
+                    && self.list_search_available()
+                    && (self.screen != Screen::Devices
+                        || !matches!(
+                            ch.to_ascii_lowercase(),
+                            'b' | 'c' | 'd' | 'i' | 'm' | 'n' | 'p' | 's'
+                        )) =>
+            {
+                self.list_search.insert(ch.encode_utf8(&mut [0; 4]));
+                self.list_search_changed();
+            }
             _ => {}
         }
         false
@@ -2234,11 +2384,13 @@ impl App {
 
     fn item_count(&self) -> usize {
         match self.screen {
-            Screen::Programmers => self.programmers.len(),
+            Screen::Programmers => self.list_search.count(self.programmers.len()),
             Screen::Devices => self.visible_devices().len(),
-            Screen::Ports => self.device.as_ref().map_or(0, |device| device.ports.len()),
-            Screen::Profiles => self.profiles.len(),
-            Screen::Files => self.files.len(),
+            Screen::Ports => self
+                .list_search
+                .count(self.device.as_ref().map_or(0, |device| device.ports.len())),
+            Screen::Profiles => self.list_search.count(self.profiles.len()),
+            Screen::Files => self.list_search.count(self.files.len()),
             Screen::Advanced => self.advanced_options().len(),
             _ => 0,
         }
@@ -2366,6 +2518,13 @@ impl App {
 
         if self.screen == Screen::Help {
             return "Open an offline reference with fff guide TOPIC.".into();
+        }
+        if self.list_search_available()
+            && self.list_search.has_filter()
+            && self.item_count() == 0
+            && (self.screen != Screen::Devices || self.scan_ready)
+        {
+            return "No matches. Edit the search or press [ESC] to clear it.".into();
         }
         if !self.status.is_empty() {
             return self.status.as_str().into();
@@ -2582,10 +2741,9 @@ impl App {
             .clamp(2, 4) as u16;
         let panel_columns = panel("").inner(area);
         let workflow = self.workflow_navigation(panel_columns.width);
-        let [header, navigation, _, body, status, _, footer] = Layout::vertical([
+        let [header, navigation, content, status, _, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(u16::from(workflow.is_some())),
-            Constraint::Length(u16::from(self.screen != Screen::Settings)),
             Constraint::Min(1),
             Constraint::Length(status_height),
             Constraint::Length(1),
@@ -2602,6 +2760,17 @@ impl App {
                     ..navigation
                 },
             );
+        }
+        let show_search = self.list_search_visible();
+        let top_height = if show_search {
+            ListSearch::height(content.height)
+        } else {
+            u16::from(self.screen != Screen::Settings)
+        };
+        let [search_bar, body] =
+            Layout::vertical([Constraint::Length(top_height), Constraint::Min(1)]).areas(content);
+        if show_search {
+            self.list_search.render(frame, search_bar);
         }
         self.render_body(frame, body);
         let status_style = if self.screen == Screen::Result {
@@ -2719,8 +2888,8 @@ impl App {
                 frame,
                 area,
                 "AVR programmer",
-                self.programmers
-                    .iter()
+                self.list_search
+                    .items(&self.programmers)
                     .map(|p| format!("{} · {}", p.id, p.name))
                     .collect(),
             ),
@@ -2753,7 +2922,7 @@ impl App {
                 "Serial endpoints",
                 self.device
                     .iter()
-                    .flat_map(|device| device.ports.iter())
+                    .flat_map(|device| self.list_search.items(&device.ports))
                     .map(|path| path.display().to_string())
                     .collect(),
             ),
@@ -2945,6 +3114,13 @@ impl App {
             }
             return keys;
         }
+        if self.list_search_available() && self.list_search.focused {
+            keys.extend(["[↑↓] Move", "[ESC] Clear search"]);
+            if self.item_count() > 0 {
+                keys.push("[ENTER] Select");
+            }
+            return keys;
+        }
         match self.screen {
             Screen::Home => keys.extend(["[UP/DOWN] Move", "[ENTER] Open"]),
             Screen::Settings => keys.push("[ESC] Home"),
@@ -2984,7 +3160,7 @@ impl App {
                 if matches!(self.purpose, Purpose::Flash | Purpose::Erase) {
                     keys.push("[P] Programmer");
                     if self
-                        .visible_devices()
+                        .unfiltered_devices()
                         .iter()
                         .all(|d| self.device_availability(d).is_err())
                     {
@@ -3045,7 +3221,7 @@ impl App {
                 {
                     keys.push("[LEFT] Parent");
                 }
-                if let Some(entry) = self.files.get(self.index) {
+                if let Some(entry) = self.selected_file() {
                     if entry.directory && self.directory.as_ref() != Some(&entry.path) {
                         keys.push("[RIGHT] Folder");
                     }
@@ -3399,6 +3575,9 @@ fn event_loop(
                         if let Some(input) = app.path_input.as_mut() {
                             input.insert(&clean_path_label(&text));
                             app.status = app.path_hint().into();
+                        } else if app.list_search_available() {
+                            app.list_search.insert(&text);
+                            app.list_search_changed();
                         } else if app.screen == Screen::Monitor && app.text_entry_active() {
                             if app.monitor_input.len() + text.len() <= 8192 {
                                 app.monitor_input.push_str(&clean_path_label(&text));
@@ -4100,14 +4279,21 @@ mod tests {
     }
 
     #[test]
-    fn rp2040_pico_profiles_show_wifi_labels_on_narrow_and_wide_screens() -> Result<()> {
+    fn pico_profiles_show_wifi_labels_on_narrow_and_wide_screens() -> Result<()> {
         let mut app = App::new(mpsc::channel().0);
         app.set_screen(Screen::Profiles);
-        let pico = boards::get("pico")?;
-        let pico_w = boards::get("pico-w")?;
-        app.profiles = vec![pico, pico_w];
-        for width in [40, 65, 80, 120] {
-            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 16))?;
+        let profiles = [
+            ("pico", "Pico / Pico H", "(no WiFi)"),
+            ("pico-w", "Pico W / Pico WH", "(WiFi)"),
+            ("pico-2", "Pico 2", "(no WiFi)"),
+            ("pico-2-w", "Pico 2 W", "(WiFi)"),
+        ];
+        app.profiles = profiles
+            .iter()
+            .map(|(id, _, _)| boards::get(id))
+            .collect::<Result<_>>()?;
+        for width in [40, 65, 80, 103, 104, 120] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 22))?;
             terminal.draw(|frame| app.render(frame))?;
             let rows = terminal
                 .backend()
@@ -4116,10 +4302,7 @@ mod tests {
                 .chunks(usize::from(width))
                 .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
                 .collect::<Vec<_>>();
-            for (variant, label) in [
-                ("Pico / Pico H", "(no WiFi)"),
-                ("Pico W / Pico WH", "(WiFi)"),
-            ] {
+            for (_, variant, label) in profiles {
                 assert!(
                     rows.iter()
                         .any(|row| row.contains(variant) && row.contains(label)),
@@ -4516,6 +4699,83 @@ mod command_center_tests {
     use ratatui::backend::TestBackend;
 
     #[test]
+    fn profile_search_filters_live_and_enter_selects_the_highlighted_match() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Profiles);
+        app.profiles = vec![
+            boards::get("pico")?,
+            boards::get("arduino-uno-r3")?,
+            boards::get("arduino-mega-2560")?,
+        ];
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for ch in "ATMEGA".chars() {
+            app.key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.item_count(), 2);
+        let mut terminal = Terminal::new(TestBackend::new(72, 20))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("Search: ATMEGA"));
+        assert!(!rendered.contains("Pico"));
+        app.key(key(KeyCode::Down));
+        let selected = app.profiles[app.list_search.index(app.index).unwrap()]
+            .id
+            .clone();
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.board.unwrap().id, selected);
+        assert!(app.screen == Screen::Files);
+        assert!(app.list_search.query().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn device_search_tracks_the_same_highlighted_device_across_snapshots() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Devices);
+        let mock = |id: &str, profile: &str| Device {
+            id: id.into(),
+            name: profile.into(),
+            board_candidates: vec![profile.into()],
+            location: Some(id.into()),
+            ports: vec!["mock-port".into()],
+            ..Device::default()
+        };
+        let pico = mock("usb:1", "pico");
+        let first = mock("usb:2", "arduino-mega-2560");
+        let second = mock("usb:3", "arduino-mega-2560");
+        app.message(Message::Snapshot(
+            Ok(vec![pico.clone(), first.clone(), second.clone()]),
+            vec![],
+        ));
+        app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        for ch in "2560".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.item_count(), 2);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.visible_devices()[app.index].id, second.id);
+        app.message(Message::Snapshot(
+            Ok(vec![second.clone(), pico, first]),
+            vec![],
+        ));
+        assert_eq!(app.visible_devices()[app.index].id, second.id);
+
+        app.key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        assert_eq!(app.item_count(), 0);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Devices && app.device.is_none());
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.item_count(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn flash_panels_show_the_selected_device_id_on_the_top_border() -> Result<()> {
         let mut app = App::new(mpsc::channel().0);
         app.purpose = Purpose::Flash;
@@ -4535,13 +4795,16 @@ mod command_center_tests {
                 app.set_screen(screen);
                 terminal.draw(|frame| app.render(frame))?;
                 let buffer = terminal.backend().buffer();
-                let line: String = (0..width).map(|x| buffer[(x, 3)].symbol()).collect();
-                let (before, _) = line
-                    .split_once("Board: usb:001:1.3.1.2")
-                    .unwrap_or_else(|| panic!("{line}"));
-                let label = before.chars().count() as u16;
-                assert_eq!(buffer[(label, 3)].fg, Color::Cyan);
-                assert_eq!(buffer[(label + 7, 3)].fg, Color::White);
+                let (row, label) = (0..20)
+                    .filter(|&y| buffer[(0, y)].symbol() == "╭")
+                    .find_map(|y| {
+                        let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                        line.split_once("Board: usb:001:1.3.1.2")
+                            .map(|(before, _)| (y, before.chars().count() as u16))
+                    })
+                    .expect("board device ID in the panel border");
+                assert_eq!(buffer[(label, row)].fg, Color::Cyan);
+                assert_eq!(buffer[(label + 7, row)].fg, Color::White);
             }
         }
         Ok(())
@@ -4632,7 +4895,13 @@ mod command_center_tests {
             assert_eq!(line.trim_end(), expected);
             assert_eq!(buffer[(0, 1)].symbol(), " ");
             assert_eq!(buffer[(width - 1, 1)].symbol(), " ");
-            assert_eq!(buffer[(1, 3)].symbol(), "B");
+            let list_top = (2..20)
+                .find(|&y| buffer[(0, y)].symbol() == "╭" && buffer[(1, y)].symbol() == "B")
+                .expect("Boards panel below the workflow navigation");
+            assert!((2..list_top).any(|y| {
+                let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                line.contains("Search:")
+            }));
         }
         Ok(())
     }

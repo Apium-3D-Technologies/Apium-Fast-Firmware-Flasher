@@ -4,6 +4,11 @@ use crate::katapult::{
 
 use super::*;
 
+const INSTALL_BOARDS: [(&str, &str); 2] = [
+    (katapult::EBB, "BTT EBB36/42 v1.2 · STM32G0B1CB · 8 KiB"),
+    (katapult::OCTOPUS, "BTT Octopus v1.1 · STM32F446 · 32 KiB"),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Devices,
@@ -55,6 +60,7 @@ pub(super) struct Wizard {
     inventory: Option<Inventory>,
     position: usize,
     viewport: Viewport,
+    search: ListSearch,
     input: PathInput,
     target: Option<Target>,
     board: Option<&'static Board>,
@@ -78,6 +84,7 @@ impl Default for Wizard {
             inventory: None,
             position: 0,
             viewport: Viewport::default(),
+            search: ListSearch::default(),
             input: PathInput::default(),
             target: None,
             board: None,
@@ -104,17 +111,74 @@ impl Wizard {
     }
 
     pub fn text_entry(&self) -> bool {
-        matches!(self.view, View::Edit(_))
+        matches!(self.view, View::Edit(_)) || (self.search_available() && self.search.focused)
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.text_entry() {
+        if matches!(self.view, View::Edit(_)) {
             self.input.insert(text);
+        } else if self.search_available() {
+            self.search.insert(text);
+            self.refresh_search();
+            self.position = 0;
+            self.viewport.first.set(0);
         }
     }
 
+    fn search_available(&self) -> bool {
+        matches!(self.view, View::Devices | View::InstallBoard)
+    }
+
+    pub(super) fn search_key(&mut self, key: KeyEvent) -> bool {
+        if !self.search_available() {
+            return false;
+        }
+        let before = self.search.query().to_owned();
+        if !self.search.key(key) {
+            return false;
+        }
+        if self.search.query() != before {
+            self.refresh_search();
+            self.position = 0;
+            self.viewport.first.set(0);
+        }
+        true
+    }
+
+    fn refresh_search(&mut self) {
+        let matches = match self.view {
+            View::Devices => self.search.rank(
+                self.inventory
+                    .iter()
+                    .flat_map(|inventory| &inventory.targets)
+                    .map(|target| vec![target.label()]),
+            ),
+            View::InstallBoard => self.search.rank(
+                INSTALL_BOARDS
+                    .iter()
+                    .map(|(id, name)| vec![(*id).into(), (*name).into()]),
+            ),
+            _ => None,
+        };
+        self.search.update(matches);
+    }
+
+    fn list_count(&self) -> usize {
+        self.search.count(match self.view {
+            View::Devices => self
+                .inventory
+                .as_ref()
+                .map_or(0, |inventory| inventory.targets.len()),
+            View::InstallBoard => INSTALL_BOARDS.len(),
+            _ => 0,
+        })
+    }
+
     fn selected_target(&self) -> Option<&Target> {
-        self.inventory.as_ref()?.targets.get(self.position)
+        self.inventory
+            .as_ref()?
+            .targets
+            .get(self.search.index(self.position)?)
     }
 
     fn can_enter_uuid(&self) -> bool {
@@ -156,6 +220,7 @@ impl App {
         };
         wizard.view = View::Devices;
         wizard.inventory = None;
+        wizard.search = ListSearch::default();
         wizard.position = 0;
         wizard.viewport.first.set(0);
         wizard.status = "Reading CAN interfaces and Klipper targets…".into();
@@ -194,6 +259,7 @@ impl App {
                     "Choose the Klipper device to flash.".into()
                 };
                 wizard.inventory = Some(inventory);
+                wizard.refresh_search();
             }
             Err(error) => wizard.status = format!("{error:#}"),
         }
@@ -409,7 +475,11 @@ impl App {
                 }
                 View::Review => self.can_file_browser(installing),
                 View::Edit(field) => wizard.view = field.view(),
-                _ => wizard.view = View::Devices,
+                _ => {
+                    wizard.view = View::Devices;
+                    wizard.search = ListSearch::default();
+                    wizard.position = 0;
+                }
             }
             return;
         }
@@ -428,16 +498,12 @@ impl App {
         match (view, key.code) {
             (View::Devices, KeyCode::Up) => wizard.position = wizard.position.saturating_sub(1),
             (View::Devices, KeyCode::Down) => {
-                let count = wizard
-                    .inventory
-                    .as_ref()
-                    .map_or(0, |inventory| inventory.targets.len());
-                wizard.position = (wizard.position + 1).min(count.saturating_sub(1));
+                wizard.position = (wizard.position + 1).min(wizard.list_count().saturating_sub(1));
             }
             (View::Devices, KeyCode::Enter) => {
                 if let Some(target) = wizard.selected_target().cloned() {
                     self.choose_can_target(target);
-                } else {
+                } else if !wizard.search.has_filter() {
                     self.refresh_can(true);
                 }
             }
@@ -452,6 +518,7 @@ impl App {
             (View::Devices, KeyCode::Char('i' | 'I')) => {
                 let selected = wizard.selected_target().cloned();
                 wizard.view = View::InstallBoard;
+                wizard.search = ListSearch::default();
                 wizard.install = true;
                 wizard.position =
                     usize::from(selected.as_ref().is_some_and(|target| target.bridge));
@@ -465,16 +532,18 @@ impl App {
                 wizard.connection.maintenance = true;
                 self.refresh_can(true);
             }
-            (View::InstallBoard, KeyCode::Up | KeyCode::Down) => {
+            (View::InstallBoard, KeyCode::Up | KeyCode::Down) if wizard.list_count() == 2 => {
                 wizard.position = 1 - wizard.position.min(1)
             }
             (View::InstallBoard, KeyCode::Enter) => {
-                wizard.board =
-                    boards::get([katapult::EBB, katapult::OCTOPUS][wizard.position]).ok();
+                let Some(index) = wizard.search.index(wizard.position) else {
+                    return;
+                };
+                wizard.board = boards::get(INSTALL_BOARDS[index].0).ok();
                 if wizard
                     .target
                     .as_ref()
-                    .is_some_and(|target| target.bridge != (wizard.position == 1))
+                    .is_some_and(|target| target.bridge != (index == 1))
                 {
                     wizard.target = None;
                 }
@@ -488,6 +557,15 @@ impl App {
                 wizard.choose_field(Field::Report)
             }
             (View::Result, KeyCode::Enter) => self.refresh_can(false),
+            (_, KeyCode::Char(ch))
+                if wizard.search_available()
+                    && (view != View::Devices || !ch.eq_ignore_ascii_case(&'u'))
+                    && !(key.modifiers - KeyModifiers::SHIFT)
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && !ch.is_control() =>
+            {
+                wizard.paste(ch.encode_utf8(&mut [0; 4]));
+            }
             _ => {}
         }
     }
@@ -564,12 +642,19 @@ impl App {
         if self.quit_confirmation {
             return self.shortcuts();
         }
+        if wizard.search_available() && wizard.search.focused {
+            let mut keys = vec!["[↑↓] Move", "[ESC] Clear search"];
+            if wizard.list_count() > 0 {
+                keys.push("[ENTER] Select");
+            }
+            return keys;
+        }
         match wizard.view {
             View::Devices => {
                 let mut keys = vec!["[ESC] USB devices"];
                 if wizard.selected_target().is_some() {
                     keys.extend(["[↑↓] Select", "[ENTER] Firmware", "[R] Search"]);
-                } else {
+                } else if !wizard.search.has_filter() {
                     keys.push("[ENTER/R] Search");
                 }
                 if wizard.can_enter_uuid() {
@@ -640,6 +725,17 @@ impl App {
             self.render_quit_confirmation(frame, body);
             return;
         }
+        let body = if wizard.search_available() {
+            let [search, list] = Layout::vertical([
+                Constraint::Length(ListSearch::height(body.height)),
+                Constraint::Min(1),
+            ])
+            .areas(body);
+            wizard.search.render(frame, search);
+            list
+        } else {
+            body
+        };
         match wizard.view {
             View::Devices => {
                 let mut lines = vec![format!(
@@ -658,10 +754,10 @@ impl App {
                     let start =
                         wizard
                             .viewport
-                            .start(wizard.position, inventory.targets.len(), visible);
-                    for (index, target) in inventory
-                        .targets
-                        .iter()
+                            .start(wizard.position, wizard.list_count(), visible);
+                    for (index, target) in wizard
+                        .search
+                        .items(&inventory.targets)
                         .enumerate()
                         .skip(start)
                         .take(visible)
@@ -702,14 +798,11 @@ impl App {
                 );
             }
             View::InstallBoard => {
-                let names = [
-                    "BTT EBB36/42 v1.2 · STM32G0B1CB · 8 KiB",
-                    "BTT Octopus v1.1 · STM32F446 · 32 KiB",
-                ];
-                let lines = names
-                    .iter()
+                let lines = wizard
+                    .search
+                    .items(&INSTALL_BOARDS)
                     .enumerate()
-                    .map(|(index, name)| {
+                    .map(|(index, (_, name))| {
                         format!(
                             "{} {name}",
                             if index == wizard.position { "›" } else { " " }
@@ -774,8 +867,16 @@ impl App {
             View::ApplicationFile | View::BootloaderFile => {}
         }
         if !matches!(wizard.view, View::Working | View::Result) {
+            let message = if wizard.search_available()
+                && wizard.search.has_filter()
+                && wizard.list_count() == 0
+            {
+                "No matches. Edit the search or press [ESC] to clear it."
+            } else {
+                &wizard.status
+            };
             frame.render_widget(
-                Paragraph::new(wizard.status.as_str())
+                Paragraph::new(message)
                     .style(Style::new().fg(MUTED))
                     .wrap(Wrap { trim: true }),
                 status,
@@ -817,6 +918,24 @@ mod tests {
             .collect::<String>();
         assert!(last_row.contains("[Q] Quit"));
         Ok(())
+    }
+
+    #[test]
+    fn filtering_install_profiles_keeps_the_board_selection_mapped() {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Devices);
+        app.can_wizard = Some(Wizard {
+            view: View::InstallBoard,
+            ..Wizard::default()
+        });
+        app.key(key(KeyCode::Char('/')));
+        for ch in "STM32F446".chars() {
+            app.key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.can_wizard.as_ref().unwrap().list_count(), 1);
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.board.unwrap().id, katapult::OCTOPUS);
+        assert!(app.screen == Screen::Files);
     }
 
     #[test]

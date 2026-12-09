@@ -520,8 +520,8 @@ impl App {
             } else {
                 &["Board", "Processor", "Transport"]
             },
-            self.profiles
-                .iter()
+            self.list_search
+                .items(&self.profiles)
                 .map(|board| {
                     let protocol = if self.purpose == Purpose::Extract {
                         self.device
@@ -532,12 +532,13 @@ impl App {
                         board.protocol
                     };
                     let name = self.operation_board_name(board, protocol);
-                    let name = if area.width < 80 && matches!(board.id.as_str(), "pico" | "pico-w")
-                    {
-                        name.trim_start_matches("Raspberry Pi ")
-                            .replace(" (RP2040)", "")
-                    } else {
-                        name.to_owned()
+                    let name = match board.id.as_str() {
+                        "pico" | "pico-w" if area.width < 80 => name
+                            .trim_start_matches("Raspberry Pi ")
+                            .replace(" (RP2040)", ""),
+                        "pico-2" if area.width < 104 => "Pico 2 (no WiFi)".into(),
+                        "pico-2-w" if area.width < 104 => "Pico 2 W (WiFi)".into(),
+                        _ => name.to_owned(),
                     };
                     if narrow {
                         vec![name, protocol.name().into()]
@@ -560,8 +561,8 @@ impl App {
 
     pub(super) fn render_files(&self, frame: &mut Frame<'_>, area: Rect, title: &str) {
         let rows = self
-            .files
-            .iter()
+            .list_search
+            .items(&self.files)
             .map(|entry| {
                 let name = if self.directory.is_none() {
                     clean_path_label(&entry.path.to_string_lossy())
