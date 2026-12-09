@@ -76,6 +76,9 @@ enum Action {
     Build {
         #[command(flatten)]
         targets: ReleaseTargets,
+        /// Select an OS, architecture, or OS-architecture pair and copy the builds to dist.
+        #[arg(long, conflicts_with_all = ["target", "all"])]
+        select: Option<String>,
     },
     /// Build and install the native release executable for the current user.
     Install,
@@ -252,25 +255,15 @@ impl Workspace {
                     blink::setup()?;
                 }
             }
-            Action::Build { targets } => {
-                let all = targets.all;
+            Action::Build { targets, select } => {
                 let native_target = self.target(None).ok();
-                let mut executables = Vec::new();
-                for target in self.release_targets(targets)? {
+                for target in self.release_targets(targets, select.as_deref())? {
                     let helper = self.prepare(&target)?;
                     let executable = self.build(&target, &helper)?;
-                    let native = native_target.as_deref() == Some(target.as_str());
-                    if native {
+                    self.publish_executable(&executable)?;
+                    if native_target.as_deref() == Some(target.as_str()) {
                         self.copy_root_executable(&executable)?;
                     }
-                    if all || !native {
-                        executables.push(executable);
-                    } else {
-                        println!("{}", executable.display());
-                    }
-                }
-                if !executables.is_empty() {
-                    self.publish_executables(&executables)?;
                 }
             }
             Action::Install => {
@@ -284,12 +277,12 @@ impl Workspace {
                 targets,
                 skip_checksums,
             } => {
-                for target in self.release_targets(targets)? {
+                for target in self.release_targets(targets, None)? {
                     let helper = self.prepare(&target)?;
                     let executable = self.build(&target, &helper)?;
                     self.smoke(&target, &executable, Some(&helper))?;
                     if self.windows_cross_build(&target) {
-                        self.publish_executables(&[executable])?;
+                        self.publish_executable(&executable)?;
                         if !skip_checksums {
                             refresh_dist_checksums()?;
                         }
@@ -354,14 +347,26 @@ impl Workspace {
         Ok(())
     }
 
-    fn release_targets(&self, selection: ReleaseTargets) -> Result<Vec<String>> {
-        let targets = if selection.all {
-            TARGETS
-                .iter()
-                .map(|&target| {
+    fn release_targets(
+        &self,
+        selection: ReleaseTargets,
+        select: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let targets = if selection.all || select.is_some() {
+            let (selected, option) = if let Some(selector) = select {
+                (
+                    select_release_targets(selector)?,
+                    format!("--select {selector}"),
+                )
+            } else {
+                (TARGETS.to_vec(), "--all".into())
+            };
+            selected
+                .into_iter()
+                .map(|target| {
                     self.target(Some(target.to_owned())).with_context(|| {
                         format!(
-                            "Cannot build {target} on {} with --all. Use Linux or WSL with the cross-build tools.",
+                            "Cannot build {target} on {} with {option}. Use Linux or WSL with the cross-build tools.",
                             self.host
                         )
                     })
@@ -676,23 +681,19 @@ impl Workspace {
             .with_context(|| format!("Could not update {}.", destination.display()))
     }
 
-    fn publish_executables(&self, executables: &[PathBuf]) -> Result<()> {
+    fn publish_executable(&self, executable: &Path) -> Result<()> {
         let out = self.root.join("dist");
         fs::create_dir_all(&out)?;
         let _lock = dist_lock(&self.work)?;
-        let refresh_checksums = out.join("checksums.json").try_exists()?;
-        let copied = executables.iter().try_for_each(|executable| -> Result<()> {
-            let name = executable.file_name().context("Missing executable name")?;
-            let destination = out.join(name);
-            copy_executable(executable, &destination)
-                .with_context(|| format!("Could not copy {}", destination.display()))?;
-            println!("{}", destination.display());
-            Ok(())
-        });
-        if refresh_checksums {
+        let name = executable.file_name().context("Missing executable name")?;
+        let destination = out.join(name);
+        copy_executable(executable, &destination)
+            .with_context(|| format!("Could not replace {}", destination.display()))?;
+        if out.join("checksums.json").try_exists()? {
             write_checksums(&out)?;
         }
-        copied
+        println!("{}", destination.display());
+        Ok(())
     }
 
     fn install(&self, target: &str, executable: &Path) -> Result<()> {
@@ -1182,6 +1183,24 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+fn select_release_targets(selector: &str) -> Result<Vec<&'static str>> {
+    let targets: Vec<_> = TARGETS
+        .iter()
+        .copied()
+        .filter(|target| {
+            let names = BundleNames::new(target);
+            selector == names.platform
+                || selector == names.arch
+                || selector.split_once('-') == Some((names.platform, names.arch))
+        })
+        .collect();
+    ensure!(
+        !targets.is_empty(),
+        "No release target matches {selector:?}"
+    );
+    Ok(targets)
 }
 
 struct BundleNames {
@@ -1767,6 +1786,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_selectors_cover_the_release_matrix() -> Result<()> {
+        for (selector, expected) in [
+            ("windows", vec![TARGETS[0]]),
+            ("macos", vec![TARGETS[1], TARGETS[2]]),
+            ("linux", vec![TARGETS[3], TARGETS[4], TARGETS[5]]),
+            ("amd64", vec![TARGETS[0], TARGETS[1], TARGETS[3]]),
+            ("arm64", vec![TARGETS[2], TARGETS[4]]),
+            ("armv7", vec![TARGETS[5]]),
+        ] {
+            assert_eq!(select_release_targets(selector)?, expected, "{selector}");
+        }
+        for &target in TARGETS {
+            let names = BundleNames::new(target);
+            let selector = format!("{}-{}", names.platform, names.arch);
+            assert_eq!(select_release_targets(&selector)?, [target]);
+        }
+        assert!(select_release_targets("windows-arm64").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn release_names_match_all_six_targets() {
         let expected = [
             (
@@ -1806,6 +1846,34 @@ mod tests {
             assert_eq!(names.binary, binary);
             assert_eq!(names.archive, archive);
         }
+    }
+
+    #[test]
+    fn publish_executable_replaces_the_existing_dist_file_and_checksum() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = Workspace {
+            root: root.path().into(),
+            work: root.path().join("target"),
+            host: TARGETS[0].into(),
+            manifest: toml::from_str(include_str!("../../resources/helpers.toml"))?,
+        };
+        let out = workspace.root.join("dist");
+        fs::create_dir(&workspace.work)?;
+        fs::create_dir(&out)?;
+        let name = BundleNames::new(TARGETS[0]).executable;
+        let destination = out.join(&name);
+        let source = workspace.work.join(&name);
+        fs::write(&destination, b"older and longer executable")?;
+        write_checksums(&out)?;
+        fs::write(&source, b"new executable")?;
+
+        workspace.publish_executable(&source)?;
+
+        assert_eq!(fs::read(&destination)?, b"new executable");
+        let checksums: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(out.join("checksums.json"))?)?;
+        assert_eq!(checksums[&name], sha(&source)?);
+        Ok(())
     }
 
     #[test]

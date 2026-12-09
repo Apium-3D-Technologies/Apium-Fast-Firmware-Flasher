@@ -55,7 +55,7 @@ tasks:
       - cargo xtask setup {{.CLI_ARGS}}
 
   build:
-    desc: Build the local fff or write cross-builds to dist. Use --all for all six release executables.
+    desc: Build FFF and replace each built executable in dist. Use --all for all six release targets.
     cmds:
       - cargo update --workspace --offline
       - cargo xtask build {{default .CLI_ARGS .BUILD_ARGS}}
@@ -66,6 +66,92 @@ tasks:
       - task: build
         vars:
           BUILD_ARGS: --all
+
+  build:win:
+    aliases: [build:windows]
+    desc: Build all Windows release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select windows
+
+  build:macos:
+    desc: Build all macOS release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select macos
+
+  build:linux:
+    desc: Build all Linux release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select linux
+
+  build:amd64:
+    desc: Build all AMD64 release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select amd64
+
+  build:arm64:
+    desc: Build all ARM64 release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select arm64
+
+  build:armv7:
+    desc: Build all ARMv7 release targets
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select armv7
+
+  build:win-amd64:
+    aliases: [build:windows-amd64]
+    desc: Build Windows AMD64
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select windows-amd64
+
+  build:macos-amd64:
+    desc: Build macOS AMD64
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select macos-amd64
+
+  build:macos-arm64:
+    desc: Build macOS ARM64
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select macos-arm64
+
+  build:linux-amd64:
+    desc: Build Linux AMD64
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select linux-amd64
+
+  build:linux-arm64:
+    desc: Build Linux ARM64
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select linux-arm64
+
+  build:linux-armv7:
+    desc: Build Linux ARMv7
+    cmds:
+      - task: build
+        vars:
+          BUILD_ARGS: --select linux-armv7
 
   install:
     desc: Build the native release executable and install fff on the user PATH
