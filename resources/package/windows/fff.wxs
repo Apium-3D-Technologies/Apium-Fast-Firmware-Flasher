@@ -5,7 +5,9 @@
            Version="$(var.Version)"
            UpgradeCode="94431901-C84B-412D-A140-80971ADA2A7B"
            Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Apium Fast Firmware Flasher is already installed." />
+    <!-- The x64 and ARM64 packages share the install path, including within a release. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Apium Fast Firmware Flasher is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="FffIcon" SourceFile="!(bindpath.Branding)\fff.ico" />

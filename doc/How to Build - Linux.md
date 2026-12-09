@@ -33,7 +33,7 @@ task bundle -- --target x86_64-unknown-linux-musl
 
 
 ### Cross-build Windows and macOS
-- Windows x64 needs Clang, LLVM, LLD, and [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
+- Windows x64 and ARM64 need Clang, LLVM, LLD, and [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
 - On Debian/Ubuntu, install the system packages with `sudo apt install clang lld llvm`.
 - macOS needs Zig, cargo-zigbuild, Python 3 for SDK extraction, and [rcodesign](https://github.com/indygreg/apple-platform-rs)
 
@@ -51,7 +51,7 @@ task bundle -- --target aarch64-apple-darwin
 ```
 
 
-### Build all six release targets
+### Build all release executables
 With the build tools above installed on Linux or WSL, run these commands from the repository root.
 
 ```sh

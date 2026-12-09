@@ -34,14 +34,20 @@ jobs:
 
   winusb:
     needs: validate
-    name: Build native offline WinUSB helper
-    runs-on: windows-2025
+    name: Build native offline WinUSB helper for ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: windows-2025, cmake_arch: x64 }
+          - { arch: arm64, os: windows-11-arm, cmake_arch: ARM64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: cmake -S resources/windows/winusb-helper -B target/winusb-helper -A x64
+      - run: cmake -S resources/windows/winusb-helper -B target/winusb-helper -A ${{ matrix.cmake_arch }}
       - run: cmake --build target/winusb-helper --config Release
       - run: target/winusb-helper/Release/fff-winusb.exe --version
       - name: Package corresponding libwdi source and licenses
@@ -54,7 +60,7 @@ jobs:
           Copy-Item target/winusb-helper/_deps/libwdi-src/COPYING-LGPL target/winusb-helper/Release/libwdi-LICENSE.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: winusb-inputs
+          name: winusb-inputs-${{ matrix.arch }}
           path: |
             target/winusb-helper/Release/fff-winusb.exe
             target/winusb-helper/Release/libwdi-source.zip
@@ -69,14 +75,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-pc-windows-msvc, platform: windows, arch: amd64 }
+          - { target: x86_64-pc-windows-msvc, platform: windows, arch: amd64, native_os: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, platform: windows, arch: arm64, native_os: windows-11-arm }
           - { target: x86_64-apple-darwin, platform: macos, arch: amd64, native_os: macos-15-intel }
           - { target: aarch64-apple-darwin, platform: macos, arch: arm64, native_os: macos-15 }
           - { target: x86_64-unknown-linux-musl, platform: linux, arch: amd64 }
           - { target: aarch64-unknown-linux-musl, platform: linux, arch: arm64 }
           - { target: armv7-unknown-linux-musleabihf, platform: linux, arch: armv7 }
     # macOS uses its native runner when a pinned SDK is unavailable.
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-2025' || (matrix.native_os && (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) == '' && matrix.native_os) || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.platform == 'windows' && matrix.native_os || (matrix.native_os && (vars.FFF_MACOS_SDK_SHA256 || vars.AFK_MACOS_SDK_SHA256) == '' && matrix.native_os) || 'ubuntu-24.04' }}
     timeout-minutes: 75
     env:
       FFF_ARTIFACT: fff_${{ matrix.platform }}_${{ matrix.arch }}
@@ -146,12 +153,12 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.platform == 'windows'
         with:
-          name: winusb-inputs
+          name: winusb-inputs-${{ matrix.arch }}
           path: ${{ runner.temp }}/fff-windows-drivers
       - name: Prepare approved Windows driver inputs
         if: matrix.platform == 'windows'
         env:
-          WINUSB_CATALOG_BASE64: ${{ secrets.FFF_WINUSB_CATALOG_BASE64 }}
+          WINUSB_CATALOG_BASE64: ${{ matrix.arch == 'amd64' && secrets.FFF_WINUSB_CATALOG_BASE64 || '' }}
           CP210X_REDISTRIBUTABLE: ${{ vars.FFF_REDISTRIBUTE_CP210X }}
           CH340_REDISTRIBUTABLE: ${{ vars.FFF_REDISTRIBUTE_CH340 }}
         shell: bash
@@ -189,10 +196,18 @@ jobs:
           compression-level: 0
 
   smoke-windows:
-    name: Smoke test on windows amd64
+    name: Smoke test on windows ${{ matrix.arch }}
     needs: bundle
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64, msi_arch: x64 }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64, msi_arch: Arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      FFF_ARTIFACT: fff_windows_${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -200,12 +215,12 @@ jobs:
       - run: rustup toolchain install
       - uses: actions/download-artifact@v8
         with:
-          name: fff_windows_amd64
+          name: ${{ env.FFF_ARTIFACT }}
           path: dist
-      - run: cargo xtask smoke --target x86_64-pc-windows-msvc dist/fff_windows_amd64.exe
+      - run: cargo xtask smoke --target ${{ matrix.target }} "dist/$env:FFF_ARTIFACT.exe"
       - name: Test MSI install and uninstall
         shell: pwsh
-        run: ./scripts/smoke-windows-msi.ps1 dist/fff_windows_amd64.msi
+        run: ./scripts/smoke-windows-msi.ps1 "dist/$env:FFF_ARTIFACT.msi" -ExpectedPlatform ${{ matrix.msi_arch }}
 
   smoke-macos:
     name: Smoke test on macos ${{ matrix.arch }}

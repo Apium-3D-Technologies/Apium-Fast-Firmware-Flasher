@@ -18,7 +18,7 @@ FFF is licensed under GPL-3.0-only. Third-party components retain their own lice
 | [HIDAPI](https://github.com/libusb/hidapi) | 0.15.0 | BSD-3-Clause option |
 | [libftdi](https://www.intra2net.com/en/developer/libftdi/) by Intra2net and contributors | 1.5 | C library LGPL-2.1-only, with additional MIT terms in `ftdi_stream.c`. The source archive also includes the C++ wrapper under GPL-2.0 with its upstream exception. |
 
-- macOS arm64 and Linux use native builds. Windows x64 and macOS x64 use pinned upstream AVRDUDE binaries.
+- macOS arm64 and Linux use native builds. Windows x64, Windows ARM64, and macOS x64 use pinned upstream AVRDUDE binaries.
 - The release directory `sources/native-dependencies/` includes source archives with upstream licenses, checksums in `helpers.toml`, and build instructions in `REBUILD.md`.
 
 ## Direct Rust dependencies

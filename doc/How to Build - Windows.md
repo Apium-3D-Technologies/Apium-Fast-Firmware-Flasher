@@ -35,3 +35,14 @@ task bundle
 ```powershell
 msiexec.exe /i dist/fff_windows_amd64.msi /qn /norestart 'ADDLOCAL=Cli,DesktopShortcut'
 ```
+
+For ARM64, install the Visual Studio C++ ARM64 build tools and use this target:
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+task bundle -- --target aarch64-pc-windows-msvc
+```
+
+This produces `dist/fff_windows_arm64.exe` and `dist/fff_windows_arm64.msi`.
+The release workflow builds the offline WinUSB helper and tests MSI installation
+and removal on native Windows ARM64.

@@ -32,8 +32,15 @@ s = s.replace(needle, '''\t// FFF inbox INF package version, independent of the 
 ''' + needle)
 p.write_text(s)
 
+for name in ('embedder.h', 'libwdi_i.h'):
+    p = root / name
+    s = p.read_text()
+    p.write_text(s.replace('#if !defined(OPT_M32) && !defined(OPT_M64)',
+                           '#if !defined(OPT_M32) && !defined(OPT_M64) && !defined(OPT_ARM)'))
+
 p = root / 'embedder.h'
 s = p.read_text()
 s = s[:s.index('#if defined(_MSC_VER) && !defined(DDKBUILD)')]
 s += '#ifndef INSTALLER_PATH_64\n#define INSTALLER_PATH_64 "."\n#endif\n'
+s += '#ifndef INSTALLER_PATH_ARM\n#define INSTALLER_PATH_ARM "."\n#endif\n'
 p.write_text(s)

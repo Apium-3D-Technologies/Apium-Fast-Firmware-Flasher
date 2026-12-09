@@ -11,13 +11,15 @@ param([string]$LocalBinary)
   function Get-ReleaseBinary {
     param([string]$WorkDir)
 
-    # In 32-bit PowerShell, Windows reports the native CPU in PROCESSOR_ARCHITEW6432.
+    # Under WOW64, Windows can report the native CPU in PROCESSOR_ARCHITEW6432.
     $architecture = $env:PROCESSOR_ARCHITEW6432
     if (-not $architecture) {
       $architecture = $env:PROCESSOR_ARCHITECTURE
     }
-    if ($architecture -ne 'AMD64') {
-      throw "Unsupported Windows architecture: $architecture. FFF publishes an x64 build."
+    $arch = switch ($architecture) {
+      'AMD64' { 'amd64' }
+      'ARM64' { 'arm64' }
+      default { throw "Unsupported Windows architecture: $architecture. FFF publishes x64 and ARM64 builds." }
     }
 
     $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
@@ -47,9 +49,9 @@ param([string]$LocalBinary)
     $manifest = Join-Path $workDir 'checksum.json'
     $status = Invoke-GitHubCurl --no-fail --location --max-filesize 262144 --output "$manifest" --write-out '%{http_code}' "$assetUrl/checksum.json"
     switch ($status) {
-      '200' { $asset = "fff_${tag}_windows_amd64.exe" }
+      '200' { $asset = "fff_${tag}_windows_$arch.exe" }
       '404' {
-        $asset = 'fff_windows_amd64.exe'
+        $asset = "fff_windows_$arch.exe"
         Invoke-GitHubCurl --location --max-filesize 262144 --output "$manifest" "$assetUrl/checksums.json"
       }
       default { throw "Could not download the release checksums (HTTP $status)." }
@@ -63,9 +65,9 @@ param([string]$LocalBinary)
         throw 'Unsupported release manifest schema or wrong release version.'
       }
       $entries = @($checksums.artifacts | Where-Object {
-        $_.os -ceq 'windows' -and $_.arch -ceq 'amd64' -and $_.type -ceq 'binary'
+        $_.os -ceq 'windows' -and $_.arch -ceq $arch -and $_.type -ceq 'binary'
       })
-      if ($entries.Count -ne 1) { throw 'Expected one Windows amd64 binary in the release manifest.' }
+      if ($entries.Count -ne 1) { throw "Expected one Windows $arch binary in the release manifest." }
       $entry = $entries[0]
       $url = $entry.url
       $prefix = "$assetUrl/"

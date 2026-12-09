@@ -1,6 +1,6 @@
 # Host setup and release validation
 
-The app and its AVRDUDE helper are built for Windows x64, macOS Intel and
+The app and its AVRDUDE helper are built for Windows x64 and ARM64, macOS Intel and
 Apple Silicon, and Linux amd64, ARM64 and ARMv7. The Windows MSI puts
 `fff` on the system PATH. The install scripts update the user's PATH.
 Raspberry Pi OS Lite is a Linux host configuration.
@@ -63,12 +63,12 @@ reports the interface-specific binding instructions if a signed package
 is unavailable. Run `fff setup --prepare-all` to stage available packages
 before attaching a device.
 
-The Windows release includes the [offline WinUSB helper](../windows/winusb-helper/README.md).
-The optional [FFF WinUSB INF](../windows/fff-winusb.inf) targets only RP2040
+The Windows releases include a native [offline WinUSB helper](../windows/winusb-helper/README.md).
+The optional [x64 FFF WinUSB INF](../windows/fff-winusb.inf) targets only RP2040
 Picoboot interface 1 and STM32 ROM DFU. To ship that fallback, submit the
 exact INF for a Windows-trusted catalog signature and provide its matching
 `fff-winusb.cat` as `FFF_WINUSB_CATALOG_BASE64` for the release or place it
-in `FFF_WINDOWS_DRIVER_DIR` for a local Windows build. A deployment
+in `FFF_WINDOWS_DRIVER_DIR` for a local x64 build. A deployment
 can also supply the exact INF with `--package winusb=PATH_TO_INF` and
 place the matching catalog beside it. Validate the package on a fresh
 Windows host with both BOOTSEL interfaces present before advertising

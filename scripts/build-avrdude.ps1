@@ -6,8 +6,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Target -ne 'x86_64-pc-windows-msvc') {
-  throw "Unsupported AVRDUDE build target: $Target"
+$platform = switch ($Target) {
+  'x86_64-pc-windows-msvc' { 'x64' }
+  'aarch64-pc-windows-msvc' { 'ARM64' }
+  default { throw "Unsupported AVRDUDE build target: $Target" }
 }
 
 $flex = (Get-Command win_flex.exe -ErrorAction SilentlyContinue)
@@ -16,7 +18,7 @@ $bison = (Get-Command win_bison.exe -ErrorAction SilentlyContinue)
 if (-not $bison) { $bison = Get-Command bison.exe }
 
 $cmakeArgs = @(
-  '-S', $SourceDir, '-B', $BuildDir, '-A', 'x64',
+  '-S', $SourceDir, '-B', $BuildDir, '-A', $platform,
   '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
   "-DFLEX_EXECUTABLE=$($flex.Source)", "-DBISON_EXECUTABLE=$($bison.Source)",
   '-DFORCE_DISABLE_PYTHON_SUPPORT=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_Git=ON',

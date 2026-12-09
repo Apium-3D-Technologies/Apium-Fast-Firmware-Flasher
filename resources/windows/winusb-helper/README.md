@@ -6,7 +6,8 @@ Helper source is GPL-3.0-only. See the accompanying libwdi license and source
 archive in the Windows release bundle under `licenses` and `sources`.
 Upstream: https://github.com/pbatard/libwdi/tree/9b23b82a2dd1cbffc16d46c212f92c6bf8c0c602
 
-Build with native MSVC x64, CMake 3.24+, Git and Python 3:
+Build with native MSVC x64 or ARM64, CMake 3.24+, Git and Python 3.
+Use `-A ARM64` on Windows ARM64:
 
 ```powershell
 cmake -S resources/windows/winusb-helper -B target/winusb-helper -A x64

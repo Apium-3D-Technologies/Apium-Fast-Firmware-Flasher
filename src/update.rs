@@ -152,7 +152,7 @@ pub(crate) fn run(check: bool) -> Result<Report> {
 fn release_platform() -> Result<(&'static str, &'static str)> {
     match (env::consts::OS, env::consts::ARCH) {
         (os @ ("windows" | "macos" | "linux"), "x86_64") => Ok((os, "amd64")),
-        (os @ ("macos" | "linux"), "aarch64") => Ok((os, "arm64")),
+        (os @ ("windows" | "macos" | "linux"), "aarch64") => Ok((os, "arm64")),
         ("linux", "arm") => Ok(("linux", "armv7")),
         (os, arch) => bail!("FFF does not publish updates for {os}/{arch}"),
     }

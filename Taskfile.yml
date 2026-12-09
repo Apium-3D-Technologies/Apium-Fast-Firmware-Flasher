@@ -55,13 +55,13 @@ tasks:
       - cargo xtask setup {{.CLI_ARGS}}
 
   build:
-    desc: Build FFF and replace each built executable in dist. Use --all for all six release targets.
+    desc: Build FFF and replace each built executable in dist. Use --all for every release target.
     cmds:
       - cargo update --workspace --offline
       - cargo xtask build {{default .CLI_ARGS .BUILD_ARGS}}
 
   build:all:
-    desc: Build all six release executables and copy them to dist
+    desc: Build all release executables and copy them to dist
     cmds:
       - task: build
         vars:

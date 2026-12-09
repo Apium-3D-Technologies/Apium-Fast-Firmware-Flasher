@@ -31,6 +31,7 @@ mod profile;
 
 const TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-unknown-linux-musl",
@@ -940,7 +941,12 @@ impl Workspace {
         }
         let archive = staging.join(&names.archive);
         if names.platform == "windows" {
-            self.build_windows_msi(&package, &archive, staging)?;
+            let wix_arch = if names.arch == "arm64" {
+                "arm64"
+            } else {
+                "x64"
+            };
+            self.build_windows_msi(&package, &archive, staging, wix_arch)?;
         } else if names.platform == "linux" {
             let compression = GzEncoder::new(File::create(&archive)?, Compression::default());
             let mut tar = tar::Builder::new(compression);
@@ -966,7 +972,13 @@ impl Workspace {
         Ok(binary)
     }
 
-    fn build_windows_msi(&self, payload: &Path, msi: &Path, staging: &Path) -> Result<()> {
+    fn build_windows_msi(
+        &self,
+        payload: &Path,
+        msi: &Path,
+        staging: &Path,
+        arch: &str,
+    ) -> Result<()> {
         let branding = self.root.join("resources/package/windows");
         let license = fs::read_to_string(self.root.join("LICENSE"))?;
         let mut rtf = String::from(r"{\rtf1\ansi{\fonttbl{\f0 Segoe UI;}}\f0\fs20 ");
@@ -986,7 +998,7 @@ impl Workspace {
 
         run(Command::new("wix")
             .current_dir(&self.root)
-            .args(["build", "-arch", "x64", "-ext", "WixToolset.UI.wixext"])
+            .args(["build", "-arch", arch, "-ext", "WixToolset.UI.wixext"])
             .arg("-d")
             .arg(format!("Version={VERSION}"))
             .arg("-d")
@@ -1809,12 +1821,12 @@ mod tests {
     #[test]
     fn build_selectors_cover_the_release_matrix() -> Result<()> {
         for (selector, expected) in [
-            ("windows", vec![TARGETS[0]]),
-            ("macos", vec![TARGETS[1], TARGETS[2]]),
-            ("linux", vec![TARGETS[3], TARGETS[4], TARGETS[5]]),
-            ("amd64", vec![TARGETS[0], TARGETS[1], TARGETS[3]]),
-            ("arm64", vec![TARGETS[2], TARGETS[4]]),
-            ("armv7", vec![TARGETS[5]]),
+            ("windows", vec![TARGETS[0], TARGETS[1]]),
+            ("macos", vec![TARGETS[2], TARGETS[3]]),
+            ("linux", vec![TARGETS[4], TARGETS[5], TARGETS[6]]),
+            ("amd64", vec![TARGETS[0], TARGETS[2], TARGETS[4]]),
+            ("arm64", vec![TARGETS[1], TARGETS[3], TARGETS[5]]),
+            ("armv7", vec![TARGETS[6]]),
         ] {
             assert_eq!(select_release_targets(selector)?, expected, "{selector}");
         }
@@ -1823,17 +1835,22 @@ mod tests {
             let selector = format!("{}-{}", names.platform, names.arch);
             assert_eq!(select_release_targets(&selector)?, [target]);
         }
-        assert!(select_release_targets("windows-arm64").is_err());
+        assert!(select_release_targets("windows-armv7").is_err());
         Ok(())
     }
 
     #[test]
-    fn release_names_match_all_six_targets() {
+    fn release_names_match_all_targets() {
         let expected = [
             (
                 "fff_windows_amd64.exe",
                 "fff_windows_amd64.exe",
                 "fff_windows_amd64.msi",
+            ),
+            (
+                "fff_windows_arm64.exe",
+                "fff_windows_arm64.exe",
+                "fff_windows_arm64.msi",
             ),
             (
                 "fff_macos_amd64.bin",
@@ -1903,6 +1920,8 @@ mod tests {
         let sources = [
             "windows_amd64.exe",
             "windows_amd64.msi",
+            "windows_arm64.exe",
+            "windows_arm64.msi",
             "macos_amd64.bin",
             "macos_amd64.app.zip",
             "macos_arm64.bin",
@@ -1927,9 +1946,9 @@ mod tests {
         assert_eq!(checksums.artifacts.len(), sources.len());
         assert_eq!(
             checksums
-                .select("windows", "amd64", release::MSI)?
+                .select("windows", "arm64", release::MSI)?
                 .filename(&base)?,
-            format!("fff_v{VERSION}_windows_amd64.msi")
+            format!("fff_v{VERSION}_windows_arm64.msi")
         );
         assert_eq!(
             checksums

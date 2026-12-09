@@ -12,4 +12,4 @@ sh build-avrdude.sh "$PWD/avrdude-8.3" "$PWD/build" "$PWD/out" aarch64-apple-dar
 
 Linux targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `armv7-unknown-linux-musleabihf`. Keep the executable `zig-*.sh` wrappers next to the build script.
 
-Windows x64 and macOS x64 bundles use upstream build recipes in the AVRDUDE source archive. Binary URLs are in `helpers.toml`.
+Windows x64, Windows ARM64, and macOS x64 bundles use upstream build recipes in the AVRDUDE source archive. Binary URLs are in `helpers.toml`.

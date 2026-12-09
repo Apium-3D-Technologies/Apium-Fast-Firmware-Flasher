@@ -1,7 +1,21 @@
-param([Parameter(Mandatory = $true)][string]$Msi)
+param(
+  [Parameter(Mandatory = $true)][string]$Msi,
+  [ValidateSet('x64', 'Arm64')][string]$ExpectedPlatform
+)
 
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
+if ($ExpectedPlatform) {
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $summary = $installer.SummaryInformation($package, 0)
+  # Summary property 7 is the MSI template, with the platform before the semicolon.
+  $template = $summary.Property(7)
+  if (($template -split ';', 2)[0] -ne $ExpectedPlatform) {
+    throw "Expected an MSI for $ExpectedPlatform, found template '$template'."
+  }
+  $summary = $null
+  $installer = $null
+}
 $installDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Apium Fast Firmware Flasher'
 $exe = Join-Path $installDir 'fff.exe'
 $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
