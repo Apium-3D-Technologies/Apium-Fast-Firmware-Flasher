@@ -916,13 +916,13 @@ impl Workspace {
             build_app(executable, &direct)?;
             direct.join("Contents/Resources")
         } else {
-            fs::copy(executable, &direct)?;
+            copy_executable(executable, &direct)?;
             let filename = if names.platform == "windows" {
                 fff_name(target)
             } else {
                 &names.binary
             };
-            fs::copy(executable, package.join(filename))?;
+            copy_executable(executable, &package.join(filename))?;
             package.clone()
         };
 
@@ -1276,10 +1276,13 @@ impl BundleNames {
             "macos" => release::MACOS_APP_ZIP,
             _ => release::TAR_GZ,
         };
-        [
-            (self.executable.as_str(), release::BINARY),
-            (self.archive.as_str(), archive_type),
-        ]
+        let binary = (self.executable.as_str(), release::BINARY);
+        let archive = (self.archive.as_str(), archive_type);
+        if self.platform == "windows" {
+            [binary, archive]
+        } else {
+            [archive, binary]
+        }
         .into_iter()
         .map(move |(source, package_type)| {
             let extension = &source[self.base.len()..];
@@ -1295,7 +1298,7 @@ fn build_app(executable: &Path, bundle: &Path) -> Result<()> {
     let resources = contents.join("Resources");
     fs::create_dir_all(&macos)?;
     fs::create_dir_all(&resources)?;
-    fs::copy(executable, macos.join(NAME))?;
+    copy_executable(executable, &macos.join(NAME))?;
     fs::write(
         resources.join("fff.icns"),
         include_bytes!("../../resources/package/fff.icns"),
@@ -1408,8 +1411,14 @@ fn prepare_release(dist: &Path, download_base: &str) -> Result<release::ReleaseM
         for (source, package_type, name) in bundle.release_downloads() {
             let source = dist.join(source);
             let destination = out.join(&name);
-            fs::copy(&source, &destination)
-                .with_context(|| format!("Staging release download {}", source.display()))?;
+            let copied = if package_type == release::BINARY {
+                copy_executable(&source, &destination)
+            } else {
+                fs::copy(&source, &destination)
+                    .map(|_| ())
+                    .map_err(Into::into)
+            };
+            copied.with_context(|| format!("Staging release download {}", source.display()))?;
             artifacts.push(release::Artifact {
                 os: bundle.platform.to_owned(),
                 arch: bundle.arch.to_owned(),
@@ -1445,6 +1454,7 @@ fn write_checksum_manifest(
 
 fn print_release_notes(manifest: &release::ReleaseManifest, download_url: &str) {
     println!("## Downloads\n");
+    println!("On macOS and Linux, extract the archive to preserve executable permissions.\n");
     println!("| Architecture | windows | macos | linux |");
     println!("| --- | --- | --- | --- |");
     for arch in ["amd64", "arm64", "armv7"] {
@@ -1483,6 +1493,13 @@ fn print_release_notes(manifest: &release::ReleaseManifest, download_url: &str) 
 fn copy_executable(source: &Path, destination: &Path) -> Result<()> {
     let staged = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
     fs::copy(source, staged.path())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+    }
     staged.persist(destination)?;
     Ok(())
 }
@@ -1884,6 +1901,15 @@ mod tests {
             assert_eq!(names.executable, executable);
             assert_eq!(names.binary, binary);
             assert_eq!(names.archive, archive);
+            let first_download = names.release_downloads().next().unwrap().0;
+            assert_eq!(
+                first_download,
+                if names.platform == "windows" {
+                    executable
+                } else {
+                    archive
+                }
+            );
         }
     }
 
@@ -1899,19 +1925,53 @@ mod tests {
         let out = workspace.root.join("dist");
         fs::create_dir(&workspace.work)?;
         fs::create_dir(&out)?;
-        let name = BundleNames::new(TARGETS[0]).executable;
+        let name = BundleNames::new(if cfg!(unix) { TARGETS[4] } else { TARGETS[0] }).executable;
         let destination = out.join(&name);
         let source = workspace.work.join(&name);
         fs::write(&destination, b"older and longer executable")?;
         write_checksums(&out)?;
         fs::write(&source, b"new executable")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o644))?;
+        }
 
         workspace.publish_executable(&source)?;
 
         assert_eq!(fs::read(&destination)?, b"new executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&destination)?.permissions().mode() & 0o777,
+                0o755
+            );
+        }
         let checksums: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(out.join("checksums.json"))?)?;
         assert_eq!(checksums[&name], sha(&source)?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_archive_keeps_its_binary_executable() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("fff.bin");
+        let package = root.path().join("package");
+        let bundle = package.join("fff.app");
+        fs::write(&source, b"FFF binary")?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o644))?;
+        build_app(&source, &bundle)?;
+
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile()?);
+        zip_files(&mut zip, &package, &package)?;
+        let mut archive = zip::ZipArchive::new(zip.finish()?)?;
+        let binary = archive.by_name("fff.app/Contents/MacOS/fff")?;
+        assert_eq!(binary.unix_mode().unwrap() & 0o777, 0o755);
         Ok(())
     }
 
@@ -1966,7 +2026,13 @@ mod tests {
                 .find(|asset| asset.filename(&base).ok() == Some(&name))
                 .context("Missing test artifact")?;
             assert_eq!(artifact.sha256, source_hash);
-            artifact.verify(&release.join(name))?;
+            let staged = release.join(name);
+            artifact.verify(&staged)?;
+            #[cfg(unix)]
+            if source.ends_with(".bin") {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(staged.metadata()?.permissions().mode() & 0o777, 0o755);
+            }
         }
 
         fs::remove_file(dist.path().join("fff_macos_arm64.bin"))?;
