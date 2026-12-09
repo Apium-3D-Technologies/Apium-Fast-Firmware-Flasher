@@ -171,6 +171,11 @@ tasks:
     cmds:
       - cargo xtask bundle {{.CLI_ARGS}}
 
+  release:
+    desc: Build and test FFF, then bump, tag, and push a release
+    cmds:
+      - '{{if eq OS "windows"}}python{{else}}python3{{end}} scripts/release.py'
+
   dev:
     desc: Build and run the development CLI. Forward FFF commands after --.
     summary: |

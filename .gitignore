@@ -57,6 +57,7 @@
 !scripts/*.sh
 !scripts/*.ps1
 !scripts/generate_showcase.py
+!scripts/release.py
 !scripts/showcase.rs
 
 # Embedded runtime and package resources

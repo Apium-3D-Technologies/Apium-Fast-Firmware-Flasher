@@ -12,9 +12,13 @@ with the user's normal permissions after setup.
 
 ## Publishing a GitHub release
 
-Push a new tag in the form `vX.Y.Z` to GitHub. The tagged commit's
-`Cargo.toml` must have version `X.Y.Z`. After the builds and smoke tests
-pass, GitHub Actions publishes `fff - vX.Y.Z`
+Run `task release` from a clean Git branch with Python 3.11 or newer.
+It builds `fff` and runs the tests with the checked-in lockfile, then prompts
+for a newer version. It updates `Cargo.toml` and `Cargo.lock` together,
+creates the version commit and annotated `vX.Y.Z` tag, and pushes the current
+branch and tag to the configured `origin` push destinations.
+
+After the builds and smoke tests pass, GitHub Actions publishes `fff - vX.Y.Z`
 with binaries and archives named `fff_vX.Y.Z_<os>_<arch>.<ext>`.
 
 Before pushing the first release tag, enable **Release immutability**
