@@ -17,6 +17,7 @@ Run `fff` in a terminal to open the interactive interface, or choose a command b
 | [`fff help`](help.md) | Show command syntax and options. |
 | [`fff version`](version.md) | Print the installed version. |
 | [`fff guide`](guide.md) | Read a built-in reference topic. |
+| [`fff wsl-bridge`](wsl-bridge.md) | Forward USB devices from Windows to WSL 2. |
 
 ## Find and inspect devices
 
@@ -70,10 +71,10 @@ Use the global `--kill-process` flag (alias `--kp`) to authorize termination wit
 
 Replace `<board>`, `<port>`, and similar placeholders with your own values. Square brackets in argument tables indicate optional arguments. Quote a file path that contains spaces.
 
-Use one of `--device`, `--port`, and `--alias` where supported. Select the physical device with an ID or port from `fff list`. Use `--board` to specify the board profile when FFF needs one.
+Use one of `--device`, `--port`, and `--alias` where supported. Select the physical device with an ID or port from `fff list`. Use `--board` to specify the board profile when FFF needs one. Run `fff help <command>` for the full option list and aliases.
 
-Use `--json` for compact JSON and `--json-pretty` for indented JSON with syntax highlighting in a color terminal. Redirected output stays valid JSON. For example, run `fff list --json-pretty` to inspect the device list.
+Where supported, use `--json` for compact JSON and `--json-pretty` for indented JSON with syntax highlighting in a color terminal. Redirected output stays valid JSON. Run `fff list --json-pretty` to inspect the device list. The [version](version.md), [serial monitor](monitor.md), and [WSL bridge](wsl-bridge.md) pages describe their output formats.
 
 ## Protocol values
 
-`--protocol` accepts `avr109`, `avr-programmer`, `swd`, `jtag`, `stk500v1`, `stk500v2`, `jtag2updi`, `stm32-dfu`, `arduino-dfu`, `stm32-uart`, `sam-ba`, `esp`, `uf2`, and `picoboot`. The available transports depend on the command, board, and connection.
+`--protocol` accepts `avr109`, `avr-programmer`, `swd`, `jtag`, `stk500v1`, `stk500v2`, `jtag2updi`, `stm32-dfu`, `arduino-dfu`, `stm32-uart`, `sam-ba`, `bossac`, `esp`, `uf2`, and `picoboot`. The available transports depend on the command, board, and connection.

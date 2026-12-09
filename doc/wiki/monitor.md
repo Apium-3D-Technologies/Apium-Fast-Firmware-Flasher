@@ -34,7 +34,7 @@ Open a serial stream. FFF tries common baud rates first unless you set a fixed r
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
 | `--log` | Log file path | `--log session.log` | Append received data to a file. |
 | `--timeout` | Positive integer (ms) | `--timeout 5000` | Limit the session. Exit 124 if the connection never opens at a fixed or detected baud rate. |
-| `--json` | — | `--json` | The serial stream rejects this flag. Use `--log` to capture data. |
+| `--json`, `--json-pretty` | — | — | Unsupported for a live serial stream. Use `--log` to capture data. |
 | `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
 | `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run receive-only. The session defaults to a 30000 ms timeout. |
