@@ -43,6 +43,9 @@ foreach ($withShortcut in @($false, $true)) {
     if (-not (Test-Path -LiteralPath (Join-Path $installDir 'licenses/libwdi.txt') -PathType Leaf)) {
       throw 'The installed package is missing the WinUSB license.'
     }
+    if ([IO.File]::ReadAllText((Join-Path $installDir 'fff-installation-msi')) -cne "msi-v1`n") {
+      throw 'The installed package is missing its FFF update marker.'
+    }
 
     if ((Test-Path -LiteralPath $shortcut -PathType Leaf) -ne $withShortcut) {
       throw 'The desktop shortcut did not match the selected features.'

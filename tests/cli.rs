@@ -514,6 +514,7 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
         #[cfg(windows)]
         vec!["help", "wsl-bridge"],
         vec!["version", "--help"],
+        vec!["update", "--help"],
     ] {
         let output = Command::new(app)
             .args(&args)
@@ -555,7 +556,7 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
             assert_eq!(
                 groups,
                 [
-                    vec!["setup", "help", "version"],
+                    vec!["setup", "help", "version", "update"],
                     vec![
                         "list",
                         "detect",

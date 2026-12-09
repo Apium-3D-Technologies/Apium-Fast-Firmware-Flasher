@@ -982,6 +982,7 @@ impl Workspace {
         rtf.push('}');
         let license_rtf = staging.join("license.rtf");
         fs::write(&license_rtf, rtf)?;
+        fs::write(payload.join("fff-installation-msi"), "msi-v1\n")?;
 
         run(Command::new("wix")
             .current_dir(&self.root)

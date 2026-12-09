@@ -355,6 +355,13 @@ enum Command {
     /// Print the installed FFF version (same as --version).
     #[command(display_order = 2)]
     Version,
+    /// Update FFF from the latest stable GitHub release.
+    #[command(display_order = 3)]
+    Update {
+        /// Check for an update without changing the installation.
+        #[arg(long)]
+        check: bool,
+    },
     #[command(name = "__helper-smoke-test", hide = true)]
     HelperSmokeTest,
 }
@@ -407,6 +414,7 @@ impl Command {
             Self::Alias { .. } => "Managing device aliases",
             Self::Guide { .. } => "Reading guide",
             Self::Version => "Reading version",
+            Self::Update { .. } => "Checking for an FFF update",
             Self::HelperSmokeTest => "Checking embedded AVRDUDE",
         }
     }
@@ -1250,6 +1258,10 @@ fn dispatch(
                 format!("{NAME} {VERSION}")
             };
             Ok(Output::new(Value::Null, text))
+        }
+        Command::Update { check } => {
+            let report = crate::update::run(check).map_err(|error| Error::from_anyhow(1, error))?;
+            Ok(Output::new(&report, &report.message))
         }
         Command::Info(args) => info_command(args, options, progress),
         Command::Detect {

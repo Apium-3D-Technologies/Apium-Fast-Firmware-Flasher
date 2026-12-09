@@ -79,6 +79,7 @@
 !resources/windows/
 !resources/windows/fff-winusb.inf
 !resources/windows/setup-bind.ps1
+!resources/windows/update-fff.ps1
 !resources/windows/wsl-bridge-session.ps1
 !doc/resource/
 !doc/resource/apium_logo.png

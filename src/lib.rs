@@ -12,6 +12,7 @@ pub mod manpages;
 pub mod release_manifest;
 mod setup;
 pub mod tui;
+mod update;
 mod usb_name;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
