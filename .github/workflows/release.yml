@@ -275,7 +275,8 @@ jobs:
           security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
           app="dist/$FFF_ARTIFACT.app"
-          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$app"
+          codesign --force --options runtime --timestamp --keychain "$keychain" \
+            --entitlements resources/package/macos-entitlements.plist --sign "$MACOS_SIGNING_IDENTITY" "$app"
           notarization_zip="$RUNNER_TEMP/$FFF_ARTIFACT.notary.zip"
           ditto -c -k --keepParent "$app" "$notarization_zip"
           xcrun notarytool submit "$notarization_zip" --key "$notary_key" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER" --wait
@@ -286,9 +287,10 @@ jobs:
       - name: Verify signature and run native smoke test
         run: |
           app="dist/$FFF_ARTIFACT.app"
+          test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = fff
           codesign --verify --strict "$app"
           cargo xtask smoke --target "$FFF_TARGET" "$app/Contents/MacOS/fff"
-          cp "$app/Contents/MacOS/fff" "dist/$FFF_ARTIFACT.bin"
+          install -m 755 "$app/Contents/MacOS/fff" "dist/$FFF_ARTIFACT.bin"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.FFF_ARTIFACT }}

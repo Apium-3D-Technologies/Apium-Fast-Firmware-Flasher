@@ -65,6 +65,7 @@
 !resources/package/
 !resources/package/*.md
 !resources/package/fff.icns
+!resources/package/macos-entitlements.plist
 !resources/package/windows/
 !resources/package/windows/*.bmp
 !resources/package/windows/fff.ico

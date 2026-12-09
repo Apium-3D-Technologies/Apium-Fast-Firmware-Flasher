@@ -19,6 +19,11 @@ task build
 task bundle
 ```
 
+`task bundle` puts the standalone `.bin`, the `.app` bundle, and its `.app.zip`
+archive in `dist`. Releases include the `.bin` and `.app.zip` for Intel and
+Apple Silicon. Extract the ZIP and open the app in Finder to start FFF in a
+Terminal window. Allow Terminal automation if macOS asks for permission.
+
 
 > **Cross-build for Intel macOS**
 > ```sh

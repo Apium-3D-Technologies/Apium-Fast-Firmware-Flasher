@@ -961,6 +961,10 @@ impl Workspace {
         let _dist_lock = dist_lock(&self.work)?;
         let binary = out.join(&names.binary);
         if names.platform == "macos" {
+            copy_executable(
+                &direct.join("Contents/MacOS").join(NAME),
+                &out.join(&names.executable),
+            )?;
             replace_directory(&direct, &binary, staging)?;
         } else {
             fs::rename(&direct, &binary)?;
@@ -1263,10 +1267,7 @@ impl BundleNames {
     }
 
     fn downloads(&self) -> impl Iterator<Item = &str> {
-        (self.platform != "macos")
-            .then_some(self.binary.as_str())
-            .into_iter()
-            .chain([self.archive.as_str()])
+        [self.executable.as_str(), self.archive.as_str()].into_iter()
     }
 
     fn release_downloads(&self) -> impl Iterator<Item = (&str, &str, String)> {
