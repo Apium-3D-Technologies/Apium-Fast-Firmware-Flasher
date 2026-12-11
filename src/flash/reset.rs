@@ -15,6 +15,7 @@ enum Method {
     Esp,
     Probe,
     SamBootloader,
+    SamKlipperReset,
     Bossac,
     AvrProgrammer,
     Caterina,
@@ -25,8 +26,11 @@ enum Method {
 
 impl Method {
     fn releases_serial_port(&self) -> bool {
-        // Klipper's BOOTSEL path already releases the port before its serial touch.
-        !matches!(self, Self::Probe | Self::Picoboot | Self::PicoKlipperReset)
+        // The Klipper paths release the port before requesting ROM entry.
+        !matches!(
+            self,
+            Self::Probe | Self::Picoboot | Self::PicoKlipperReset | Self::SamKlipperReset
+        )
     }
 
     fn uses_ssr_serial_bootsel(&self, target: &Device) -> bool {
@@ -64,6 +68,9 @@ fn method(board: &Board, target: &Device) -> Result<Method> {
     }
     if target.can_klipper_bootsel(board) {
         return Ok(Method::PicoKlipperReset);
+    }
+    if board.reset == Reset::DueNative && crate::detection::klipper_due_native(target) {
+        return Ok(Method::SamKlipperReset);
     }
     if board.protocol == Protocol::AvrProgrammer
         && target.programmer().is_some_and(|p| {
@@ -177,6 +184,7 @@ pub(super) fn execute_locked(board: &Board, target: &Device, job: &mut Job<'_>) 
             super::pico::reset(&boot)
         }
         Method::SamBootloader => super::sam::reset(target),
+        Method::SamKlipperReset => super::sam::klipper::reset(target, job),
         Method::Caterina => super::avr::reset_caterina(board, target),
         Method::Esp => super::esp::reset(target),
         Method::Dtr => {
@@ -233,6 +241,37 @@ mod tests {
         assert!(method(native, &device).is_err());
         device.boot_protocol = Some(Protocol::SamBa);
         assert_eq!(method(native, &device).unwrap(), Method::SamBootloader);
+    }
+
+    #[test]
+    fn native_due_reset_requires_a_recognized_running_klipper_endpoint() -> Result<()> {
+        let native = crate::boards::get("arduino-due-native")?;
+        let device = Device {
+            vid: Some(0x1d50),
+            pid: Some(0x614e),
+            name: "P400_Printhead_Motherboard_sam3x8e".into(),
+            usb_manufacturer: Some("Klipper".into()),
+            location: Some("usb:003:1.1".into()),
+            ..target(native)
+        };
+        assert_eq!(method(native, &device)?, Method::SamKlipperReset);
+        assert!(
+            crate::detection::availability(&device, crate::detection::Operation::Reset).is_ok()
+        );
+
+        for unsupported in [
+            Device {
+                usb_manufacturer: Some("Arduino".into()),
+                ..device.clone()
+            },
+            Device {
+                location: None,
+                ..device.clone()
+            },
+        ] {
+            assert!(method(native, &unsupported).is_err());
+        }
+        Ok(())
     }
 
     #[test]

@@ -39,7 +39,7 @@ fff reset --alias workbench
 
 ## Notes
 
-Use the Programming Port to reset a running Arduino Due.
+FFF can reset a running Arduino Due through the Programming Port or through Native USB when it detects Klipper on a SAM3X8E. For Native USB with Klipper, FFF uses SAM-BA to restart the installed firmware without erasing flash and waits for Klipper to reconnect. For other firmware on Native USB, use the Programming Port or the RESET button.
 
 For supported native USB Klipper on RP2040/RP2350, FFF requests [BOOTSEL](bootloader.md#pico-bootsel) over USB serial and restarts the installed firmware through Picoboot. Firmware with a Pico SDK reset interface can restart the application directly. If the direct request stalls, FFF tries BOOTSEL on the same USB connection and restarts the installed firmware from there.
 

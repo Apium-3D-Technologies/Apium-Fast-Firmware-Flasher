@@ -66,6 +66,12 @@ pub(in crate::flash) fn inspect(target: &Device, job: &mut Job<'_>) -> Result<u3
     Ok(chip)
 }
 
+pub(in crate::flash) fn reset(target: &Device, job: &mut Job<'_>) -> Result<()> {
+    with_rom(target, job, |_, _, _| Ok(()))?;
+    wait_for_application(target, &target.name)?;
+    Ok(())
+}
+
 fn wait_for_application(target: &Device, product: &str) -> Result<Device> {
     let deadline = Instant::now() + BOOT_TIMEOUT;
     while Instant::now() < deadline {
