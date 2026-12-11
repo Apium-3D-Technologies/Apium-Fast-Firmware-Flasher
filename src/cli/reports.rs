@@ -28,6 +28,16 @@ pub(super) enum DeviceTable {
     Detect,
 }
 
+pub(super) fn stdout_columns() -> Option<usize> {
+    if io::stdout().is_terminal() {
+        crossterm::terminal::size()
+            .ok()
+            .map(|(columns, _)| usize::from(columns))
+    } else {
+        None
+    }
+}
+
 pub(super) fn devices(
     devices: &[&Device],
     aliases: &Aliases,
@@ -35,6 +45,7 @@ pub(super) fn devices(
     layout: DeviceTable,
     rich: bool,
     usage: &PortUsageMap<'_>,
+    columns: Option<usize>,
 ) -> String {
     if devices.is_empty() {
         return "No firmware targets detected.".into();
@@ -95,6 +106,7 @@ pub(super) fn devices(
             rows.map(|(_, id, name, endpoint, _)| [id, name, endpoint])
                 .collect(),
             rich,
+            columns,
         ),
         DeviceTable::Verbose if separate_tty => styled_table(
             [
@@ -117,6 +129,7 @@ pub(super) fn devices(
             })
             .collect(),
             rich,
+            columns,
         ),
         DeviceTable::Verbose => styled_table(
             [
@@ -137,12 +150,14 @@ pub(super) fn devices(
             })
             .collect(),
             rich,
+            columns,
         ),
         DeviceTable::Detect => styled_table(
             DEVICE_COLUMNS,
             rows.map(|(device, id, name, endpoint, _)| [id, name, endpoint, profile(device)])
                 .collect(),
             rich,
+            columns,
         ),
     };
     for device in devices {
@@ -343,10 +358,19 @@ pub(super) fn table<const COLUMNS: usize>(
     headers: [&str; COLUMNS],
     rows: Vec<[String; COLUMNS]>,
 ) -> String {
+    table_with_width(headers, rows, stdout_columns())
+}
+
+fn table_with_width<const COLUMNS: usize>(
+    headers: [&str; COLUMNS],
+    rows: Vec<[String; COLUMNS]>,
+    columns: Option<usize>,
+) -> String {
     styled_table(
         headers,
         rows.into_iter().map(|row| row.map(Cell::from)).collect(),
         terminal::rich_output(false),
+        columns,
     )
 }
 
@@ -354,6 +378,7 @@ fn styled_table<const COLUMNS: usize>(
     headers: [&str; COLUMNS],
     rows: Vec<[Cell; COLUMNS]>,
     rich: bool,
+    columns: Option<usize>,
 ) -> String {
     let minimum = headers.map(width);
     let mut widths: [usize; COLUMNS] = std::array::from_fn(|column| {
@@ -361,10 +386,8 @@ fn styled_table<const COLUMNS: usize>(
             .flat_map(|row| row[column].text.split('\n').map(width))
             .fold(minimum[column], usize::max)
     });
-    if io::stdout().is_terminal()
-        && let Ok((columns, _)) = crossterm::terminal::size()
-    {
-        let available = usize::from(columns).saturating_sub(COLUMNS * 3 + 2);
+    if let Some(columns) = columns {
+        let available = columns.saturating_sub(COLUMNS * 3 + 2);
         while widths.iter().sum::<usize>() > available {
             let Some(column) = (0..COLUMNS)
                 .filter(|&i| widths[i] > minimum[i])
@@ -533,11 +556,19 @@ pub(super) fn identity(
 }
 
 pub(super) fn fields<L: AsRef<str>, V: AsRef<str>>(title: &str, rows: &[(L, V)]) -> String {
+    fields_with_width(title, rows, stdout_columns())
+}
+
+fn fields_with_width<L: AsRef<str>, V: AsRef<str>>(
+    title: &str,
+    rows: &[(L, V)],
+    columns: Option<usize>,
+) -> String {
     let rows = rows
         .iter()
         .map(|(label, value)| [label.as_ref().to_owned(), value.as_ref().to_owned()])
         .collect();
-    table(["Field", title], rows)
+    table_with_width(["Field", title], rows, columns)
 }
 
 pub(super) fn panel(text: &str) -> String {
@@ -555,15 +586,24 @@ pub(super) fn panel(text: &str) -> String {
 }
 
 fn notes<'a>(text: &mut String, title: &str, lines: impl Iterator<Item = &'a str>) {
+    notes_with_width(text, title, lines, stdout_columns());
+}
+
+fn notes_with_width<'a>(
+    text: &mut String,
+    title: &str,
+    lines: impl Iterator<Item = &'a str>,
+    columns: Option<usize>,
+) {
     let rows: Vec<_> = lines.map(|line| [line.to_owned()]).collect();
     if !rows.is_empty() {
-        let _ = write!(text, "\n\n{}", table([title], rows));
+        let _ = write!(text, "\n\n{}", table_with_width([title], rows, columns));
     }
 }
 
-pub(crate) fn info(report: &Report) -> String {
+pub(crate) fn info(report: &Report, columns: Option<usize>) -> String {
     let connection: Vec<_> = report.connection_fields().collect();
-    let mut text = fields("Connection", &connection);
+    let mut text = fields_with_width("Connection", &connection, columns);
     let readings: Vec<_> = report
         .readings()
         .map(|(key, reading)| {
@@ -577,9 +617,14 @@ pub(crate) fn info(report: &Report) -> String {
         })
         .collect();
     text.push_str("\n\n");
-    text.push_str(&fields("Chip readings", &readings));
-    notes(&mut text, "Notes", report.notices());
-    notes(&mut text, "Restart", report.restart_hint().into_iter());
+    text.push_str(&fields_with_width("Chip readings", &readings, columns));
+    notes_with_width(&mut text, "Notes", report.notices(), columns);
+    notes_with_width(
+        &mut text,
+        "Restart",
+        report.restart_hint().into_iter(),
+        columns,
+    );
     text
 }
 
@@ -737,6 +782,14 @@ mod tests {
             [(0, "Isolate"), (8, "the loads")]
         );
         assert_eq!(wrap_cell("serial:COM30", 8), [(0, "serial:C"), (8, "OM30")]);
+        let text = styled_table(
+            ["Endpoint"],
+            vec![["serial:COM30".to_owned().into()]],
+            false,
+            Some(13),
+        );
+        assert!(text.contains("│ serial:C │\n│ OM30     │"));
+        assert!(text.lines().all(|line| width(line) < 13));
     }
 
     #[test]
@@ -750,7 +803,8 @@ mod tests {
                     concise,
                     DeviceTable::List,
                     false,
-                    &PortUsageMap::new()
+                    &PortUsageMap::new(),
+                    None,
                 ),
                 "No firmware targets detected."
             );
@@ -783,6 +837,7 @@ mod tests {
             DeviceTable::List,
             false,
             &PortUsageMap::new(),
+            None,
         );
         let cells = |line: usize| {
             text.lines()
@@ -816,7 +871,8 @@ mod tests {
                 false,
                 DeviceTable::List,
                 false,
-                &PortUsageMap::new()
+                &PortUsageMap::new(),
+                None,
             )
             .matches(serial_id)
             .count(),
@@ -830,7 +886,8 @@ mod tests {
                 true,
                 DeviceTable::List,
                 false,
-                &PortUsageMap::new()
+                &PortUsageMap::new(),
+                None,
             ),
             "usb:001:1.2\t-\t/dev/ttyACM0"
         );
@@ -853,6 +910,7 @@ mod tests {
             DeviceTable::Verbose,
             false,
             &PortUsageMap::new(),
+            None,
         );
         let columns: Vec<_> = text
             .lines()
@@ -924,6 +982,7 @@ mod tests {
             DeviceTable::Verbose,
             false,
             &owners,
+            None,
         );
         assert!(partial.contains("python (PID 19"));
         assert_eq!(
@@ -954,7 +1013,7 @@ mod tests {
             let index = device.ports.iter().position(|port| port == path).unwrap();
             endpoint_style(&device, path, usage[index])
         });
-        let text = styled_table(["Endpoint"], vec![[cell]], true);
+        let text = styled_table(["Endpoint"], vec![[cell]], true, None);
         assert!(text.contains("\x1b[33mCOM30\x1b[0m, \x1b[32mCOM31\x1b[0m"));
         assert!(text.contains("\x1b[31mCOM32\x1b[0m, COM33"));
         let plain = clap::builder::StyledStr::from(text).to_string();
@@ -981,6 +1040,7 @@ mod tests {
                 ["Second".to_owned().into(), "USB0".to_owned().into()],
             ],
             true,
+            None,
         );
         let lines: Vec<_> = text.lines().collect();
         let device_rule = "─".repeat(11);
@@ -1016,6 +1076,7 @@ mod tests {
             DeviceTable::Detect,
             false,
             &PortUsageMap::new(),
+            None,
         ))
         .to_string();
         let cells = |line: &str| {
@@ -1054,7 +1115,8 @@ mod tests {
                 true,
                 DeviceTable::Detect,
                 false,
-                &PortUsageMap::new()
+                &PortUsageMap::new(),
+                None,
             ),
             "serial:COM30\tarduino-mega-2560\tCOM30\nexplicit:COM31\t-\tCOM31"
         );

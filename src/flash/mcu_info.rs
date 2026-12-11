@@ -620,7 +620,7 @@ mod tests {
         assert_eq!(json["usb_bridge_serial_number"], "bridge123");
         assert_eq!(json["readings"]["serial_number"]["status"], "unavailable");
         assert!(report.text().contains("USB-Bridge s/n: bridge123"));
-        let terminal = crate::cli::reports::info(&report);
+        let terminal = crate::cli::reports::info(&report, None);
         let (connection, readings) = terminal.split_once("Chip readings").unwrap();
         assert!(connection.contains("USB-Bridge s/n") && connection.contains("bridge123"));
         assert!(!readings.contains("bridge123"));
@@ -660,7 +660,7 @@ mod tests {
             serde_json::json!({"status": "unavailable", "reason": "Readout is restricted"})
         );
         assert!(report.text().contains("differs from the selected profile"));
-        let terminal = crate::cli::reports::info(&report);
+        let terminal = crate::cli::reports::info(&report, None);
         assert!(terminal.starts_with('╭'));
         let rendered = clap::builder::StyledStr::from(terminal).to_string();
         assert!(rendered.contains("Connection") && rendered.contains("Chip readings"));

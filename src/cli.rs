@@ -1338,7 +1338,15 @@ fn dispatch(
                 &devices,
                 options.json.is_some() || !concise && (verbose || rich),
             );
-            let text = reports::devices(&devices, &aliases, concise, layout, rich, &usage);
+            let text = reports::devices(
+                &devices,
+                &aliases,
+                concise,
+                layout,
+                rich,
+                &usage,
+                reports::stdout_columns(),
+            );
             let entries: Vec<_> = if options.json.is_some() {
                 devices
                     .iter()
@@ -1392,6 +1400,7 @@ fn dispatch(
                 reports::DeviceTable::Detect,
                 rich,
                 &usage,
+                reports::stdout_columns(),
             );
             let data = if options.json.is_some() {
                 device_json(&device, &aliases, &usage)
@@ -1797,7 +1806,7 @@ fn info_command(
     let text = if options.concise {
         reports::info_concise(&result)
     } else {
-        reports::info(&result)
+        reports::info(&result, reports::stdout_columns())
     };
     Ok(Output::new(result, text))
 }

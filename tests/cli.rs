@@ -703,10 +703,10 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
         (&["--", "list", "--v"][..], &verbose[..]),
     ] {
         let list = run(args);
-        if list.trim() == "No firmware targets detected." {
+        if list.lines().next() == Some("No firmware targets detected.") {
             continue;
         }
-        assert!(list.starts_with('╭'));
+        assert!(list.starts_with('╭'), "{args:?}\n{list}");
         let header = list.lines().nth(1).unwrap();
         assert_eq!(
             header
