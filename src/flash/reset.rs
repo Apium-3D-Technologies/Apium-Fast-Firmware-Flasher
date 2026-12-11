@@ -23,6 +23,19 @@ enum Method {
     PicoKlipperReset,
 }
 
+impl Method {
+    fn releases_serial_port(&self) -> bool {
+        // Klipper's BOOTSEL path already releases the port before its serial touch.
+        !matches!(self, Self::Probe | Self::Picoboot | Self::PicoKlipperReset)
+    }
+
+    fn uses_ssr_serial_bootsel(&self, target: &Device) -> bool {
+        *self == Self::PicoUsbReset
+            && crate::detection::is_pico_ssr_control(target)
+            && target.serial_path().is_ok()
+    }
+}
+
 fn method(board: &Board, target: &Device) -> Result<Method> {
     if target.id.starts_with("probe:") && board.supports(Protocol::Swd) {
         if let Some(issue) = target.protocol_access_issue(Protocol::Swd) {
@@ -140,21 +153,26 @@ pub(super) fn execute_locked(board: &Board, target: &Device, job: &mut Job<'_>) 
     } else {
         target.revalidate(&devices::scan()?)?
     };
-    if !matches!(
-        method,
-        Method::Probe | Method::Picoboot | Method::PicoUsbReset | Method::PicoKlipperReset
-    ) {
+    if method.releases_serial_port() {
         crate::access::release_port(target)?;
     }
+    job.check()?;
     match method {
         Method::Bossac => super::bossac::reset(board, target),
         Method::AvrProgrammer => unreachable!(),
         Method::Probe => super::probe::reset(board, target),
         Method::Picoboot => super::pico::reset(target),
-        Method::PicoUsbReset => super::pico::request_flash_boot(target),
-        Method::PicoKlipperReset => {
-            let boot =
-                super::pico::enter_bootsel(target, board, false, Duration::from_secs(30), job)?;
+        Method::PicoUsbReset | Method::PicoKlipperReset => {
+            if method == Method::PicoUsbReset && super::pico::try_request_flash_boot(target)? {
+                return Ok(());
+            }
+            let timeout = Duration::from_secs(30);
+            let boot = if method.uses_ssr_serial_bootsel(target) {
+                super::pico::enter_bootsel_over_serial(target, board, timeout, job)?
+            } else {
+                super::pico::enter_bootsel(target, board, false, timeout, job)?
+            };
+            job.check()?;
             job.emit(Stage::Restarting, "Restarting the installed firmware", None);
             super::pico::reset(&boot)
         }
@@ -228,5 +246,40 @@ mod tests {
         assert!(method(uno, &target(esp)).is_err());
         let pico = crate::boards::get("pico").unwrap();
         assert!(method(pico, &target(pico)).is_err());
+    }
+
+    #[test]
+    fn ssr_pico_usb_reset_releases_the_selected_serial_port() -> Result<()> {
+        let pico = crate::boards::get("pico")?;
+        let mut device = Device {
+            vid: Some(0x2e8a),
+            pid: Some(0x000a),
+            name: "Pico SSR Control".into(),
+            ports: vec!["/dev/ttyACM5".into()],
+            pico_reset_interface: Some(2),
+            location: Some("usb:001:1.2.1.4".into()),
+            ..Device::default()
+        };
+        assert_eq!(
+            crate::detection::pico_rom_profile(&device).map(|b| b.id.as_str()),
+            Some("pico")
+        );
+        let requested_reset = method(pico, &device)?;
+        assert_eq!(requested_reset, Method::PicoUsbReset);
+        assert!(requested_reset.releases_serial_port());
+        assert!(requested_reset.uses_ssr_serial_bootsel(&device));
+        device.ports.push("/dev/ttyACM6".into());
+        assert!(!requested_reset.uses_ssr_serial_bootsel(&device));
+        device.ports.pop();
+        device.name = "Other Pico firmware".into();
+        assert!(!requested_reset.uses_ssr_serial_bootsel(&device));
+
+        device.boot_protocol = Some(Protocol::Uf2);
+        device.pid = Some(0x0003);
+        device.board_candidates.push(pico.id.clone());
+        let rom_reset = method(pico, &device)?;
+        assert_eq!(rom_reset, Method::Picoboot);
+        assert!(!rom_reset.releases_serial_port());
+        Ok(())
     }
 }

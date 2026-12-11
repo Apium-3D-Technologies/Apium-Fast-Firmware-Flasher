@@ -69,6 +69,10 @@ pub(crate) fn klipper_due_native(device: &Device) -> bool {
         && device.ports.len() == 1
 }
 
+pub(crate) fn is_pico_ssr_control(device: &Device) -> bool {
+    (device.vid, device.pid) == (Some(0x2e8a), Some(0x000a)) && device.name == "Pico SSR Control"
+}
+
 /// A ROM-only operation needs the controller family, not the board's flash layout.
 pub(crate) fn pico_rom_profile(device: &Device) -> Option<&'static Board> {
     if device.boot_ready(Protocol::Picoboot) {
@@ -82,11 +86,7 @@ pub(crate) fn pico_rom_profile(device: &Device) -> Option<&'static Board> {
     let id = match device.klipper_pico_controller() {
         Some("rp2040") => "pico",
         Some("rp2350") => "pico-2",
-        _ if (device.vid, device.pid) == (Some(0x2e8a), Some(0x000a))
-            && device.name == "Pico SSR Control" =>
-        {
-            "pico"
-        }
+        _ if is_pico_ssr_control(device) => "pico",
         _ => return None,
     };
     boards::get(id)

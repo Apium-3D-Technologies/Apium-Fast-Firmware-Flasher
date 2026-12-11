@@ -46,11 +46,12 @@ fn open(target: &Device) -> Result<Picoboot> {
 }
 
 /// Pico SDK reset interface, also implemented by FFF's RP blink firmware.
-pub(super) fn request_bootsel(target: &Device) -> Result<()> {
-    request_reset(target, RESET_REQUEST_BOOTSEL)
+fn request_bootsel(target: &Device) -> Result<()> {
+    request_reset(target, RESET_REQUEST_BOOTSEL).map(|_| ())
 }
 
-pub(super) fn request_flash_boot(target: &Device) -> Result<()> {
+/// A stalled direct restart can fall back to BOOTSEL.
+pub(super) fn try_request_flash_boot(target: &Device) -> Result<bool> {
     request_reset(target, RESET_REQUEST_FLASH)
 }
 
@@ -70,6 +71,14 @@ pub(super) fn request_bootloader(
             crate::setup::prepare_active(target).and_then(|device| request_bootsel(&device)),
         ));
     }
+    request_serial_bootloader(target, allow_klipper_takeover, job)
+}
+
+fn request_serial_bootloader(
+    target: &Device,
+    allow_klipper_takeover: bool,
+    job: &mut Job<'_>,
+) -> Result<Option<Result<()>>> {
     let target = crate::access::prepare(target, allow_klipper_takeover)?;
     job.check()?;
     job.emit(
@@ -90,9 +99,30 @@ pub(super) fn enter_bootsel(
     timeout: Duration,
     job: &mut Job<'_>,
 ) -> Result<Device> {
+    let request = request_bootloader(target, board, allow_klipper_takeover, job)?;
+    wait_for_selected_bootsel(target, board, timeout, job, request)
+}
+
+pub(super) fn enter_bootsel_over_serial(
+    target: &Device,
+    board: &Board,
+    timeout: Duration,
+    job: &mut Job<'_>,
+) -> Result<Device> {
+    let target = target.revalidate(&crate::devices::scan()?)?;
+    let request = request_serial_bootloader(&target, false, job)?;
+    wait_for_selected_bootsel(&target, board, timeout, job, request)
+}
+
+fn wait_for_selected_bootsel(
+    target: &Device,
+    board: &Board,
+    timeout: Duration,
+    job: &mut Job<'_>,
+    request: Option<Result<()>>,
+) -> Result<Device> {
     use crate::boards::Protocol;
 
-    let request = request_bootloader(target, board, allow_klipper_takeover, job)?;
     super::wait_for_pico_bootloader(
         request,
         timeout,
@@ -118,7 +148,7 @@ pub(super) fn enter_bootsel(
     .context("Timed out waiting for the selected Pico in BOOTSEL")
 }
 
-fn request_reset(target: &Device, request: u8) -> Result<()> {
+fn request_reset(target: &Device, request: u8) -> Result<bool> {
     let access_error =
         |error| crate::diagnostics::device_access_error(error, AccessTransport::Picoboot, None);
     if let Some(issue) = target.protocol_access_issue(crate::boards::Protocol::Picoboot) {
@@ -165,12 +195,13 @@ fn request_reset(target: &Device, request: u8) -> Result<()> {
     check_reset_transfer(request, result)
 }
 
-fn check_reset_transfer(request: u8, result: Result<(), TransferError>) -> Result<()> {
+fn check_reset_transfer(request: u8, result: Result<(), TransferError>) -> Result<bool> {
     match result {
-        Ok(()) | Err(TransferError::Disconnected) => Ok(()),
+        Ok(()) | Err(TransferError::Disconnected) => Ok(true),
         // The Pico SDK can reboot during the setup stage, before the control
         // transfer completes. BOOTSEL callers confirm the ROM at the same USB port.
-        Err(TransferError::Stall) if request == RESET_REQUEST_BOOTSEL => Ok(()),
+        Err(TransferError::Stall) if request == RESET_REQUEST_BOOTSEL => Ok(true),
+        Err(TransferError::Stall) if request == RESET_REQUEST_FLASH => Ok(false),
         Err(error) => Err(error).context("Pico USB reset request failed"),
     }
 }
@@ -722,10 +753,23 @@ mod tests {
     use crate::flash::{Cancel, Evidence};
 
     #[test]
-    fn stalled_bootsel_transfer_allows_the_caller_to_check_for_the_rom() {
-        assert!(check_reset_transfer(RESET_REQUEST_BOOTSEL, Err(TransferError::Stall)).is_ok());
-        assert!(check_reset_transfer(RESET_REQUEST_FLASH, Err(TransferError::Stall)).is_err());
+    fn a_stalled_application_reset_can_fall_back_to_bootsel() -> Result<()> {
+        assert!(check_reset_transfer(
+            RESET_REQUEST_BOOTSEL,
+            Err(TransferError::Stall)
+        )?);
+        assert!(!check_reset_transfer(
+            RESET_REQUEST_FLASH,
+            Err(TransferError::Stall)
+        )?);
+        assert!(check_reset_transfer(RESET_REQUEST_FLASH, Ok(()))?);
+        assert!(check_reset_transfer(
+            RESET_REQUEST_FLASH,
+            Err(TransferError::Disconnected)
+        )?);
+        assert!(check_reset_transfer(RESET_REQUEST_FLASH, Err(TransferError::Fault)).is_err());
         assert!(check_reset_transfer(RESET_REQUEST_BOOTSEL, Err(TransferError::Fault)).is_err());
+        Ok(())
     }
 
     #[test]

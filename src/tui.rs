@@ -3732,6 +3732,7 @@ mod tests {
 
         for (width, height) in [(100, 25), (40, 15), (24, 8)] {
             let mut app = App::new(mpsc::channel().0);
+            app.purpose = Purpose::Reset;
             let operation = app.begin_operation();
             let mut conflict = port_conflict();
             conflict
