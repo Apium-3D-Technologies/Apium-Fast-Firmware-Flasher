@@ -320,6 +320,56 @@
     fi
   }
 
+  offer_system_symlink() {
+    local source="$bin_dir/fff" destination=/usr/local/bin/fff answer
+    if [[ -L "$destination" && "$(readlink "$destination")" == "$source" ]]; then
+      printf 'FFF symlink already configured at %s.\n' "$destination"
+      return
+    fi
+    if [[ -e "$destination" || -L "$destination" ]]; then
+      printf 'Skipped optional symlink because %s already exists.\n' "$destination"
+      return
+    fi
+
+    # Read from the terminal even when the installer itself comes from curl.
+    if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+      printf 'Skipped optional symlink because no interactive terminal is available.\n'
+      return
+    fi
+    while true; do
+      printf 'Create %s -> %s so sudo can find FFF? [y/N] ' "$destination" "$source" >&3
+      if ! IFS= read -r answer <&3; then
+        answer=
+      fi
+      case "$answer" in
+        y|Y|yes|YES|j|J|ja|JA) break ;;
+        ''|n|N|no|NO|nein|NEIN)
+          exec 3>&-
+          return
+          ;;
+        *) printf 'Please answer yes or no.\n' >&3 ;;
+      esac
+    done
+    exec 3>&-
+
+    if [[ $EUID -eq 0 ]]; then
+      if ! { mkdir -p -- /usr/local/bin && ln -s "$source" /usr/local/bin/; }; then
+        printf 'FFF install: Could not create the optional symlink at %s.\n' "$destination" >&2
+        return
+      fi
+    else
+      if ! command -v sudo >/dev/null; then
+        printf 'FFF install: Creating %s requires sudo.\n' "$destination" >&2
+        return
+      fi
+      if ! { sudo mkdir -p -- /usr/local/bin && sudo ln -s "$source" /usr/local/bin/; }; then
+        printf 'FFF install: Could not create the optional symlink at %s.\n' "$destination" >&2
+        return
+      fi
+    fi
+    printf 'Created %s -> %s.\n' "$destination" "$source"
+  }
+
   path_line='case ":${PATH:-}:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin${PATH:+:$PATH}" ;; esac'
   login_shell=${SHELL:-/bin/sh}
   case "${login_shell##*/}" in
@@ -346,4 +396,5 @@
   esac
 
   printf 'Installed FFF%s to %s/fff. Open a new terminal to load any PATH changes.\n' "${tag:+ $tag}" "$bin_dir"
+  offer_system_symlink
 }
