@@ -40,6 +40,7 @@ use crate::{
     flash::{self, Cancel, Erase, Prepared, Progress, Settings},
 };
 
+mod bridge;
 mod dashboard;
 mod details;
 mod extract;
@@ -147,7 +148,8 @@ enum Message {
     ExtractFinished(u64, Result<flash::extract::Report>),
     ResetFinished(u64, Result<String>),
     RenameFinished(u64, Result<Device>),
-    BootFinished(u64, Result<flash::BootReport>),
+    BridgePrepared(u64, Result<Device>),
+    BootFinished(u64, Result<crate::usb_name::due::Receipt>),
     Inspected(u64, Result<flash::mcu_info::Report>),
     CanInventory(u64, Result<crate::katapult::Inventory>),
     CanPreview(u64, Result<(crate::katapult::Preview, Vec<String>)>),
@@ -625,20 +627,17 @@ impl App {
                     }
                 }
             }
+            Message::BridgePrepared(id, result) if self.operation == Some(id) => {
+                self.finish_bridge_setup(result)
+            }
             Message::BootFinished(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
                 self.operation_succeeded = Some(result.is_ok());
                 self.progress = None;
                 self.status = match result {
                     Ok(report) => format!(
-                        "{}: {}{}",
-                        report.summary(),
-                        report.board,
-                        if report.firmware_may_have_been_erased {
-                            " · firmware may have been erased"
-                        } else {
-                            ""
-                        }
+                        "Verified by readback. Backup saved to {}",
+                        report.backup.display()
                     ),
                     Err(error) => format!("Bootloader failed: {error:#}"),
                 };
@@ -810,8 +809,19 @@ impl App {
         }
     }
 
+    fn bridge_wired(&self) -> bool {
+        self.device
+            .as_ref()
+            .is_some_and(crate::usb_name::fff::wired)
+    }
+
     fn start_bootloader(&mut self) {
-        if self.operation_active() {
+        if self.operation_active()
+            || !matches!(
+                self.bridge_route(),
+                Some(bridge::Route::Wired | bridge::Route::Dfu | bridge::Route::Running)
+            )
+        {
             return;
         }
         let Some(target) = self.device.clone() else {
@@ -820,24 +830,31 @@ impl App {
         let Some(board) = self.board else {
             return;
         };
-        let allow_takeover = std::mem::take(&mut self.settings.allow_klipper_takeover);
         let operation = self.begin_operation();
-        self.upload_firmware = "Bootloader entry".into();
-        self.upload_bytes = 0;
-        let sender = self.sender.clone();
         let cancel = self.cancel.clone();
+        let wired = crate::usb_name::fff::wired(&target);
+        self.upload_firmware = if wired {
+            "FFF Bridge + FFF Loader"
+        } else {
+            "FFF Bridge"
+        }
+        .into();
+        self.upload_bytes = if wired { 16384 } else { 12288 };
         self.spawn_operation(
             operation,
             move || {
-                flash::enter_bootloader_for(
-                    board,
-                    target,
-                    true,
-                    allow_takeover,
+                let boot = if crate::usb_name::fff::detected(&target).is_some() {
+                    let _guard = flash::lock_connection(&target, None)?;
+                    let current = target.revalidate(&devices::scan()?)?;
+                    cli::due::enter_dfu(&current)?
+                } else {
+                    target
+                };
+                crate::usb_name::due::service(
+                    &boot,
+                    wired,
+                    crate::usb_name::due::Change::Install(&board.id),
                     &cancel,
-                    |progress| {
-                        let _ = sender.send(Message::Progress(operation, progress));
-                    },
                 )
             },
             Message::BootFinished,
@@ -944,6 +961,16 @@ impl App {
     }
 
     fn device_availability(&self, device: &Device) -> Result<(), String> {
+        if self.purpose == Purpose::Bootloader {
+            return bridge::Route::for_device(device)
+                .map(|_| ())
+                .ok_or_else(|| {
+                    "Requires an ATmega16U2 bridge or a Due Native ISP connection.".into()
+                });
+        }
+        if self.purpose == Purpose::McuInfo && cli::due::guidance(device).is_some() {
+            return Ok(());
+        }
         if self.purpose == Purpose::Rename {
             return Ok(());
         }
@@ -1129,6 +1156,10 @@ impl App {
         self.klipper_owns_target = self.check_klipper_owner(device.as_ref());
         self.device = device;
         self.board = None;
+        if self.purpose == Purpose::Bootloader {
+            self.select_bridge();
+            return;
+        }
         if let Some(target) = self.device.as_ref()
             && let Some(programmer) = target.programmer().map(str::to_owned)
         {
@@ -1260,11 +1291,6 @@ impl App {
             self.prepared = None;
             self.report = None;
             self.set_screen(Screen::Review);
-            if self.device.as_ref().is_some_and(|device| {
-                crate::detection::boot_entry(device, board) == crate::detection::BootEntry::DueErase
-            }) {
-                self.status = "Entering SAM-BA may erase the current firmware.".into();
-            }
             return;
         }
         if self.purpose == Purpose::Reset {
@@ -2093,6 +2119,9 @@ impl App {
                 };
                 self.set_screen(Screen::Diagnostics);
             }
+            (Screen::McuInfo, KeyCode::Char('r' | 'R')) if self.can_read_due_mcu() => {
+                self.start_mcu_info()
+            }
             (Screen::McuInfo, KeyCode::Char('e' | 'E' | 's' | 'S'))
                 if self.can_choose_mcu_serial() =>
             {
@@ -2254,7 +2283,7 @@ impl App {
             (Screen::Files, KeyCode::Char('x' | 'X')) => self.segments.clear(),
             (Screen::Review, KeyCode::Enter) if key.kind == KeyEventKind::Press => {
                 match self.purpose {
-                    Purpose::Bootloader => self.start_bootloader(),
+                    Purpose::Bootloader => self.check_bridge(),
                     Purpose::Reset => self.start_reset(),
                     Purpose::Extract => self.start_extract(),
                     Purpose::Rename => self.start_device_rename(),
@@ -2557,6 +2586,9 @@ impl App {
             Screen::Devices if self.purpose == Purpose::Rename => {
                 "Select a USB connection to inspect its descriptors."
             }
+            Screen::Devices if self.purpose == Purpose::Bootloader => {
+                "Select a board to set up its USB bridge or review installation."
+            }
             Screen::Devices if self.purpose == Purpose::Reset => "Select a controller to reset.",
             Screen::Devices => "Select a board to begin.",
             Screen::Identify => "Reconnect the selected board at the same USB port.",
@@ -2616,9 +2648,8 @@ impl App {
             Screen::Review => match self.purpose {
                 Purpose::Flash if self.prepared.is_some() => Some(ENTER_CONFIRM),
                 Purpose::Extract if self.extract_output.is_some() => Some(ENTER_CONFIRM),
-                Purpose::Reset | Purpose::Bootloader
-                    if self.device.is_some() && self.board.is_some() =>
-                {
+                Purpose::Bootloader => self.bridge_hint(),
+                Purpose::Reset if self.device.is_some() && self.board.is_some() => {
                     Some(ENTER_CONFIRM)
                 }
                 Purpose::Rename if self.device.is_some() => Some(ENTER_CONFIRM),
@@ -3201,13 +3232,14 @@ impl App {
                 }
                 if self.can_select_device() {
                     keys.push(match self.purpose {
-                        Purpose::Flash | Purpose::Reset | Purpose::Erase | Purpose::Extract => {
-                            "[ENTER] Select"
-                        }
-                        Purpose::Bootloader => "[ENTER] Bootloader",
+                        Purpose::Flash
+                        | Purpose::Reset
+                        | Purpose::Erase
+                        | Purpose::Extract
+                        | Purpose::Bootloader => "[ENTER] Select",
                         Purpose::Monitor => "[ENTER] Monitor",
                         Purpose::Rename => "[ENTER] Rename",
-                        Purpose::McuInfo => "[ENTER] Read MCU",
+                        Purpose::McuInfo => "[ENTER] Info",
                     });
                 } else if self
                     .visible_devices()
@@ -4324,6 +4356,109 @@ mod tests {
     }
 
     #[test]
+    fn both_due_ports_open_passive_bootloader_setup() -> Result<()> {
+        let mut app = verification_app();
+        let native = &mut app.devices[0];
+        native.vid = Some(0x1209);
+        native.pid = Some(1);
+        native.usb_revision = Some(0x0102);
+        native.name = "FFF Arduino Due Blink".into();
+        native.ports = vec!["COM34".into()];
+        let programming = &mut app.devices[1];
+        programming.pid = Some(0x003d);
+        programming.ports = vec!["COM43".into()];
+        programming.board_candidates = vec!["arduino-due-programming".into()];
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let render = |app: &App, width| -> Result<String> {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 31))?;
+            terminal.draw(|frame| app.render(frame))?;
+            Ok(terminal.backend().to_string())
+        };
+        app.open_home_item(home::BOOTLOADER);
+        let list = render(&app, 178)?;
+        assert!(list.contains("COM34") && list.contains("COM43"));
+        assert!(list.contains("Prepare Native USB") && list.contains("Switch to Native USB"));
+        assert!(list.contains("[ENTER] Select"));
+        for (index, title, action) in [
+            (
+                1,
+                "Prepare Due Programming Port",
+                "Check the same USB socket",
+            ),
+            (0, "Prepare Due Native USB", "Start SAM-BA without erasing"),
+        ] {
+            app.index = index;
+            assert!(app.can_select_device());
+            assert!(render(&app, 80)?.contains(if index == 0 { "COM34" } else { "COM43" }));
+            app.key(enter);
+            assert!(app.screen == Screen::Review && !app.operation_active());
+            assert!(app.enter_hint().unwrap().contains(action));
+            let review = render(&app, 125)?;
+            assert!(review.contains(title) && review.contains("ATmega16U2"));
+            app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
+            assert!(!app.operation_active());
+            if index == 1 {
+                app.key(esc);
+                assert!(app.screen == Screen::Devices);
+            }
+        }
+        let mut rom = app.devices[0].clone();
+        rom.vid = Some(0x03eb);
+        rom.pid = Some(0x6124);
+        rom.boot_protocol = Some(Protocol::SamBa);
+        rom.ports = vec!["COM39".into()];
+        let id = app.begin_operation();
+        app.message(Message::BridgePrepared(id, Ok(rom)));
+        assert!(app.screen == Screen::Review && app.bridge_wired());
+        assert!(!app.operation_active());
+        let review = render(&app, 125)?;
+        assert!(review.contains("COM39") && review.contains("[ENTER] Confirm wiring and flash"));
+        #[cfg(feature = "showcase")]
+        {
+            // Exercise the real key handling without starting a hardware worker.
+            app.showcase = true;
+            app.key(enter);
+            assert!(app.screen == Screen::Upload && app.operation_active());
+            assert_eq!(app.upload_bytes, 16384);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wired_install_ignores_w_and_repeated_enter() {
+        let mut app = verification_app();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.open_home_item(home::MCU_INFO);
+        app.key(enter);
+        assert!(app.screen == Screen::McuInfo && !app.operation_active());
+        assert!(matches!(app.mcu_info_result, Some(Ok(_))));
+        app.open_home_item(home::BOOTLOADER);
+        assert!(app.can_select_device());
+        app.key(enter);
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        assert_eq!(app.bridge_route(), Some(bridge::Route::Native));
+        assert!(app.enter_hint().unwrap().contains("Check for SAM-BA"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.devices[0].vid = Some(0x03eb);
+        app.devices[0].pid = Some(0x6124);
+        app.devices[0].boot_protocol = Some(Protocol::SamBa);
+        app.key(enter);
+        assert!(app.screen == Screen::Profiles);
+        assert_eq!(app.profiles.len(), crate::usb_name::fff::MODELS.len());
+        app.key(enter);
+        assert!(app.screen == Screen::Review && app.bridge_wired());
+        let mut repeat = enter;
+        repeat.kind = KeyEventKind::Repeat;
+        app.key(repeat);
+        for key in ['w', 'W'] {
+            app.key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        }
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        assert_eq!(app.enter_hint(), Some("[ENTER] Confirm wiring and flash"));
+    }
+
+    #[test]
     fn home_hides_upcoming_items_and_selects_the_visible_row() -> Result<()> {
         let (sender, _) = mpsc::channel();
         let mut app = App::new(sender);
@@ -4331,7 +4466,7 @@ mod tests {
         terminal.draw(|frame| app.render_home_menu(frame, frame.area()))?;
         let buffer = terminal.backend().buffer();
         let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-        assert!(!rendered.contains("Flash Bootloader") && !rendered.contains("Settings"));
+        assert!(rendered.contains("Flash Bootloader") && !rendered.contains("Settings"));
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         for (code, index) in [
@@ -4340,7 +4475,9 @@ mod tests {
             (KeyCode::Down, home::ERASE),
             (KeyCode::Down, home::EXTRACT),
             (KeyCode::Down, home::MONITOR),
+            (KeyCode::Down, home::BOOTLOADER),
             (KeyCode::Down, home::RENAME),
+            (KeyCode::Up, home::BOOTLOADER),
             (KeyCode::Up, home::MONITOR),
             (KeyCode::End, home::MCU_INFO),
             (KeyCode::Down, home::MCU_INFO),
@@ -4364,7 +4501,8 @@ mod tests {
             app.key(key(KeyCode::Char(shortcut)));
             assert!(app.screen == Screen::Home && app.index == 0);
         }
-        for index in [home::BOOTLOADER, home::SETTINGS] {
+        {
+            let index = home::SETTINGS;
             app.index = index;
             app.key(key(KeyCode::Enter));
             assert!(app.screen == Screen::Home && app.home_index == 0);
@@ -4427,7 +4565,7 @@ mod tests {
             .unwrap()
             + 1;
         for (row, name) in [
-            "Flash", "Reset", "Erase", "Extract", "Monitor", "Rename", "Info",
+            "Flash", "Reset", "Erase", "Extract", "Monitor", "BLoader", "Rename", "Info",
         ]
         .into_iter()
         .enumerate()
@@ -4436,11 +4574,7 @@ mod tests {
             assert_eq!(line, name);
         }
         assert!(lines.iter().all(|line| !line.contains("[ESC] Home")));
-        assert!(
-            lines
-                .iter()
-                .all(|line| !line.contains("BLoader") && !line.contains("Settings"))
-        );
+        assert!(lines.iter().all(|line| !line.contains("Settings")));
         Ok(())
     }
 
@@ -4462,7 +4596,7 @@ mod tests {
         );
         for width in [40, 120] {
             for (index, mode) in home::ITEMS.iter().enumerate() {
-                if matches!(index, home::BOOTLOADER | home::SETTINGS) {
+                if index == home::SETTINGS {
                     continue;
                 }
                 let mut app = verification_app();
@@ -4530,6 +4664,8 @@ mod tests {
         app.key(esc);
         app.key(esc);
         assert!(app.screen == Screen::Home && app.index == home::MONITOR);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.index, home::BOOTLOADER);
         app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.key(enter);
         assert!(app.screen == Screen::Devices && app.purpose == Purpose::Rename);
@@ -4991,8 +5127,8 @@ mod command_center_tests {
             (
                 Purpose::Bootloader,
                 Screen::Upload,
-                "Board › Review › Enter ROM › Result",
-                "Enter ROM",
+                "Board › Review › Install › Result",
+                "Install",
             ),
             (
                 Purpose::Rename,

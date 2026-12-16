@@ -62,10 +62,39 @@ fn reading_text(reading: &Reading) -> Text<'static> {
     }
 }
 
+fn due_rows(target: &Device) -> Option<Vec<DetailRow>> {
+    let (mode, hint) = cli::due::details(target)?;
+    let mut rows = vec![
+        DetailRow::Heading("USB connection"),
+        DetailRow::Field("Mode".into(), Text::raw(mode)),
+        DetailRow::Field("Device".into(), Text::raw(target.id.clone())),
+        DetailRow::Field("Product".into(), Text::raw(target.name.clone())),
+    ];
+    if let Some(port) = target.ports.first() {
+        rows.push(DetailRow::Field(
+            "Port".into(),
+            Text::raw(port.display().to_string()),
+        ));
+    }
+    rows.push(DetailRow::Message(Text::raw(hint)));
+    rows.push(DetailRow::Heading("Programming Port · ATmega16U2"));
+    rows.push(DetailRow::Message(Text::raw("Flash Bootloader installs the bundled bridge. DFU updates the application. Wired ISP also installs FFF Loader. Use Rename USB Device for FFF Bridge EEPROM settings.")));
+    if !crate::usb_name::due_dfu(target) {
+        rows.push(DetailRow::Heading("Native USB recovery"));
+        rows.push(DetailRow::Message(Text::raw("Flash Firmware → B → Arduino Due (Native USB Port). ERASE deletes the current application. Release ERASE, then press RESET.")));
+    }
+    Some(rows)
+}
+
 impl App {
     pub(super) fn select_mcu_info_target(&mut self) {
         let Some(target) = &self.device else { return };
         self.board = self.detected_board(target);
+        if let Some(rows) = due_rows(target) {
+            self.set_screen(Screen::McuInfo);
+            self.mcu_info_result = Some(Ok(DetailPanel { rows, footer: None }));
+            return;
+        }
         if self.settings.programmer.is_some()
             || (flash::mcu_info::transport(target, self.board).is_none()
                 && !target.board_candidates.is_empty())
@@ -76,6 +105,14 @@ impl App {
         } else {
             self.start_mcu_info();
         }
+    }
+
+    pub(super) fn can_read_due_mcu(&self) -> bool {
+        self.device.as_ref().is_some_and(|d| {
+            cli::due::guidance(d).is_some()
+                && self.mcu_info_protocol().is_some()
+                && !crate::usb_name::due_dfu(d)
+        })
     }
 
     fn mcu_info_protocol(&self) -> Option<Protocol> {
@@ -179,6 +216,18 @@ impl App {
             ),
             Err(error) => Err(format!("{error:#}")),
         });
+        if let Some(mut rows) = self.device.as_ref().and_then(due_rows) {
+            match self.mcu_info_result.take().unwrap() {
+                Ok(mut panel) => {
+                    panel.rows.append(&mut rows);
+                    self.mcu_info_result = Some(Ok(panel));
+                }
+                Err(error) => {
+                    rows.insert(0, DetailRow::Message(Text::raw(error)));
+                    self.mcu_info_result = Some(Ok(DetailPanel { rows, footer: None }));
+                }
+            }
+        }
     }
 
     pub(super) fn render_mcu_info(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -217,6 +266,9 @@ impl App {
         let mut keys = vec!["[ESC] Devices"];
         if self.mcu_info_result.is_some() {
             keys.push("[UP/DOWN] Scroll");
+        }
+        if self.can_read_due_mcu() {
+            keys.push("[R] Read MCU (may reset)");
         }
         if self.can_choose_mcu_serial() {
             keys.extend(["[E] ESP ROM", "[S] STM32 ROM UART"]);

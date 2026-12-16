@@ -31,7 +31,7 @@ pub(super) const COMPACT_ITEMS: &[&str] = &[
 ];
 
 fn item_enabled(index: usize) -> bool {
-    index < ITEMS.len() && !matches!(index, BOOTLOADER | SETTINGS)
+    index < ITEMS.len() && index != SETTINGS
 }
 
 pub(super) fn visible_items() -> impl DoubleEndedIterator<Item = usize> {
@@ -407,11 +407,11 @@ mod tests {
         let mut app = App::new(sender);
         app.status.clear();
         for (width, height, logo_height, menu_items) in [
-            (80, 19, 5, 7),
-            (80, 16, 1, 7),
-            (80, 15, 1, 7),
-            (80, 14, 0, 7),
-            (40, 15, 0, 7),
+            (80, 20, 5, 8),
+            (80, 17, 1, 8),
+            (80, 16, 1, 8),
+            (80, 15, 0, 8),
+            (40, 16, 0, 8),
             (18, 13, 0, 7),
             (18, 12, 0, 6),
             (18, MIN_HEIGHT, 0, 1),

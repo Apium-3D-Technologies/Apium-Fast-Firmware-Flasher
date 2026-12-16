@@ -1,3 +1,4 @@
+use super::bridge::Route;
 use super::*;
 use crate::flash::{Stage, Verification};
 use ratatui::{
@@ -217,11 +218,17 @@ impl App {
                     _ => 0,
                 },
             ),
+            Purpose::Bootloader
+                if matches!(screen, Screen::Review | Screen::Upload)
+                    && self.bridge_route().is_some_and(Route::needs_setup) =>
+            {
+                (&["Board", "Prepare", "Review", "Install", "Result"], 1)
+            }
             Purpose::Erase | Purpose::Reset | Purpose::Bootloader => {
                 let steps = match purpose {
                     Purpose::Erase => &["Board", "Scope", "Erase", "Result"],
                     Purpose::Reset => &["Board", "Review", "Reset", "Result"],
-                    _ => &["Board", "Review", "Enter ROM", "Result"],
+                    _ => &["Board", "Review", "Install", "Result"],
                 };
                 (
                     steps,
@@ -327,11 +334,18 @@ impl App {
         let wide = area.width >= 100;
         let has_serial_ids = devices.iter().any(|device| !device.serial_by_id.is_empty());
         let selected = devices.get(self.index).copied();
-        let compact_connection = if wide {
-            None
-        } else {
-            selected.map(board_connection)
+        let connection = |device: &Device| {
+            let port = board_connection(device);
+            if self.purpose == Purpose::Bootloader {
+                if let Some(route) = Route::for_device(device) {
+                    return format!("{port} · {}", route.label());
+                }
+            } else if wide && let Err(reason) = self.device_availability(device) {
+                return format!("{port} · {reason}");
+            }
+            port
         };
+        let compact_connection = if wide { None } else { selected.map(connection) };
         let [list, detail] = if wide {
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(35)]).areas(area)
         } else {
@@ -356,12 +370,8 @@ impl App {
                 let processor = self
                     .device_processor(device)
                     .map_or("Unknown", |(mcu, _)| mcu);
-                let port = match self.device_availability(device) {
-                    Ok(()) => board_connection(device),
-                    Err(reason) => format!("{} · {reason}", board_connection(device)),
-                };
                 if wide {
-                    vec![name, processor.into(), port]
+                    vec![name, processor.into(), connection(device)]
                 } else {
                     vec![name, processor.into()]
                 }
@@ -404,9 +414,23 @@ impl App {
         if wide && let Some(device) = selected {
             let mut rows = vec![
                 (
-                    "Availability",
-                    self.device_availability(device)
-                        .map_or_else(|reason| reason, |()| "Available".into()),
+                    if self.purpose == Purpose::Bootloader {
+                        "Next step"
+                    } else {
+                        "Availability"
+                    },
+                    self.device_availability(device).map_or_else(
+                        |reason| reason,
+                        |()| {
+                            if self.purpose == Purpose::Bootloader {
+                                Route::for_device(device)
+                                    .map_or("Unavailable", Route::label)
+                                    .into()
+                            } else {
+                                "Available".into()
+                            }
+                        },
+                    ),
                 ),
                 ("Board", self.device_name(device)),
                 (
@@ -469,7 +493,11 @@ impl App {
         self.selection_table(
             frame,
             area,
-            "Board profiles",
+            if self.purpose == Purpose::Bootloader {
+                "FFF Bridge firmware"
+            } else {
+                "Board profiles"
+            },
             if narrow {
                 &["Board", "Transport"]
             } else {
@@ -478,14 +506,19 @@ impl App {
             self.list_search
                 .items(&self.profiles)
                 .map(|board| {
-                    let protocol = if self.purpose == Purpose::Extract {
-                        self.device
-                            .as_ref()
-                            .and_then(|device| self.extract_protocol(board, device))
-                            .unwrap_or(board.protocol)
-                    } else {
-                        board.protocol
-                    };
+                    let protocol = self.profile_protocol(board);
+                    if self.purpose == Purpose::Bootloader {
+                        let link = if self.bridge_wired() { "ISP" } else { "DFU" };
+                        let name = crate::usb_name::fff::MODELS
+                            .iter()
+                            .find(|m| m.board == board.id)
+                            .map_or(board.name.as_str(), |m| m.name);
+                        return if narrow {
+                            vec![name.into(), link.into()]
+                        } else {
+                            vec![name.into(), "ATmega16U2".into(), link.into()]
+                        };
+                    }
                     let name = self.operation_board_name(board, protocol);
                     let name = match board.id.as_str() {
                         "pico" | "pico-w" if area.width < 80 => name
@@ -659,7 +692,12 @@ impl App {
     }
 
     fn operation_board_name<'a>(&self, board: &'a Board, protocol: Protocol) -> &'a str {
-        if self.purpose == Purpose::Extract && board.mcu == "sam3x8e" && protocol == Protocol::Swd {
+        if self.purpose == Purpose::Bootloader && board.id == "arduino-due-programming" {
+            "Arduino Due"
+        } else if self.purpose == Purpose::Extract
+            && board.mcu == "sam3x8e"
+            && protocol == Protocol::Swd
+        {
             "Arduino Due (SWD)"
         } else {
             &board.name
@@ -697,6 +735,13 @@ impl App {
                     .map_or_else(|| "Waiting for bootloader".into(), endpoint),
             ),
         ];
+        if self.purpose == Purpose::Bootloader {
+            rows.push(("Target", "ATmega16U2 USB bridge".into()));
+            if let Some(route) = self.bridge_route().filter(|route| !route.needs_setup()) {
+                rows.push(("Connection mode", route.label().into()));
+            }
+            return rows;
+        }
         if let Some(board) = self.board {
             rows.push(("Processor", board.mcu.clone()));
             rows.push((
@@ -760,22 +805,82 @@ impl App {
         }
         if self.purpose == Purpose::Bootloader {
             let mut rows = self.target_details();
-            rows.push((
-                "Action",
-                if self
-                    .board
-                    .is_some_and(|board| board.protocol == Protocol::Jtag2Updi)
-                {
-                    "Request onboard UPDI programming mode"
-                } else {
-                    "USB bootloader entry"
+            match self.bridge_route() {
+                Some(Route::Native) => {
+                    rows.push((
+                        "Adapter",
+                        "Full installation needs a level-shifted ISP link from the Due SPI header and D10 to the 16U2 ICSP header.".into(),
+                    ));
+                    let next = if self.native_touch() {
+                        "Start SAM-BA to prepare the Due as an ISP programmer. The sketch stops. No flash is erased in this step."
+                    } else {
+                        "Enter SAM-BA on this Native USB port, then check the connection. Using ERASE deletes the sketch."
+                    };
+                    rows.push(("Next", next.into()));
+                    self.render_details(frame, area, "Prepare Due Native USB", rows);
+                    return;
                 }
-                .into(),
-            ));
-            if self.board.is_some_and(|b| b.protocol == Protocol::SamBa) {
-                rows.push(("Erase", "Due bootloader entry may erase firmware".into()));
+                Some(Route::Programming) => {
+                    rows.push((
+                        "Why",
+                        "The stock Programming Port can flash the SAM3X. It cannot start DFU on its own ATmega16U2.".into(),
+                    ));
+                    rows.push((
+                        "1. Connect",
+                        "Move this cable to Native USB on the same board. Keep the computer end in the same socket.".into(),
+                    ));
+                    rows.push((
+                        "2. Prepare",
+                        "Check the connection. Installing FFF Loader requires a level-shifted ISP adapter between the Due SPI header, D10 and 16U2 ICSP.".into(),
+                    ));
+                    rows.push((
+                        "Alternative",
+                        "If the 16U2 is already in DFU, select that endpoint to update only the bridge application.".into(),
+                    ));
+                    self.render_details(frame, area, "Prepare Due Programming Port", rows);
+                    return;
+                }
+                Some(Route::ManualDfu) => {
+                    rows.push((
+                        "Next",
+                        "Enter DFU on the ATmega16U2 by briefly connecting RESET to GND on the USB interface ICSP header. Keep the USB cable connected.".into(),
+                    ));
+                    rows.push((
+                        "Scope",
+                        "DFU updates the bridge application only. Replacing the loader requires wired ISP.".into(),
+                    ));
+                    self.render_details(frame, area, "Prepare ATmega16U2 DFU", rows);
+                    return;
+                }
+                None => {
+                    self.render_details(frame, area, "No supported connection", rows);
+                    return;
+                }
+                Some(Route::Dfu | Route::Running | Route::Wired) => {}
             }
-            self.render_details(frame, area, "Review bootloader entry", rows);
+            if self.bridge_wired() {
+                rows.push(("Install", "FFF Bridge + FFF Loader · 16 KiB".into()));
+                rows.push((
+                        "Warning",
+                        "Full 16U2 erase. Confirm level-shifted SPI and D10 to 16U2 RESET. Never connect 5 V directly to the Due.".into(),
+                    ));
+                rows.push((
+                    "Exit",
+                    "To resume a preserved sketch, use Reset Controller on the Native SAM-BA port."
+                        .into(),
+                ));
+            } else {
+                rows.push(("Install", "FFF Bridge application · 12 KiB".into()));
+                rows.push((
+                    "Bootloader",
+                    "Existing loader retained. Replacing it requires wired ISP.".into(),
+                ));
+            }
+            rows.push((
+                "Checks",
+                "Verify board image, save backup and verify written flash".into(),
+            ));
+            self.render_details(frame, area, "Review · experimental 16U2 installation", rows);
             return;
         }
         let mut rows = Vec::new();
@@ -904,14 +1009,19 @@ impl App {
         }
         if self.purpose == Purpose::Bootloader {
             let mut rows = self.target_details();
+            if self.bridge_route().is_some_and(Route::needs_setup) {
+                rows.push(("Action", self.status.clone()));
+                self.render_details(frame, area, "Preparing connection", rows);
+                return;
+            }
             rows.push((
                 "Action",
                 self.progress
                     .as_ref()
-                    .map_or("Preparing bootloader", |p| stage_name(p.stage).0)
+                    .map_or("Backing up and verifying bridge", |p| stage_name(p.stage).0)
                     .into(),
             ));
-            self.render_details(frame, area, "Entering bootloader", rows);
+            self.render_details(frame, area, "Installing FFF Bridge", rows);
             return;
         }
         let [info, stages] =
@@ -1013,7 +1123,9 @@ impl App {
             return;
         }
         if self.purpose == Purpose::Bootloader {
-            self.render_details(frame, area, "Bootloader result", self.target_details());
+            let mut rows = self.target_details();
+            rows.push(("Result", self.status.clone()));
+            self.render_details(frame, area, "FFF Bridge result", rows);
             return;
         }
         let Some(report) = &self.report else {
