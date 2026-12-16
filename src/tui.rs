@@ -52,6 +52,7 @@ mod navigation;
 mod path_input;
 mod plotter;
 mod port_consent;
+mod profiles;
 #[cfg(feature = "showcase")]
 mod showcase;
 #[cfg(feature = "showcase")]
@@ -135,6 +136,7 @@ struct Entry {
 enum Message {
     Snapshot(Result<Vec<Device>>, Vec<String>),
     ProgrammerIdentified(u64, Result<&'static Board>),
+    ProfileIdentified(u64, Result<flash::IdentityReport>),
     Prepared(u64, Result<Box<Prepared>>),
     Progress(u64, Progress),
     PortConsent(u64, PortConflict, Sender<bool>),
@@ -443,14 +445,9 @@ impl App {
                 }
                 fields
             })),
-            Screen::Profiles => search.rank(self.profiles.iter().map(|board| {
-                vec![
-                    board.name.clone(),
-                    board.id.clone(),
-                    board.mcu.clone(),
-                    board.protocol.name().into(),
-                ]
-            })),
+            Screen::Profiles => {
+                search.rank(self.profiles.iter().map(|board| board.search_fields()))
+            }
             Screen::Programmers => search.rank(
                 self.programmers
                     .iter()
@@ -553,6 +550,9 @@ impl App {
                         self.status = format!("{error:#}");
                     }
                 }
+            }
+            Message::ProfileIdentified(id, result) if self.operation == Some(id) => {
+                self.finish_identification(result);
             }
             Message::ProgrammerIdentified(id, result) if self.operation == Some(id) => {
                 self.finish_operation();
@@ -995,6 +995,15 @@ impl App {
                 .is_some_and(|d| self.device_availability(d).is_ok())
     }
 
+    fn can_wait_for_board(&self) -> bool {
+        self.purpose == Purpose::Flash
+            || (self.purpose == Purpose::Erase
+                && self
+                    .unfiltered_devices()
+                    .iter()
+                    .all(|d| self.device_availability(d).is_err()))
+    }
+
     fn can_confirm_device(&self) -> bool {
         self.device.as_ref().is_some_and(|target| {
             self.devices
@@ -1015,16 +1024,10 @@ impl App {
 
     fn can_edit_baud(&self) -> bool {
         self.board.is_some_and(|board| {
-            matches!(
-                self.settings.protocol.unwrap_or(board.protocol),
-                Protocol::Avr109
-                    | Protocol::AvrProgrammer
-                    | Protocol::Stk500v1
-                    | Protocol::Stk500v2
-                    | Protocol::Jtag2Updi
-                    | Protocol::Esp
-                    | Protocol::Stm32Uart
-            )
+            self.settings
+                .protocol
+                .unwrap_or(board.protocol)
+                .accepts_baud()
         })
     }
 
@@ -1120,6 +1123,7 @@ impl App {
 
     fn select_device(&mut self, device: Option<Device>) {
         self.explicit_transport = false;
+        self.settings.protocol = None;
         self.settings.allow_klipper_takeover = false;
         self.settings.allow_inactive_firmware = false;
         self.klipper_owns_target = self.check_klipper_owner(device.as_ref());
@@ -1175,7 +1179,6 @@ impl App {
     }
 
     fn choose_profile(&mut self, use_detection: bool) {
-        use crate::detection;
         self.profile_back = match self.screen {
             Screen::Advanced | Screen::McuInfo => self.screen,
             _ => Screen::Devices,
@@ -1187,21 +1190,24 @@ impl App {
             .unwrap_or_default();
         let operation = self.detection_operation();
         let profiles: Vec<_> = if let Some(device) = &self.device {
-            detection::profiles_for(device, operation).collect()
+            let candidates = flash::planner::Profiles::connected(device, operation, None);
+            if use_detection && let Some(board) = candidates.automatic {
+                self.select_board(board);
+                return;
+            }
+            candidates.choices
         } else {
             boards::all()
                 .iter()
-                .filter(|b| b.supports(Protocol::Stm32Dfu) || b.supports(Protocol::Picoboot))
+                .filter(|b| {
+                    b.supports(Protocol::Stm32Dfu)
+                        || b.supports(Protocol::Picoboot)
+                        || (self.purpose == Purpose::Flash
+                            && (b.reset == crate::boards::Reset::DueNative
+                                || matches!(b.protocol, Protocol::Uf2 | Protocol::ArduinoDfu)))
+                })
                 .collect()
         };
-        if use_detection
-            && let [id] = known
-            && let Ok(board) = boards::get(id)
-            && profiles.iter().any(|candidate| candidate.id == board.id)
-        {
-            self.select_board(board);
-            return;
-        }
         self.profiles = profiles;
         if self.profiles.is_empty() {
             self.set_screen(self.profile_back);
@@ -1215,8 +1221,26 @@ impl App {
             self.set_screen(Screen::Profiles);
             if shared_bootsel {
                 self.status = "Shared BOOTSEL ID. Choose your board.".into();
+            } else if self.device.is_none() {
+                self.status =
+                    "Select the exact board. Connect it in bootloader mode when prompted.".into();
             }
         }
+    }
+
+    fn profile_protocol(&self, board: &Board) -> Protocol {
+        if self.purpose == Purpose::Extract
+            && let Some(device) = &self.device
+            && let Some(protocol) = self.extract_protocol(board, device)
+        {
+            return protocol;
+        }
+        let manual_dfu = self.device.is_none() && board.supports(Protocol::Stm32Dfu);
+        crate::detection::transport(
+            board,
+            self.device.as_ref(),
+            manual_dfu.then_some(Protocol::Stm32Dfu),
+        )
     }
 
     fn select_board(&mut self, board: &'static Board) {
@@ -1262,45 +1286,28 @@ impl App {
             self.open_firmware_explorer();
             return;
         }
+        let protocol = self.profile_protocol(board);
         if self.settings_board.map(|previous| &previous.id) != Some(&board.id) {
             self.source = None;
             self.segments.clear();
             self.settings.baud = None;
-            let full_erase = matches!(board.protocol, Protocol::SamBa | Protocol::AvrProgrammer);
-            self.settings.erase = if full_erase { Erase::Chip } else { Erase::Page };
-            self.settings.confirmed_erase = full_erase;
             self.offset = None;
         }
         self.settings_board = Some(board);
-        if self
-            .device
-            .as_ref()
-            .is_some_and(|d| d.id.starts_with("probe:"))
-        {
-            self.settings.protocol = Some(Protocol::Swd);
-        } else if self
-            .device
-            .as_ref()
-            .is_some_and(|d| d.id.starts_with("programmer:"))
-        {
-            self.settings.protocol = Some(Protocol::AvrProgrammer);
-        } else {
-            let manual_dfu = self.device.is_none() && board.supports(Protocol::Stm32Dfu);
-            self.settings.protocol = Some(crate::detection::transport(
-                board,
-                self.device.as_ref(),
-                manual_dfu.then_some(Protocol::Stm32Dfu),
-            ));
+        self.explicit_transport = false;
+        self.settings.protocol = Some(protocol);
+        self.settings.require_verify = false;
+        self.settings.allow_unverified = false;
+        if protocol != Protocol::AvrProgrammer {
             self.settings.programmer = None;
         }
         self.board = Some(board);
         if !self.can_edit_baud() {
             self.settings.baud = None;
         }
-        if matches!(self.settings.protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-            self.settings.erase = Erase::Page;
-            self.settings.confirmed_erase = false;
-        }
+        self.settings
+            .upload_defaults(board, self.device.as_ref(), None);
+        self.settings.confirmed_erase = self.settings.erase == Erase::Chip;
         if self.purpose == Purpose::Erase {
             self.erase_mode = board.erase_default;
             self.erase_report = None;
@@ -2159,13 +2166,7 @@ impl App {
             {
                 self.begin_verification();
             }
-            (Screen::Devices, KeyCode::Char('b' | 'B'))
-                if self
-                    .unfiltered_devices()
-                    .iter()
-                    .all(|d| self.device_availability(d).is_err())
-                    && matches!(self.purpose, Purpose::Flash | Purpose::Erase) =>
-            {
+            (Screen::Devices, KeyCode::Char('b' | 'B')) if self.can_wait_for_board() => {
                 self.select_device(None);
             }
             (Screen::Devices, KeyCode::Enter)
@@ -2215,6 +2216,7 @@ impl App {
                     self.select_device(self.device.clone());
                 }
             }
+            (Screen::Profiles, KeyCode::F(5)) => self.identify_profile(),
             (Screen::Profiles, KeyCode::Enter) => {
                 if let Some(board) = self
                     .list_search
@@ -2310,6 +2312,10 @@ impl App {
                     self.settings.protocol = Some(next);
                     self.settings.require_verify = next == Protocol::Picoboot;
                     self.settings.allow_unverified = false;
+                    if !self.can_toggle_erase() {
+                        self.settings.erase = Erase::for_upload(next);
+                        self.settings.confirmed_erase = self.settings.erase == Erase::Chip;
+                    }
                     if !self.can_edit_baud() {
                         self.settings.baud = None;
                     }
@@ -2418,12 +2424,12 @@ impl App {
     }
 
     fn can_use_uf2(&self) -> bool {
-        self.board
-            .is_some_and(|board| board.supports(Protocol::Uf2))
-            && self
-                .device
-                .as_ref()
-                .is_some_and(|d| d.volume.is_some() && d.boot_ready(Protocol::Uf2))
+        self.board.is_some_and(|board| {
+            board.supports(Protocol::Uf2) && board.supports(Protocol::Picoboot)
+        }) && self
+            .device
+            .as_ref()
+            .is_some_and(|d| d.volume.is_some() && d.boot_ready(Protocol::Uf2))
             && matches!(&self.source, Some(Source::File { path, .. }) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uf2")))
     }
 
@@ -2431,23 +2437,17 @@ impl App {
         let Some(board) = self.board else {
             return Vec::new();
         };
-        let mut options = Vec::new();
-        for protocol in std::iter::once(board.protocol)
-            .chain(board.protocols.iter().copied())
-            .chain([Protocol::Swd, Protocol::Jtag])
-        {
-            if protocol != Protocol::Uf2
-                && board.supports(protocol)
-                && self
-                    .device
-                    .as_ref()
-                    .is_none_or(|d| d.compatible_protocol(board, protocol))
-                && !options.contains(&protocol)
-            {
-                options.push(protocol);
-            }
-        }
-        options
+        let Some(device) = &self.device else {
+            return Vec::new();
+        };
+        board
+            .available_protocols()
+            .into_iter()
+            .filter(|&p| {
+                !matches!(p, Protocol::Uf2 | Protocol::AvrProgrammer)
+                    && flash::planner::Action::Flash.selectable(board, device, p)
+            })
+            .collect()
     }
 
     fn can_install_inactive_image(&self) -> bool {
@@ -3230,18 +3230,17 @@ impl App {
                 }
                 if matches!(self.purpose, Purpose::Flash | Purpose::Erase) {
                     keys.push("[P] Programmer");
-                    if self
-                        .unfiltered_devices()
-                        .iter()
-                        .all(|d| self.device_availability(d).is_err())
-                    {
-                        keys.push("[B] Board not connected");
-                    }
+                }
+                if self.can_wait_for_board() {
+                    keys.push("[B] Board not connected");
                 }
                 if self.purpose != Purpose::Rename {
                     keys.push("[D] Diagnose");
                 }
-                if matches!(self.purpose, Purpose::McuInfo | Purpose::Extract) {
+                if matches!(
+                    self.purpose,
+                    Purpose::McuInfo | Purpose::Extract | Purpose::Reset
+                ) {
                     keys.push("[P] Programmer");
                 }
                 keys.push("[ESC] Home");
@@ -3270,6 +3269,17 @@ impl App {
             }
             Screen::Plotter => keys.extend(self.plotter.shortcuts()),
             Screen::Programmers | Screen::Ports | Screen::Profiles => {
+                if self.screen == Screen::Profiles
+                    && let Some(protocol) = self.identification_protocol()
+                {
+                    keys.push(
+                        if matches!(protocol, Protocol::Picoboot | Protocol::Stm32Dfu) {
+                            "[F5] Identify"
+                        } else {
+                            "[F5] Identify (may reset)"
+                        },
+                    );
+                }
                 if self.index < self.item_count() {
                     keys.push("[ENTER] Select");
                 }
@@ -3939,7 +3949,7 @@ mod tests {
     }
 
     #[test]
-    fn name_shortcut_opens_input_and_bootloader_shortcut_is_ignored_on_devices() {
+    fn board_not_connected_opens_profiles_only_for_flash_with_other_boards_present() {
         let mut app = verification_app();
         app.purpose = Purpose::Rename;
         klipper_due(&mut app.devices[0]);
@@ -3949,8 +3959,16 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT));
         assert!(app.screen == Screen::Devices);
         app.purpose = Purpose::Flash;
+        assert!(app.shortcuts().contains(&"[B] Board not connected"));
         app.key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT));
-        assert!(app.screen == Screen::Devices && app.purpose == Purpose::Flash);
+        assert!(app.screen == Screen::Profiles && app.purpose == Purpose::Flash);
+        assert!(app.device.is_none() && !app.operation_active());
+        assert!(app.profiles.iter().any(|b| b.id == "arduino-due-native"));
+        assert!(
+            !app.profiles
+                .iter()
+                .any(|b| b.id == "arduino-due-programming")
+        );
     }
 
     #[test]
