@@ -17,6 +17,7 @@ use crate::{
     firmware::Segment,
 };
 
+pub(crate) mod isp;
 pub(super) mod klipper;
 
 // SAM3X8E flash geometry and register addresses are defined in the SAM3X/A datasheet.

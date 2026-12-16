@@ -424,7 +424,7 @@ fn normalize(segments: &mut Vec<Segment>, board: &Board, protocol: Protocol) -> 
     Ok(())
 }
 
-fn intel_hex(bytes: &[u8]) -> Result<Vec<Segment>> {
+pub(crate) fn intel_hex(bytes: &[u8]) -> Result<Vec<Segment>> {
     let mut base = 0u32;
     let mut eof = false;
     let mut segments = Vec::new();

@@ -61,11 +61,20 @@ fn rules() -> String {
     // These runtime USB IDs are shared with other firmware. Match the USB product as well.
     for (vid, pid, product) in [
         (0x1209, 0x0001, "FFF *Blink"),
+        (0x1209, 0x0001, "FFF 16U2 Loader"),
         (0x2e8a, 0x000a, "Pico SSR Control"),
     ] {
         let _ = writeln!(
             rules,
             "SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", ATTR{{idVendor}}==\"{vid:04x}\", ATTR{{idProduct}}==\"{pid:04x}\", ATTR{{product}}==\"{product}\", GROUP=\"{USB_GROUP}\", MODE=\"0660\", TAG+=\"uaccess\""
+        );
+    }
+    // EEPROM names can change. Scope serial access by the three bridge releases.
+    for model in &crate::usb_name::fff::MODELS {
+        let _ = writeln!(
+            rules,
+            "SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"1209\", ATTRS{{idProduct}}==\"0001\", ATTRS{{bcdDevice}}==\"16{:02x}\", TAG+=\"uaccess\"",
+            model.id
         );
     }
     rules
@@ -323,7 +332,7 @@ mod tests {
             rules
                 .lines()
                 .filter(|line| line.contains("\"1209\""))
-                .all(|line| line.contains("ATTR{product}"))
+                .all(|line| line.contains("ATTR{product}") || line.contains("ATTRS{bcdDevice}"))
         );
     }
 

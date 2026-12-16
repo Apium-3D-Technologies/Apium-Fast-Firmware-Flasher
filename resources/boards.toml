@@ -115,7 +115,11 @@ mcu = "sam3x8e"
 protocol = "sam-ba"
 reset = "due-programming"
 instructions = "Connect the Programming USB port. If needed, hold ERASE briefly, release it, then press RESET."
-usb = [{ vid = 0x2341, pid = 0x003d }, { vid = 0x2a03, pid = 0x003d }]
+usb = [
+  { vid = 0x2341, pid = 0x003d },
+  { vid = 0x2a03, pid = 0x003d },
+  { vid = 0x1209, pid = 0x0001, product = "FFF Due Bridge" },
+]
 offset = 0x00080000
 flash_start = 0x00080000
 flash_end = 0x00100000

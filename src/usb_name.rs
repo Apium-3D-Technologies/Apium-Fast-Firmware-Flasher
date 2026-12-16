@@ -14,8 +14,11 @@ use crate::{
     flash::{self, Cancel, Progress, Stage},
 };
 mod arduino;
+pub(crate) mod due;
+pub(crate) mod fff;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use arduino::DFU_IDS;
+pub(crate) use arduino::{DUE_BRIDGE_HASH, due_application, due_dfu, service_due_dfu};
 mod bridge;
 #[cfg(windows)]
 mod d2xx;
@@ -98,6 +101,7 @@ pub(crate) enum Backend {
     KlipperDue,
     KlipperArm,
     ArduinoDfu,
+    FffBridge,
     MuxTo,
     Ft232r,
     FtX,
@@ -185,6 +189,15 @@ impl Identity {
             identity.backend = Backend::KlipperArm;
             identity.writable = vec![Field::Product];
             identity.reason = "Klipper application flash. Enter ROM programming mode when prompted. Keep the MCU suffix. Firmware updates can replace this name.".into();
+        } else if fff::detected(target).is_some()
+            && target.location.is_some()
+            && target.ports.len() == 1
+        {
+            identity.backend = Backend::FffBridge;
+            identity.writable = FIELDS.to_vec();
+            identity.reason =
+                "FFF Bridge EEPROM. Up to 30 UTF-16 units per field. USB reconnects automatically."
+                    .into();
         } else if let Some(backend) = arduino::backend(target) {
             identity.backend = backend;
             identity.writable = vec![Field::Manufacturer, Field::Product];
@@ -269,6 +282,9 @@ impl Identity {
                         );
                     }
                 }
+            }
+            Backend::FffBridge => {
+                fff::frame(&next)?;
             }
             Backend::ReadOnly => bail!("{}", self.reason),
             _ => {
@@ -367,7 +383,9 @@ impl Identity {
                     "Another attached device already uses this serial number"
                 );
             }
-            if self.backend == Backend::KlipperArm {
+            if self.backend == Backend::FffBridge {
+                fff::configure(&current, &self.values, &next, cancel)?
+            } else if self.backend == Backend::KlipperArm {
                 flash::usb_descriptors::write(
                     &current,
                     next.product.as_deref().context("Missing product")?,
@@ -389,9 +407,13 @@ impl Identity {
         send(
             &mut report,
             Stage::WaitingForReconnect,
-            format!(
-                "Unplug the controller and reconnect it to the same USB port ({location}). FFF will verify the USB descriptors automatically."
-            ),
+            if self.backend == Backend::FffBridge {
+                "Waiting for the renamed FFF Bridge".into()
+            } else {
+                format!(
+                    "Unplug the controller and reconnect it to the same USB port ({location}). FFF will verify the USB descriptors automatically."
+                )
+            },
         );
         let pending = PendingVerification {
             location,
@@ -440,7 +462,8 @@ fn unsupported(d: &Device) -> &'static str {
 }
 
 pub(crate) fn candidate(d: &Device) -> bool {
-    bridge::candidate(d)
+    fff::detected(d).is_some()
+        || bridge::candidate(d)
         || arduino::backend(d).is_some()
         || flash::usb_descriptors::suffix(d).is_some()
 }

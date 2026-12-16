@@ -415,8 +415,18 @@ pub(crate) fn scan_with_diagnostics() -> Result<(Vec<Device>, Vec<String>)> {
             let product = product.as_deref();
             #[cfg(not(target_os = "macos"))]
             let product = info.product_string();
-            let (profiles, boot_protocol) =
-                usb_profiles(info.vendor_id(), info.product_id(), product);
+            let (profiles, boot_protocol) = if let Some(model) = crate::usb_name::fff::model(
+                info.vendor_id(),
+                info.product_id(),
+                info.device_version(),
+            ) {
+                (
+                    vec![boards::get(model.board).expect("FFF Bridge profile")],
+                    None,
+                )
+            } else {
+                usb_profiles(info.vendor_id(), info.product_id(), product)
+            };
             let mut manufacturer = info.manufacturer_string().map(str::to_owned);
             if manufacturer.is_none()
                 && matches!(

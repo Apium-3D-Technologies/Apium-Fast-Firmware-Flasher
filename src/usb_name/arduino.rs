@@ -34,7 +34,7 @@ pub(super) fn backend(d: &Device) -> Option<Backend> {
         return None;
     }
     match d.pid? {
-        0x0243 | 0x0242 | 0x0043 | 0x0042 | 0x0010 | 0x0001 | 0x003d => Some(Backend::ArduinoDfu),
+        0x0243 | 0x0242 | 0x0043 | 0x0042 | 0x0010 | 0x0001 => Some(Backend::ArduinoDfu),
         0x0058 if d.vid == Some(0x2341) => Some(Backend::MuxTo),
         _ => None,
     }
@@ -52,7 +52,7 @@ struct Layout {
     relocate_product: bool,
 }
 
-fn image_for(d: &Device, original: &[u8], edits: &Strings) -> Result<Vec<u8>> {
+pub(super) fn image_for(d: &Device, original: &[u8], edits: &Strings) -> Result<Vec<u8>> {
     let mux = backend(d) == Some(Backend::MuxTo);
     for layout in LAYOUTS
         .iter()
@@ -275,32 +275,105 @@ pub(super) fn write(
         ),
         fraction: None,
     });
-    let mut program = || -> Result<()> {
-        // Write the relocated descriptor before the page referencing it.
-        for (i, (old, new)) in original
-            .as_chunks::<128>()
-            .0
-            .iter()
-            .zip(updated.as_chunks::<128>().0.iter())
-            .enumerate()
-            .rev()
-        {
-            if old != new {
-                flip.write_page((128 * i) as u16, new)?
-            }
-        }
-        ensure!(
-            flip.read(size)? == updated,
-            "Arduino bridge firmware readback failed"
-        );
-        flip.download(&[4, 3, 0])?;
-        // A successful restart can disconnect before the status stage.
-        let _ = flip.download(&[]);
-        Ok(())
-    };
-    (program)()
+    program(&mut flip, &original, &updated)
         .with_context(|| format!("Original Arduino bridge application: {}", file.display()))?;
     Ok(file)
+}
+
+fn program(flip: &mut Flip, original: &[u8], updated: &[u8]) -> Result<()> {
+    let size = original.len();
+    // Write the relocated descriptor before the page referencing it.
+    for (i, (old, new)) in original
+        .as_chunks::<128>()
+        .0
+        .iter()
+        .zip(updated.as_chunks::<128>().0.iter())
+        .enumerate()
+        .rev()
+    {
+        if old != new {
+            flip.write_page((128 * i) as u16, new)?
+        }
+    }
+    ensure!(
+        flip.read(size)? == updated,
+        "Arduino bridge firmware readback failed"
+    );
+    flip.download(&[4, 3, 0])?;
+    // A successful restart can disconnect before the status stage.
+    let _ = flip.download(&[]);
+    Ok(())
+}
+
+pub(crate) fn due_dfu(d: &Device) -> bool {
+    super::fff::loader(d) || (d.vid, d.pid) == (Some(DFU_IDS[1].0), Some(DFU_IDS[1].1))
+}
+
+pub(crate) const DUE_BRIDGE_HASH: &str =
+    "3bf1a8a59ab645519e581dd41b1458a1fa3ebcde62d95b384fcfa43937ba9311";
+
+pub(crate) fn due_application(original: &[u8], product: Option<&str>) -> Result<Vec<u8>> {
+    ensure!(
+        original.len() == 0x3000,
+        "Expected a 12288-byte bridge application"
+    );
+    if original == super::fff::MODELS[0].image
+        || crate::checksum::sha256(original) == DUE_BRIDGE_HASH
+    {
+        ensure!(
+            product.is_none(),
+            "Use fff rename on the running FFF Bridge"
+        );
+        return Ok(original.to_vec());
+    }
+    // Stock image hashes intentionally exclude both writable descriptor slots.
+    // Validate them independently before accepting a replacement application.
+    for (offset, size) in [(236, 50), (288, 46)] {
+        let value = super::bridge::decode(&original[offset..offset + size])?;
+        ensure!(
+            !value.chars().any(char::is_control),
+            "Invalid stored Due USB name"
+        );
+    }
+    if let Some(name) = product {
+        ensure!(
+            !name.trim().is_empty() && !name.chars().any(char::is_control),
+            "Invalid USB product name"
+        );
+    }
+    let due = Device {
+        pid: Some(0x003d),
+        ..Default::default()
+    };
+    image_for(
+        &due,
+        original,
+        &Strings {
+            product: product.map(str::to_owned),
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) fn service_due_dfu(
+    boot: &Device,
+    operation: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    ensure!(
+        due_dfu(boot),
+        "Select the exact ATmega16U2 DFU endpoint shown by fff info --mc Due"
+    );
+    let mut flip = Flip::open(boot)?;
+    let original = flip.read(0x3000)?;
+    ensure!(flip.read(0x3000)? == original, "Unstable DFU readback");
+    if let Some(updated) = operation(&original)? {
+        ensure!(
+            updated.len() == original.len(),
+            "DFU can only update the application"
+        );
+        program(&mut flip, &original, &updated)?;
+    }
+    Ok(())
 }
 
 const LAYOUTS: &[Layout] = &[
