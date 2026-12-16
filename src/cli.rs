@@ -176,14 +176,17 @@ enum Command {
         after_long_help = "Examples\n  fff info --mc Due\n  fff info --mc Due --isp-test --port COM39\n  fff info ARDUINO-UNO-R3\n  fff info com4 --board esp8266\n  fff info serial/by-id/usb-Arduino_Uno-if00\n  fff info usbmodem1101\n  fff info arudino-uno-r3 --auto\n  fff info --auto --no-reset\n  fff info pico --no-reset"
     )]
     Info(InfoArgs),
-    /// List board profiles or show flash details for one profile.
+    /// Find a board by name or MCU, or show details for a profile.
     #[command(
         display_order = 21,
-        after_long_help = "Examples\n  fff boards\n  fff boards arduino-uno-r3"
+        after_long_help = "Examples\n  fff boards\n  fff boards --search rp2040\n  fff boards --search \"stm32 dfu\"\n  fff boards arduino-uno-r3"
     )]
     Boards {
         /// Profile ID from fff boards. Omit it to list all profiles.
         id: Option<String>,
+        /// Match all words in the profile ID, name, MCU or supported protocols.
+        #[arg(short, long, conflicts_with = "id", value_name = "WORDS")]
+        search: Option<String>,
     },
     /// Upload firmware to a target mcu.
     ///
@@ -1421,9 +1424,8 @@ fn dispatch(
             };
             Ok(Output::new(data, text))
         }
-        Command::Boards { id } => {
-            list_boards(id.as_deref(), options).map_err(|error| Error::from_anyhow(2, error))
-        }
+        Command::Boards { id, search } => list_boards(id.as_deref(), search.as_deref(), options)
+            .map_err(|error| Error::from_anyhow(2, error)),
         Command::Flash(args) => flash_command(*args, options, progress),
         Command::Erase(args) => erase_command(args, options, progress),
         Command::Extract(args) => extract_command(args, options, progress),
@@ -1964,30 +1966,49 @@ fn list_json_distinguishes_in_use_free_and_unknown_endpoints() {
     assert_eq!(output["port_owners"][0]["pid"], 19);
 }
 
-fn list_boards(id: Option<&str>, options: RunOptions) -> Result<Output> {
+fn list_boards(id: Option<&str>, search: Option<&str>, options: RunOptions) -> Result<Output> {
     let Some(id) = id else {
-        let text = if options.concise {
-            boards::all()
+        let query = search.unwrap_or_default().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        ensure!(
+            search.is_none() || !terms.is_empty(),
+            "Enter a board name, MCU or protocol after --search."
+        );
+        let profiles: Vec<_> = boards::all()
+            .iter()
+            .filter(|board| {
+                if terms.is_empty() {
+                    return true;
+                }
+                let fields = board.search_fields().join(" ").to_lowercase();
+                terms.iter().all(|term| fields.contains(term))
+            })
+            .collect();
+        let text = if profiles.is_empty() && !options.concise {
+            "No matching profiles. Try fewer words or run fff boards to see all profiles.".into()
+        } else if options.concise {
+            profiles
                 .iter()
                 .map(|board| board.id.as_str())
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
             reports::table(
-                ["Board profile", "Protocol", "Name"],
-                boards::all()
+                ["Board profile", "MCU", "Default", "Name"],
+                profiles
                     .iter()
                     .map(|board| {
                         [
                             board.id.clone(),
-                            board.protocol.name().into(),
+                            board.mcu.clone(),
+                            crate::detection::transport(board, None, None).name().into(),
                             board.name.clone(),
                         ]
                     })
                     .collect(),
             )
         };
-        let entries: Vec<_> = boards::all().iter().map(board_json).collect();
+        let entries: Vec<_> = profiles.into_iter().map(board_json).collect();
         return Ok(Output::new(json!({"boards": entries}), text));
     };
     let board = boards::get(id)?;
@@ -1996,7 +2017,12 @@ fn list_boards(id: Option<&str>, options: RunOptions) -> Result<Output> {
         |address| format!("0x{address:08x}"),
     );
     let text = if options.concise {
-        format!("{}  {}  {}", board.id, board.mcu, board.protocol.name())
+        format!(
+            "{}  {}  {}",
+            board.id,
+            board.mcu,
+            crate::detection::transport(board, None, None).name()
+        )
     } else {
         reports::board(board, &offset)
     };

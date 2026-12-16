@@ -1,7 +1,7 @@
 use crate::{
     access::{PortUsage, PortUsageMap},
     aliases::Aliases,
-    boards::Board,
+    boards::{Board, Protocol},
     devices::{AccessTransport, Device},
     firmware::Range,
     flash::{
@@ -653,13 +653,28 @@ pub(super) fn info_concise(report: &Report) -> String {
 }
 
 pub(super) fn board(board: &Board, offset: &str) -> String {
+    let protocol = crate::detection::transport(board, None, None);
+    let erase = if crate::flash::erase_supported(board, protocol, board.erase_default).is_ok() {
+        format!("{:?}", board.erase_default)
+    } else {
+        format!("Unavailable over {}", protocol.name())
+    };
     fields(
         &board.name,
         &[
             ("Profile", board.id.to_string()),
             ("MCU", board.mcu.to_string()),
-            ("Protocol", board.protocol.name().to_owned()),
-            ("Default erase mode", format!("{:?}", board.erase_default)),
+            ("Default protocol", protocol.name().to_owned()),
+            (
+                "Supported protocols",
+                board
+                    .available_protocols()
+                    .into_iter()
+                    .map(Protocol::name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            ("Standalone erase", erase),
             ("Default address", offset.to_owned()),
             (
                 "Writable range",

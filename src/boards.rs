@@ -129,6 +129,16 @@ pub struct Board {
 }
 
 impl Board {
+    pub(crate) fn search_fields(&self) -> Vec<String> {
+        let mut fields = vec![self.id.clone(), self.name.clone(), self.mcu.clone()];
+        fields.extend(
+            self.available_protocols()
+                .into_iter()
+                .map(|p| p.name().to_owned()),
+        );
+        fields
+    }
+
     pub fn controller(&self) -> &'static crate::controllers::Controller {
         crate::controllers::get(&self.mcu).expect("board controller exists")
     }
