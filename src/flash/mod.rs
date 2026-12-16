@@ -25,6 +25,7 @@ mod dfu;
 mod esp;
 pub(crate) mod esp8266;
 mod pico;
+pub(crate) mod progress;
 mod sam;
 pub(crate) use sam::isp;
 pub(crate) mod usb_descriptors;
@@ -504,7 +505,15 @@ struct Cancelled;
 pub fn execute(
     plan: Prepared,
     cancel: &Cancel,
-    mut progress: impl FnMut(Progress),
+    progress: impl FnMut(Progress),
+) -> Result<Report, Failure> {
+    progress::Scale::upload(&plan).track(progress, |send| execute_upload(plan, cancel, send))
+}
+
+fn execute_upload(
+    plan: Prepared,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<Report, Failure> {
     assert!(
         plan.erase_only.is_none(),
@@ -512,7 +521,7 @@ pub fn execute(
     );
     let mut job = Job {
         cancel,
-        progress: &mut progress,
+        progress,
         changed: false,
         stage: None,
         prepared: Default::default(),

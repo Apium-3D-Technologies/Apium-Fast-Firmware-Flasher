@@ -317,11 +317,19 @@ pub struct EraseReport {
 pub fn execute_erase(
     plan: ErasePrepared,
     cancel: &Cancel,
-    mut progress: impl FnMut(Progress),
+    progress: impl FnMut(Progress),
+) -> Result<EraseReport, Failure> {
+    super::progress::Scale::Erase.track(progress, |send| erase_target(plan, cancel, send))
+}
+
+fn erase_target(
+    plan: ErasePrepared,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<EraseReport, Failure> {
     let mut job = Job {
         cancel,
-        progress: &mut progress,
+        progress,
         changed: false,
         stage: None,
         prepared: Default::default(),
