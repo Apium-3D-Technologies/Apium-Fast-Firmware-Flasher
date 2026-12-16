@@ -21,6 +21,7 @@ pub(crate) mod backup;
 mod esp_manifest;
 
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const UF2_MAGIC: [u8; 8] = [0x55, 0x46, 0x32, 0x0a, 0x57, 0x51, 0x5d, 0x9e];
 
 #[derive(Clone, Debug)]
 pub struct Segment {
@@ -42,6 +43,10 @@ pub enum Source {
     Backup(backup::Backup),
     Segments(Vec<(u32, PathBuf)>),
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Set --offset for this raw binary. Run `fff guide offsets` for details.")]
+pub(crate) struct MissingOffset;
 
 #[derive(Debug)]
 pub struct Firmware {
@@ -118,11 +123,9 @@ pub fn load(source: &Source, board: &Board, protocol: Protocol) -> Result<Firmwa
                     (esp_manifest::segments(&bytes, path, board)?, None)
                 }
                 "bin" if protocol != Protocol::Uf2 => {
-                    let address = offset.or_else(|| binary_offset(&bytes, board)).ok_or_else(|| {
-                        anyhow!(
-                            "Set --offset for this raw binary. Run `fff guide offsets` for details."
-                        )
-                    })?;
+                    let address = offset
+                        .or_else(|| binary_offset(&bytes, board))
+                        .ok_or(MissingOffset)?;
                     (
                         vec![Segment {
                             address,
@@ -248,7 +251,7 @@ pub(crate) fn format(bytes: &[u8]) -> Option<String> {
         Some("fff".into())
     } else if bytes.starts_with(b"\x7fELF") {
         Some("elf".into())
-    } else if bytes.starts_with(&[0x55, 0x46, 0x32, 0x0a, 0x57, 0x51, 0x5d, 0x9e]) {
+    } else if bytes.starts_with(&UF2_MAGIC) {
         Some("uf2".into())
     } else if bytes
         .iter()
@@ -267,12 +270,164 @@ pub(crate) fn format(bytes: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn is_uf2(source: &Source) -> bool {
-    match source {
-        Source::File { path, .. } => read(path)
-            .ok()
-            .is_some_and(|bytes| format(&bytes).as_deref() == Some("uf2")),
-        _ => false,
+    let Source::File { path, .. } = source else {
+        return false;
+    };
+    let mut magic = [0; 8];
+    path.is_file()
+        && File::open(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .is_ok()
+        && magic == UF2_MAGIC
+}
+
+/// Only negative evidence for device selection. A file never identifies a physical device.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum ImageHint {
+    #[default]
+    Unknown,
+    Esp(Option<String>),
+    Uf2(String),
+    Elf(u16),
+    Hex(Range),
+}
+
+impl ImageHint {
+    pub(crate) fn read(source: &Source) -> Result<Self> {
+        let path = match source {
+            Source::File { path, .. } => path,
+            Source::Backup(_) => return Ok(Self::Unknown),
+            Source::Segments(files) => {
+                let mut chip = None;
+                for (_, path) in files {
+                    if let Some(mcu) = esp_image_mcu(&read(path)?) {
+                        ensure!(
+                            chip.as_ref().is_none_or(|previous| previous == &mcu),
+                            "Conflicting ESP chip IDs in firmware segments. Check {}.",
+                            path.display()
+                        );
+                        chip = Some(mcu);
+                    }
+                }
+                return Ok(Self::Esp(chip));
+            }
+        };
+        let bytes = read(path)?;
+        match format(&bytes).as_deref() {
+            Some("uf2") => {
+                let family = bytes.get(28..32).context("Truncated UF2 header")?;
+                let family = u32::from_le_bytes(family.try_into()?);
+                let board = crate::boards::all()
+                    .iter()
+                    .find(|b| matches_family(b, family))
+                    .with_context(|| format!("Unsupported UF2 family 0x{family:08x}"))?;
+                // Check flags, family consistency and block numbering before any USB transition.
+                uf2_segments(&bytes, board)?;
+                Ok(Self::Uf2(board.mcu.clone()))
+            }
+            Some("json") => {
+                let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let chip = manifest["extra_esptool_args"]["chip"]
+                    .as_str()
+                    .context("Missing ESP-IDF chip name")?
+                    .parse::<espflash::target::Chip>()
+                    .context("Unsupported ESP-IDF chip name")?;
+                Ok(Self::Esp(Some(chip.to_string())))
+            }
+            Some("elf") => {
+                let elf = ElfFile32::<object::LittleEndian>::parse(&*bytes)
+                    .context("Expected a little-endian 32-bit ELF image")?;
+                Ok(Self::Elf(elf.elf_header().e_machine(elf.endian()).0))
+            }
+            Some("hex") => {
+                let segments = intel_hex(&bytes)?;
+                let start = segments
+                    .iter()
+                    .map(|s| s.address)
+                    .min()
+                    .context("Empty Intel HEX image")?;
+                let mut end = start;
+                for segment in segments {
+                    end = end.max(segment.end()?);
+                }
+                Ok(Self::Hex(Range { start, end }))
+            }
+            Some(_) => Ok(Self::Unknown),
+            None => Ok(esp_image_mcu(&bytes).map_or(Self::Unknown, |mcu| Self::Esp(Some(mcu)))),
+        }
     }
+
+    pub(crate) fn controller(&self) -> Option<&str> {
+        match self {
+            Self::Esp(Some(mcu)) | Self::Uf2(mcu) => Some(mcu),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches(&self, board: &Board, protocol: Protocol) -> bool {
+        if self
+            .controller()
+            .is_some_and(|id| !board.mcu.eq_ignore_ascii_case(id))
+        {
+            return false;
+        }
+        match self {
+            Self::Unknown => true,
+            Self::Uf2(_) => matches!(protocol, Protocol::Picoboot | Protocol::Uf2),
+            Self::Esp(_) => protocol == Protocol::Esp,
+            Self::Elf(machine) => supports_elf_hex(protocol) && board.elf_machine == Some(*machine),
+            Self::Hex(range) => {
+                supports_elf_hex(protocol)
+                    && range.start >= board.flash_start
+                    && range.end <= board.flash_end
+            }
+        }
+    }
+
+    pub(crate) fn offline_profile(&self) -> Option<&'static Board> {
+        self.controller()?;
+        let mut profiles = crate::boards::all()
+            .iter()
+            .filter(|b| self.matches(b, b.protocol));
+        let only = profiles.next()?;
+        profiles.next().is_none().then_some(only)
+    }
+}
+
+fn matches_family(board: &Board, family: u32) -> bool {
+    board.family == Some(family)
+        || (board.mcu == "rp2350" && matches!(family, 0xe48bff5a | 0xe48bff5b))
+}
+
+fn esp_image_mcu(bytes: &[u8]) -> Option<String> {
+    // Embedded headers are meaningful only in merged images. Embedded data in
+    // unrelated binaries can coincidentally contain 0xe9 and a valid chip ID.
+    for offset in [0, 0x1000, 0x2000] {
+        if offset != 0 && bytes.get(0x8000..0x8002) != Some(&[0xaa, 0x50]) {
+            continue;
+        }
+        if let Some(header) = bytes
+            .get(offset..offset + 24)
+            .filter(|header| header[0] == 0xe9 && (1..=16).contains(&header[1]))
+        {
+            if crate::flash::esp8266::validate_boot_image(&bytes[offset..]).is_ok() {
+                return Some("esp8266".into());
+            }
+            let id = u16::from_le_bytes([header[12], header[13]]);
+            if let Some(board) = crate::boards::all().iter().find(|board| {
+                board.protocol == Protocol::Esp
+                    && board
+                        .mcu
+                        .parse::<espflash::target::Chip>()
+                        .is_ok_and(|chip| {
+                            chip.id() == id && (offset == 0 || chip.boot_address() == offset as u32)
+                        })
+            }) {
+                return Some(board.mcu.clone());
+            }
+        }
+    }
+    None
 }
 
 /// Hints narrow profiles; they never replace the target's active identity check.
@@ -353,11 +508,31 @@ fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn read(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+/// Reject missing or unusable inputs before discovery can reset a controller.
+pub(crate) fn check_inputs(source: &Source) -> Result<()> {
+    match source {
+        Source::File { path, .. } => check_file(path),
+        Source::Segments(paths) => paths.iter().try_for_each(|(_, path)| check_file(path)),
+        Source::Backup(_) => Ok(()),
+    }
+}
+
+fn check_file(path: &Path) -> Result<()> {
     let metadata =
         std::fs::metadata(path).with_context(|| format!("Could not access {}", path.display()))?;
     ensure!(metadata.is_file(), "Firmware input must be a regular file.");
+    ensure!(metadata.len() != 0, "{} is empty.", path.display());
+    ensure!(
+        metadata.len() <= MAX_FILE_BYTES,
+        "{} exceeds 128 MiB.",
+        path.display()
+    );
+    Ok(())
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    check_file(path)?;
+    let mut bytes = Vec::new();
     let file = File::open(path).with_context(|| format!("Could not open {}", path.display()))?;
     ensure!(
         file.metadata()?.is_file(),
@@ -597,8 +772,7 @@ fn uf2_segments(bytes: &[u8], board: &Board) -> Result<Vec<Segment>> {
             "UF2 requires an MCU family ID and a flash image."
         );
         ensure!(
-            board.family == Some(family)
-                || (board.mcu == "rp2350" && matches!(family, 0xe48bff5a | 0xe48bff5b)),
+            matches_family(board, family),
             "UF2 family 0x{family:08x} is incompatible with {}.",
             board.name
         );
@@ -863,6 +1037,54 @@ fn validate_esp_headers(segments: &[Segment], chip: espflash::target::Chip) -> R
 #[cfg(test)]
 mod esp_header_tests {
     use super::*;
+
+    #[test]
+    fn segment_headers_must_agree_and_an_embedded_marker_is_not_a_chip_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (boot, app) = (dir.path().join("boot.bin"), dir.path().join("app.bin"));
+        let mut header = [0; 24];
+        header[..2].copy_from_slice(&[0xe9, 1]);
+        std::fs::write(&boot, header)?;
+        std::fs::write(&app, header)?;
+        let source = Source::Segments(vec![(0x1000, boot), (0x10000, app.clone())]);
+        assert_eq!(
+            ImageHint::read(&source)?.offline_profile().unwrap().id,
+            "esp32"
+        );
+        header[12..14].copy_from_slice(&espflash::target::Chip::Esp32c3.id().to_le_bytes());
+        std::fs::write(app, header)?;
+        assert!(ImageHint::read(&source).is_err());
+        let mut unrelated = vec![0; 0x1000];
+        unrelated.extend(header);
+        assert!(esp_image_mcu(&unrelated).is_none());
+        Ok(())
+    }
+    #[test]
+    fn all_esp32_profiles_use_the_same_chip_ids_for_detection_and_validation() -> Result<()> {
+        let mut header = [0; 24];
+        header[0] = 0xe9;
+        header[1] = 1;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("app.bin");
+        for board in crate::boards::all()
+            .iter()
+            .filter(|b| b.mcu.starts_with("esp32"))
+        {
+            let chip = board.mcu.parse::<espflash::target::Chip>()?;
+            header[12..14].copy_from_slice(&chip.id().to_le_bytes());
+            std::fs::write(&path, header)?;
+            let source = Source::File {
+                path: path.clone(),
+                offset: None,
+            };
+            assert_eq!(
+                ImageHint::read(&source)?.controller(),
+                Some(board.mcu.as_str())
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn merged_and_application_images_must_match_the_selected_esp_chip() {
         let mut header = vec![0; 24];
