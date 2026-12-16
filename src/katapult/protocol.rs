@@ -115,7 +115,7 @@ impl<L: Link> Session<L> {
                 progress,
                 Stage::Writing,
                 "Writing Klipper",
-                Some(index as f64 / count as f64),
+                Some(0.5 * index as f64 / count as f64),
             );
             // STM32 Katapult accepts exact repeats of the current block.
             let response = self
@@ -137,7 +137,7 @@ impl<L: Link> Session<L> {
                 progress,
                 Stage::Verifying,
                 "Reading back Klipper",
-                Some(index as f64 / count as f64),
+                Some(0.5 + 0.5 * index as f64 / count as f64),
             );
             let read = self.command(
                 REQUEST_BLOCK,
@@ -319,13 +319,16 @@ mod tests {
             let info = session.connect()?;
             assert_eq!(info.build.as_deref(), Some("katapult-fixture"));
             let mut writing = false;
+            let mut fractions = Vec::new();
             let result = session.program(
                 &info,
                 &[1, 2, 3],
                 &Cancel::default(),
                 &mut writing,
-                &mut |_| {},
+                &mut |p| fractions.push(p.fraction.unwrap()),
             );
+            assert!(fractions.starts_with(&[0.0, 0.5]));
+            assert_eq!(fractions.last() == Some(&1.0), !corrupt_read);
             assert!(writing);
             if result.is_ok() {
                 session.restart()?;

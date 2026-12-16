@@ -391,12 +391,18 @@ impl Report {
     }
 }
 
-pub fn flash(request: Request, cancel: &Cancel, mut progress: impl FnMut(Progress)) -> Report {
+// A combined update reserves the first quarter for backup and bootloader DFU.
+const BOOT_SHARE: f64 = 0.25;
+
+pub fn flash(request: Request, cancel: &Cancel, progress: impl FnMut(Progress)) -> Report {
     let mut report = Report {
         board: request.board.clone(),
         ..Report::default()
     };
-    if let Err(error) = operation(&request, cancel, &mut progress, &mut report) {
+    let result = flash::progress::Scale::Direct.track(progress, |mut send| {
+        operation(&request, cancel, &mut send, &mut report)
+    });
+    if let Err(error) = result {
         report.error = Some(format!("{error:#}"));
     }
     report
@@ -517,7 +523,14 @@ fn operation(
                 target.as_ref().map(|t| t.uuid),
                 cancel,
                 &mut report.may_have_changed,
-                &mut *progress,
+                |mut update| {
+                    if update.stage == Stage::Connecting {
+                        update.fraction = None;
+                    } else {
+                        update.fraction = update.fraction.map(|part| part * BOOT_SHARE);
+                    }
+                    progress(update);
+                },
             );
             if backup.is_file() {
                 report.boot_region_backup = Some(backup);
@@ -708,12 +721,20 @@ fn finish<L: Link>(
             u64::from(segment.address) + padded as u64 <= u64::from(board.flash_end),
             "The padded firmware image crosses the application flash boundary"
         );
+        let start = if report.bootloader_installed {
+            BOOT_SHARE
+        } else {
+            0.0
+        };
         session.program(
             &identity,
             &segment.data,
             cancel,
             &mut report.may_have_changed,
-            progress,
+            &mut |mut update| {
+                update.fraction = update.fraction.map(|part| start + part * (1.0 - start));
+                progress(update);
+            },
         )?;
         report.klipper_verified = true;
         report.bytes_verified = segment.data.len();

@@ -677,31 +677,34 @@ pub(crate) fn install_katapult(
     expected_uuid: Option<crate::katapult::Uuid>,
     cancel: &Cancel,
     written: &mut bool,
-    mut progress: impl FnMut(Progress),
+    progress: impl FnMut(Progress),
 ) -> Result<crate::katapult::Uuid> {
     let target = plan.device.as_ref().context("Select a ROM DFU device")?;
     let _lock = lock_target(target, Protocol::Stm32Dfu)?;
     let target = target.revalidate(&devices::scan()?)?;
     let target = crate::setup::prepare_active(&target)?;
-    let mut job = Job {
-        cancel,
-        progress: &mut progress,
-        changed: false,
-        stage: None,
-        prepared: Default::default(),
-        evidence: Evidence::default(),
-    };
-    let uuid = dfu::katapult_backup(plan.board, &target, backup, expected_uuid, &mut job)?;
-    job.check()?;
-    // Let a boot-region write finish once started. Cancelling between DFU erase
-    // and readback would leave the board with an incomplete bootloader.
-    let complete = Cancel::default();
-    job.cancel = &complete;
-    let result = dfu::run(plan, &target, &mut job);
-    *written |= job.changed;
-    result
-        .with_context(|| format!("Katapult ROM DFU. Boot-region backup: {}", backup.display()))?;
-    Ok(uuid)
+    progress::Scale::upload(plan).track(progress, |progress| {
+        let mut job = Job {
+            cancel,
+            progress,
+            changed: false,
+            stage: None,
+            prepared: Default::default(),
+            evidence: Evidence::default(),
+        };
+        let uuid = dfu::katapult_backup(plan.board, &target, backup, expected_uuid, &mut job)?;
+        job.check()?;
+        // Let a boot-region write finish once started. Cancelling between DFU erase
+        // and readback would leave the board with an incomplete bootloader.
+        let complete = Cancel::default();
+        job.cancel = &complete;
+        let result = dfu::run(plan, &target, &mut job);
+        *written |= job.changed;
+        result.with_context(|| {
+            format!("Katapult ROM DFU. Boot-region backup: {}", backup.display())
+        })?;
+        Ok(uuid)
+    })
 }
 
 fn target_failure(error: anyhow::Error) -> Failure {

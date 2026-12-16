@@ -865,14 +865,17 @@ impl App {
                 let [message, bar] =
                     Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(body);
                 render_text(frame, message, "Updating Klipper", &self.status);
-                if let Some(fraction) = self.progress.as_ref().and_then(|update| update.fraction) {
-                    frame.render_widget(
-                        ratatui::widgets::Gauge::default()
-                            .block(panel("Progress"))
-                            .ratio(fraction.clamp(0.0, 1.0)),
-                        bar,
-                    );
-                }
+                let fraction = self
+                    .progress
+                    .as_ref()
+                    .and_then(|update| update.fraction)
+                    .unwrap_or_default();
+                frame.render_widget(
+                    ratatui::widgets::Gauge::default()
+                        .block(panel("Progress"))
+                        .ratio(fraction.clamp(0.0, 1.0)),
+                    bar,
+                );
             }
             View::Result => {
                 render_text(frame, body, "Klipper update result", &wizard.status);
