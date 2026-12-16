@@ -1,10 +1,28 @@
 # `fff flash`
 
 ```sh
-fff flash <board> <firmware>
+fff flash [board] <firmware>
 ```
 
-Upload a local firmware image. Use `--dry-run` to inspect addresses and erase ranges before writing.
+With one recognized device, start with `fff flash firmware.bin --dry-run`. Check the board, addresses and erase ranges. Remove `--dry-run` to upload. A live upload can reset a device during identification.
+
+If the connection does not identify a unique flash layout, run `fff boards --search <MCU>` and choose the exact profile. Use `fff flash pico blink.uf2 --dry-run` to preview a file offline. With multiple boards, add an exact ID or port from `fff list`.
+
+## Automatic selection
+
+FFF checks the current connection and firmware for each command. It does not remember a previously selected board. Use `--device`, `--port` or `--alias` to select a physical target. Use `--board` for the layout and `--protocol` to restrict the connection.
+
+| Evidence | What FFF can use |
+| --- | --- |
+| ESP-IDF manifest or recognized ESP image header | The chip ID narrows serial identification to ESP. Separate `--segment` headers must agree. |
+| UF2 family ID | Matching controllers and USB bootloaders. A shared RP2040 family ID cannot distinguish board models. |
+| ELF machine type or Intel HEX addresses | Exclude incompatible programming protocols and memory ranges. |
+| MCU signature or factory ID | Match the controller and compatible profiles. FFF asks for a layout if protected regions may differ. |
+| STM32 DFU geometry | Narrow the list of compatible layouts. Confirm the board even if only one catalog entry remains. |
+
+With no device selector, `fff flash build/flasher_args.json --dry-run` can preview a unique profile offline. The JSON plan reports `identity_source` as `firmware`. The preview does not confirm the connected chip or its flash capacity.
+
+Live identification can interrupt a running application. On an unknown serial port FFF can try ESP and STK500 handshakes. An addressed HEX image can narrow the serial path to STM32 UART. Use `--protocol` to allow only one handshake. A confirmed ATmega328P with an unknown STK500v1 board uses the conservative 30 KiB upload window. RP2040 and RP2350 in BOOTSEL use conservative 2 MiB and 4 MiB upload profiles respectively when identified over PICOBOOT. These fallback profiles do not select a standalone erase or backup range.
 
 ## Arguments
 
@@ -32,7 +50,7 @@ Upload a local firmware image. Use `--dry-run` to inspect addresses and erase ra
 | `--manifest` | Backup JSON file path | `--manifest backup.json` | Load a raw backup's board, MCU, address, and checksum. |
 | `--erase` | `page` or `chip` | `--erase chip` | Erase touched pages or sectors, or request full-chip erase. |
 | `--yes` | — | `--yes` | Confirm full-chip erase or a Katapult bootloader installation. |
-| `--allow-unverified` | — | `--allow-unverified` | Allow a transport without immediate readback, such as a UF2 drive. |
+| `--allow-unverified` | — | `--allow-unverified` | Allow a transport without immediate readback, such as a UF2 drive or Arduino DFU. Interactive uploads can ask for confirmation. Previews need no confirmation. |
 | `--require-verify` | — | `--require-verify` | Require device verification. Conflicts with `--allow-unverified`. |
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. Required for unattended process termination. |
@@ -66,6 +84,10 @@ fff flash klipper.bin --can --host printer
 ```
 
 ## Notes
+
+The terminal preview groups adjacent erase sectors. JSON retains each individual sector. Use `--require-verify` to reject any upload without readback, including in previews.
+
+Use [`fff flash due firmware.bin`](due.md) for either Arduino Due USB port. If both are connected, choose the port or supply `--port`. SAM-BA uploads erase both banks. A request for `--erase page` is rejected. External AVR programmers require a full-controller profile and confirmation of chip erase.
 
 A firmware-only invocation can use `--board`, a detected device with a known profile, or the metadata in a `.fff` backup. Explicit board and offset settings must agree with backup metadata. For a Katapult dry run, specify the profile with `--board`.
 
