@@ -307,6 +307,15 @@ fn read_flash(
     length: u32,
     job: &Job<'_>,
 ) -> Result<Vec<u8>> {
+    read_packets(connection, address, length, |_| job.check())
+}
+
+fn read_packets(
+    connection: &mut Connection,
+    address: u32,
+    length: u32,
+    mut before_packet: impl FnMut(usize) -> Result<()>,
+) -> Result<Vec<u8>> {
     let block_size = 1024;
     send(
         connection,
@@ -320,7 +329,7 @@ fn read_flash(
     )?;
     let mut data = Vec::with_capacity(length as usize);
     while data.len() < length as usize {
-        job.check()?;
+        before_packet(data.len())?;
         let packet: Vec<u8> = connection
             .read_flash_response()?
             .context("Missing ESP8266 flash data")?
@@ -345,7 +354,13 @@ fn read_flash(
     Ok(data)
 }
 
-fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>) -> Result<()> {
+fn write_flash(
+    connection: &mut Connection,
+    segment: &Segment,
+    job: &mut Job<'_>,
+    offset: usize,
+    total: usize,
+) -> Result<()> {
     let block_size = 1024usize;
     let size = segment.data.len().try_into()?;
     job.mutate()?;
@@ -360,11 +375,7 @@ fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>
         },
         size,
     )?;
-    job.emit(
-        Stage::Writing,
-        format!("Writing ESP8266 flash at 0x{:08x}", segment.address),
-        None,
-    );
+    let mut written = offset;
     for (index, chunk) in segment.data.chunks(block_size).enumerate() {
         job.check()?;
         send(
@@ -377,6 +388,12 @@ fn write_flash(connection: &mut Connection, segment: &Segment, job: &mut Job<'_>
             },
             chunk.len() as u32,
         )?;
+        written += chunk.len();
+        job.emit(
+            Stage::Writing,
+            "Writing ESP8266 flash",
+            Some(written as f64 / total as f64),
+        );
     }
     send(connection, Command::FlashEnd { reboot: false }, 0)
 }
@@ -600,6 +617,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 .controller()
                 .touched_sectors(&plan.firmware.segments, 0, capacity)?;
         let mut desired = Vec::with_capacity(touched.len());
+        let total = super::progress::sector_bytes(&touched);
+        let mut read = 0;
+        job.preserving(read, total);
         for (_, range) in touched {
             let length = range.end - range.start;
             let original = if plan.settings.erase == Erase::Chip
@@ -614,6 +634,8 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 original,
                 &plan.firmware.segments,
             )?);
+            read += u64::from(length);
+            job.preserving(read, total);
         }
         let desired = crate::controllers::coalesce(desired, 65536)?;
         job.remember("esp8266", &desired);
@@ -650,26 +672,38 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         job.emit(Stage::Erasing, "Erasing the full ESP8266 flash", None);
         send(&mut connection, Command::EraseFlash, capacity)?;
     }
+    let total: usize = desired.iter().map(|s| s.data.len()).sum();
+    let mut written = 0;
     for segment in &desired {
         if already_written {
             break;
         }
-        write_flash(&mut connection, segment, job)?;
+        write_flash(&mut connection, segment, job, written, total)?;
+        written += segment.data.len();
     }
     for segment in desired {
         let size = segment.data.len().try_into()?;
-        job.emit(
-            Stage::Verifying,
-            format!("Verifying ESP8266 sector at 0x{:08x}", segment.address),
-            None,
-        );
-        let actual = read_flash(&mut connection, segment.address, size, job)?;
+        let actual = read_packets(&mut connection, segment.address, size, |received| {
+            job.check()?;
+            let done = job.evidence.bytes_verified + received as u64;
+            job.emit(
+                Stage::Verifying,
+                "Verifying ESP8266 flash",
+                Some(done as f64 / total as f64),
+            );
+            Ok(())
+        })?;
         ensure!(
             actual == segment.data,
             "ESP8266 flash verification failed at 0x{:08x}",
             segment.address
         );
         job.evidence.bytes_verified += u64::from(size);
+        job.emit(
+            Stage::Verifying,
+            "Verifying ESP8266 flash",
+            Some(job.evidence.bytes_verified as f64 / total as f64),
+        );
     }
     job.evidence.verification_method = Some("esp8266-readback".into());
     job.check()?;

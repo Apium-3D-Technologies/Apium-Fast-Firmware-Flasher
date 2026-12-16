@@ -283,17 +283,16 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     } else {
         let mut aligned = Vec::new();
         if plan.settings.erase == Erase::Page {
-            job.emit(
-                Stage::Connecting,
-                "Reading ESP erase sectors to preserve existing data",
-                None,
-            );
             let directory = tempfile::tempdir()?;
-            for (_, range) in plan.board.controller().touched_sectors(
+            let sectors = plan.board.controller().touched_sectors(
                 &plan.firmware.segments,
                 plan.board.flash_start,
                 plan.board.flash_end,
-            )? {
+            )?;
+            let total = super::progress::sector_bytes(&sectors);
+            let mut read = 0;
+            job.preserving(read, total);
+            for (_, range) in sectors {
                 job.check()?;
                 ensure!(
                     range.end <= capacity,
@@ -321,6 +320,8 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                     bytes,
                     &plan.firmware.segments,
                 )?;
+                read += merged.data.len() as u64;
+                job.preserving(read, total);
                 aligned.push((merged.address, merged.data));
             }
         } else {
@@ -389,14 +390,16 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     let mut progress = EspProgress {
         job,
         finished: 0,
-        total: segments.len(),
+        total: aligned.iter().map(|(_, data)| data.len()).sum(),
+        length: 0,
         blocks: 1,
     };
-    for segment in &segments {
+    for (segment, (_, data)) in segments.iter().zip(&aligned) {
         if already_written {
             break;
         }
         progress.job.check()?;
+        progress.length = data.len();
         flasher.write_bins_to_flash(std::slice::from_ref(segment), &mut progress)?;
     }
     job.check()?;
@@ -789,32 +792,41 @@ struct EspProgress<'a, 'b> {
     job: &'a mut Job<'b>,
     finished: usize,
     total: usize,
+    length: usize,
     blocks: usize,
 }
 
-impl ProgressCallbacks for EspProgress<'_, '_> {
-    fn init(&mut self, address: u32, total: usize) {
-        self.blocks = total.max(1);
+impl EspProgress<'_, '_> {
+    fn report(&mut self, stage: Stage, part: f64) {
+        let done = self.finished as f64 + self.length as f64 * part;
         self.job.emit(
-            Stage::Writing,
-            format!("Writing ESP image at 0x{address:08x}"),
-            Some(self.finished as f64 / self.total as f64),
+            stage,
+            "Programming and verifying ESP flash",
+            Some(done / self.total as f64),
         );
+    }
+}
+
+impl ProgressCallbacks for EspProgress<'_, '_> {
+    fn init(&mut self, _address: u32, total: usize) {
+        self.blocks = total.max(1);
+        self.report(Stage::Writing, 0.0);
     }
 
     fn update(&mut self, current: usize) {
-        let fraction = (self.finished as f64 + (current as f64 / self.blocks as f64).min(1.0))
-            / self.total as f64;
-        self.job
-            .emit(Stage::Writing, "Writing ESP flash", Some(fraction));
+        self.report(
+            Stage::Writing,
+            0.9 * (current as f64 / self.blocks as f64).min(1.0),
+        );
     }
 
     fn verifying(&mut self) {
-        self.job.emit(Stage::Verifying, "Verifying ESP flash", None);
+        self.report(Stage::Verifying, 0.9);
     }
 
     fn finish(&mut self, _skipped: bool) {
-        self.finished += 1;
+        self.report(Stage::Verifying, 1.0);
+        self.finished += self.length;
     }
 }
 
@@ -831,6 +843,43 @@ fn validate_security(flags: u32, crypt_counter: u8) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn segment_progress_counts_bytes_and_skipped_checksums() {
+        let mut updates = Vec::new();
+        let mut job = Job {
+            cancel: &super::super::Cancel::default(),
+            progress: &mut |p| updates.push(p),
+            changed: false,
+            stage: None,
+            prepared: Default::default(),
+            evidence: Default::default(),
+        };
+        let mut progress = EspProgress {
+            job: &mut job,
+            finished: 0,
+            total: 16384,
+            length: 4096,
+            blocks: 1,
+        };
+        // espflash can skip a matching segment without calling init.
+        progress.finish(true);
+        progress.length = 12288;
+        progress.init(4096, 2);
+        progress.update(1);
+        progress.update(2);
+        progress.verifying();
+        progress.finish(false);
+        let values = updates
+            .iter()
+            .map(|p| p.fraction.unwrap())
+            .collect::<Vec<_>>();
+        assert!(values.is_sorted());
+        assert_eq!(values[0], 0.25);
+        assert_eq!(values[1], 0.25);
+        assert!(values[2] > 0.5 && values[3] < 1.0);
+        assert_eq!(values.last(), Some(&1.0));
+    }
+
     #[test]
     fn secured_firmware_is_not_overwritten() {
         let error = validate_security(1, 0).unwrap_err();
