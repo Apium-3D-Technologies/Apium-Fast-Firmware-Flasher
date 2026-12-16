@@ -206,12 +206,22 @@ impl Recorder<'_> {
             .operation
             .context("Simulated flash was not started")?;
         let mut elapsed_ms = 0;
-        for (stage, frames, message) in [
-            (Stage::Connecting, 2, "Connecting to the board"),
-            (Stage::Erasing, 2, "Erasing the affected flash sectors"),
-            (Stage::Writing, 7, "Writing the firmware"),
-            (Stage::Verifying, 5, "Verifying the written firmware"),
-            (Stage::Restarting, 2, "Restarting the board"),
+        let mut start = 0.0;
+        for (stage, frames, end, message) in [
+            (Stage::Connecting, 2, 0.0, "Connecting to the board"),
+            (
+                Stage::Reading,
+                2,
+                0.05,
+                "Reading Pico sectors to preserve existing data",
+            ),
+            (
+                Stage::Writing,
+                12,
+                0.99,
+                "Programming and verifying Pico flash",
+            ),
+            (Stage::Restarting, 2, 1.0, "Starting Pico firmware"),
         ] {
             for frame in 1..=frames {
                 self.app.upload_started = Some(Instant::now() - Duration::from_millis(elapsed_ms));
@@ -220,12 +230,15 @@ impl Recorder<'_> {
                     Progress {
                         stage,
                         message: message.into(),
-                        fraction: Some(f64::from(frame) / f64::from(frames)),
+                        fraction: Some(
+                            start + (end - start) * f64::from(frame) / f64::from(frames),
+                        ),
                     },
                 ));
                 self.capture(FRAME_MS)?;
                 elapsed_ms += u64::from(FRAME_MS);
             }
+            start = end;
         }
         self.app.upload_started = Some(Instant::now() - Duration::from_millis(elapsed_ms));
         self.app.message(Message::Finished(operation, Ok(report)));

@@ -44,11 +44,35 @@ impl App {
         }
     }
 
+    fn interleaved_upload(&self) -> bool {
+        self.purpose == Purpose::Flash
+            && self.settings.protocol.is_some_and(|protocol| {
+                flash::progress::interleaved(
+                    protocol,
+                    self.board.map_or("", |board| board.mcu.as_str()),
+                )
+            })
+    }
+
+    fn progress_phase(&self) -> (&'static str, usize) {
+        let Some(progress) = &self.progress else {
+            return stage_name(Stage::Connecting);
+        };
+        // Some transports erase, program and verify each sector before the next.
+        // Keep the gauge and the highlighted step on the same overall phase.
+        if self.interleaved_upload() {
+            match progress.stage {
+                Stage::Erasing | Stage::Writing | Stage::Verifying => return ("Flashing", 1),
+                Stage::Restarting | Stage::WaitingForReconnect => {
+                    return (stage_name(progress.stage).0, 2);
+                }
+                _ => {}
+            }
+        }
+        stage_name(progress.stage)
+    }
+
     fn render_progress_bar(&self, frame: &mut Frame<'_>, area: Rect) -> Rect {
-        let stage = self
-            .progress
-            .as_ref()
-            .map_or(Stage::Connecting, |progress| progress.stage);
         let fraction = self
             .progress
             .as_ref()
@@ -68,7 +92,7 @@ impl App {
             Constraint::Length(if area.height >= 6 { 3 } else { 1 }),
         ])
         .areas(area);
-        let phase = stage_name(stage).0;
+        let phase = self.progress_phase().0;
         let (label, style) = match fraction {
             Some(fraction) => (
                 format!("{phase}  {:.0}%", fraction * 100.0),
@@ -1077,18 +1101,19 @@ impl App {
             ));
         }
         self.render_details(frame, info, "Flashing", rows);
-        let stage = self
-            .progress
-            .as_ref()
-            .map_or(Stage::Connecting, |progress| progress.stage);
-        let (_, current) = stage_name(stage);
+        let (_, current) = self.progress_phase();
         let mut spans = Vec::new();
-        let labels = if area.width < 50 {
-            ["Link", "Erase", "Write", "Verify", "Run"]
+        let labels: &[&str] = if self.interleaved_upload() {
+            &["Prepare", "Flash & verify", "Restart"]
+        } else if area.width < 50 {
+            &["Link", "Erase", "Write", "Verify", "Run"]
         } else {
-            ["Connect", "Erase", "Write", "Verify", "Restart"]
+            &["Connect", "Erase", "Write", "Verify", "Restart"]
         };
-        for (index, title) in labels.into_iter().enumerate() {
+        for (index, &title) in labels.iter().enumerate() {
+            if index == 3 && self.settings.protocol.is_some_and(|p| !p.verifies_upload()) {
+                continue;
+            }
             if index > 0 {
                 spans.push(Span::raw(" · "));
             }
@@ -1356,6 +1381,48 @@ fn table_rows<'a>(
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn sector_steps_share_a_stable_gauge_and_highlight() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Upload);
+        for protocol in [
+            Protocol::Picoboot,
+            Protocol::Esp,
+            Protocol::Swd,
+            Protocol::Jtag,
+        ] {
+            app.settings.protocol = Some(protocol);
+            for width in [40, 80] {
+                let mut terminal = Terminal::new(TestBackend::new(width, 15))?;
+                let mut previous = None;
+                for stage in [Stage::Erasing, Stage::Writing, Stage::Verifying] {
+                    app.progress = Some(Progress {
+                        stage,
+                        message: "Programming and verifying flash".into(),
+                        fraction: Some(0.42),
+                    });
+                    terminal.draw(|frame| app.render_upload(frame, frame.area()))?;
+                    let buffer = terminal.backend().buffer();
+                    let contains = |text| {
+                        (0..15).any(|y| {
+                            (0..width)
+                                .map(|x| buffer[(x, y)].symbol())
+                                .collect::<String>()
+                                .contains(text)
+                        })
+                    };
+                    assert!(contains("Prepare · Flash & verify · Restart"));
+                    assert!(contains("Flashing  42%"));
+                    if let Some(ref previous) = previous {
+                        assert_eq!(previous, buffer);
+                    }
+                    previous = Some(buffer.clone());
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn file_browser_scrolls_only_when_the_selection_leaves_the_view() -> Result<()> {
