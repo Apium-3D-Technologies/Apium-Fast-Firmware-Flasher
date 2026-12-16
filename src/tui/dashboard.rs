@@ -3,11 +3,16 @@ use super::*;
 use crate::flash::{Stage, Verification};
 use ratatui::{
     text::Text,
-    widgets::{Cell, Gauge, Row, Table, TableState},
+    widgets::{Gauge, Row, Table, TableState},
 };
 
 const SUCCESS: Color = Color::Green;
 const WARNING: Color = Color::Yellow;
+
+fn table_panel(title: &str) -> Block<'_> {
+    let white = Style::new().fg(Color::White);
+    panel(title).style(white).border_style(white)
+}
 
 impl App {
     fn render_details(
@@ -1282,11 +1287,9 @@ fn detail_field((label, value): (&str, String)) -> DetailRow {
 
 impl App {
     fn table_state(&self, area: Rect, count: usize) -> TableState {
-        // Data rows alternate with separators below the header and its margin.
-        let rows = count.saturating_mul(2).saturating_sub(1);
-        let selected = self.index.min(count.saturating_sub(1)) * 2;
+        let selected = self.index.min(count.saturating_sub(1));
         let height = panel("").inner(area).height.saturating_sub(2);
-        let offset = self.viewport.start(selected, rows, usize::from(height));
+        let offset = self.viewport.start(selected, count, usize::from(height));
         TableState::default()
             .with_offset(offset)
             .with_selected(Some(selected))
@@ -1301,18 +1304,18 @@ impl App {
         values: Vec<Vec<String>>,
         widths: Vec<Constraint>,
     ) {
-        let border = panel(title);
+        let border = table_panel(title);
         if values.is_empty() {
             frame.render_widget(border, area);
             return;
         }
         let mut state = self.table_state(area, values.len());
-        let rows = table_rows(values.into_iter().map(Row::new), area.width, headers.len());
+        let rows = values.into_iter().map(Row::new);
         frame.render_stateful_widget(
             Table::new(rows, widths)
                 .header(
                     Row::new(headers.iter().map(|value| value.to_string()))
-                        .style(Style::new().fg(MUTED))
+                        .style(Style::new().bold())
                         .bottom_margin(1),
                 )
                 .block(border)
@@ -1347,34 +1350,19 @@ impl App {
             Row::new(values).style(style)
         });
         frame.render_stateful_widget(
-            Table::new(table_rows(rows, area.width, headers.len()), widths)
+            Table::new(rows, widths)
                 .header(
                     Row::new(headers.iter().copied())
-                        .style(Style::new().fg(MUTED))
+                        .style(Style::new().bold())
                         .bottom_margin(1),
                 )
-                .block(panel(title))
+                .block(table_panel(title))
                 .column_spacing(2)
                 .highlight_symbol("› "),
             area,
             &mut state,
         );
     }
-}
-
-fn table_rows<'a>(
-    rows: impl Iterator<Item = Row<'a>>,
-    width: u16,
-    columns: usize,
-) -> impl Iterator<Item = Row<'a>> {
-    let rule = Cell::new("─".repeat(usize::from(width))).column_span(columns as u16);
-    let separator = Row::new([rule]).style(Style::new().fg(MUTED));
-    rows.enumerate().flat_map(move |(index, row)| {
-        (index > 0)
-            .then(|| separator.clone())
-            .into_iter()
-            .chain(std::iter::once(row))
-    })
 }
 
 #[cfg(test)]
@@ -1435,21 +1423,21 @@ mod tests {
                 size: Some(1),
             })
             .collect();
-        let mut terminal = Terminal::new(TestBackend::new(44, 9))?;
-        // Three files fit, with one separator between adjacent files.
+        let mut terminal = Terminal::new(TestBackend::new(44, 7))?;
+        // Three files fit below the header and its margin.
         use KeyCode::{Down, End, Home, Up};
         for (key, first, selected_y) in [
             (Home, "0", 3),
+            (Down, "0", 4),
             (Down, "0", 5),
-            (Down, "0", 7),
-            (Down, "1", 7),
-            (Up, "1", 5),
+            (Down, "1", 5),
+            (Up, "1", 4),
             (Up, "1", 3),
             (Up, "0", 3),
-            (Down, "0", 5),
-            (End, "3", 7),
-            (Down, "3", 7),
-            (Up, "3", 5),
+            (Down, "0", 4),
+            (End, "3", 5),
+            (Down, "3", 5),
+            (Up, "3", 4),
         ] {
             app.key(KeyEvent::new(key, KeyModifiers::NONE));
             terminal.draw(|frame| app.render_files(frame, frame.area(), "Firmware"))?;
@@ -1461,7 +1449,8 @@ mod tests {
     }
 
     #[test]
-    fn table_separators_keep_the_selected_row_visible() -> Result<(), std::convert::Infallible> {
+    fn tables_show_adjacent_white_rows_and_highlight_selection()
+    -> Result<(), std::convert::Infallible> {
         let mut terminal = Terminal::new(TestBackend::new(32, 7))?;
         for devices in [false, true] {
             let mut app = App::new(mpsc::channel().0);
@@ -1487,9 +1476,11 @@ mod tests {
                 }
             })?;
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(3, 3)].symbol(), "S");
-            assert_eq!(buffer[(3, 4)].symbol(), "─");
-            assert_eq!(buffer[(3, 4)].fg, MUTED);
+            assert_eq!(buffer[(0, 0)].fg, Color::White);
+            assert_eq!(buffer[(3, 1)].fg, Color::White);
+            assert_eq!(buffer[(3, 3)].symbol(), "F");
+            assert_eq!(buffer[(3, 4)].symbol(), "S");
+            assert_eq!(buffer[(3, 4)].fg, Color::White);
             assert_eq!(buffer[(3, 5)].symbol(), "T");
             assert_eq!(buffer[(3, 5)].bg, ACCENT);
         }

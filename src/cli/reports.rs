@@ -398,20 +398,14 @@ fn styled_table<const COLUMNS: usize>(
             widths[column] -= 1;
         }
     }
-    let separator_style = AnsiColor::BrightBlack.on_default();
-    let rule = |left: char, joint: char, right: char, gray_horizontal: bool| {
+    let rule = |left: char, joint: char, right: char| {
         let mut line = String::new();
         line.push(left);
         for (index, width) in widths.iter().enumerate() {
             if index > 0 {
                 line.push(joint);
             }
-            let horizontal = "─".repeat(width + 2);
-            line.push_str(&terminal::highlight(
-                &horizontal,
-                separator_style,
-                gray_horizontal,
-            ));
+            line.push_str(&"─".repeat(width + 2));
         }
         line.push(right);
         line
@@ -423,22 +417,13 @@ fn styled_table<const COLUMNS: usize>(
             let _ = write!(text, " {rendered}{:padding$} │", "");
         }
     };
-    let mut text = rule('╭', '┬', '╮', false);
+    let mut text = rule('╭', '┬', '╮');
     format_row(
         &mut text,
         headers.map(|header| (header, terminal::highlight(header, TITLE, rich))),
     );
-    let horizontal_only = cfg!(target_os = "linux");
-    let separator = terminal::highlight(
-        &rule('├', '┼', '┤', rich && horizontal_only),
-        separator_style,
-        rich && !horizontal_only,
-    );
-    let _ = write!(text, "\n{separator}");
-    for (index, row) in rows.into_iter().enumerate() {
-        if index > 0 {
-            let _ = write!(text, "\n{separator}");
-        }
+    let _ = write!(text, "\n{}", rule('├', '┼', '┤'));
+    for row in rows {
         let mut columns = std::array::from_fn::<_, COLUMNS, _>(|i| {
             let cell = &row[i];
             cell.text
@@ -462,7 +447,7 @@ fn styled_table<const COLUMNS: usize>(
             format_row(&mut text, cells.map(Option::unwrap_or_default));
         }
     }
-    let _ = write!(text, "\n{}", rule('╰', '┴', '╯', false));
+    let _ = write!(text, "\n{}", rule('╰', '┴', '╯'));
     text
 }
 
@@ -1074,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn table_draws_gray_rules_between_logical_rows() {
+    fn table_only_separates_the_header_from_the_data() {
         let text = styled_table(
             ["Device", "Port"],
             vec![
@@ -1088,19 +1073,11 @@ mod tests {
             None,
         );
         let lines: Vec<_> = text.lines().collect();
-        let device_rule = "─".repeat(11);
-        let port_rule = "─".repeat(6);
-        let expected = if cfg!(target_os = "linux") {
-            format!("├\x1b[90m{device_rule}\x1b[0m┼\x1b[90m{port_rule}\x1b[0m┤")
-        } else {
-            format!("\x1b[90m├{device_rule}┼{port_rule}┤\x1b[0m")
-        };
-        assert_eq!(lines[2], expected);
+        assert_eq!(lines[2], "├───────────┼──────┤");
         assert!(lines[3].contains("First"));
         assert!(lines[4].contains("continued"));
-        assert_eq!(lines[5], lines[2]);
-        assert!(lines[6].contains("Second"));
-        assert!(lines[7].starts_with('╰'));
+        assert!(lines[5].contains("Second"));
+        assert!(lines[6].starts_with('╰'));
     }
 
     #[test]
@@ -1149,7 +1126,6 @@ mod tests {
             ]
         );
         assert_eq!(width(mega_row), width(top));
-        assert!(lines.next().unwrap().contains('┼'));
         assert_eq!(cells(lines.next().unwrap()).last().unwrap(), "-");
         let bottom = lines.next().unwrap();
         assert!(bottom.starts_with('╰') && bottom.ends_with('╯'));
