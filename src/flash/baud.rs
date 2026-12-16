@@ -52,7 +52,7 @@ pub(super) fn candidates(requested: Option<u32>, recovery: u8, previous: Option<
 pub(super) fn native_usb(target: &crate::devices::Device) -> bool {
     // Espressif's hardware Serial/JTAG interface. USB CDC line coding does not
     // set the physical USB link speed; do not benchmark UART divisors here.
-    target.vid == Some(0x303a) && target.pid == Some(0x1001)
+    target.esp_serial_jtag()
 }
 
 #[cfg(test)]

@@ -302,33 +302,35 @@ pub(crate) fn display_value(value: &serde_json::Value) -> String {
 }
 
 pub(crate) fn transport(target: &Device, board: Option<&Board>) -> Option<Protocol> {
-    if target.id.starts_with("probe:") {
-        Some(Protocol::Swd)
-    } else if target.boot_ready(Protocol::Picoboot) {
-        Some(Protocol::Picoboot)
-    } else {
-        board
-            .or_else(|| crate::detection::board(target))
-            .or_else(|| crate::detection::pico_rom_profile(target))
-            .and_then(|b| {
-                planner::OperationPlan::resolve(
-                    planner::Action::Info,
-                    b,
-                    Some(target),
-                    None,
-                    EraseMode::Application,
-                )
-                .ok()
-            })
-            .map(|plan| plan.protocol)
-            .or(target.boot_protocol)
+    let endpoint = planner::identity_transport(target);
+    if matches!(endpoint, Some(Protocol::Swd | Protocol::Picoboot)) {
+        return endpoint;
     }
+    board
+        .or_else(|| crate::detection::board(target))
+        .or_else(|| crate::detection::pico_rom_profile(target))
+        .and_then(|b| {
+            planner::OperationPlan::resolve(
+                planner::Action::Info,
+                b,
+                Some(target),
+                None,
+                b.erase_default,
+            )
+            .ok()
+        })
+        .map(|plan| plan.protocol)
+        .or(endpoint)
 }
 
 pub(crate) fn supports_no_reset(target: &Device, protocol: Protocol) -> bool {
     matches!(
         protocol,
-        Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu | Protocol::Bossac
+        Protocol::Picoboot
+            | Protocol::Stm32Dfu
+            | Protocol::ArduinoDfu
+            | Protocol::Bossac
+            | Protocol::SamBa
     ) && target.boot_ready(protocol)
 }
 
@@ -670,6 +672,14 @@ mod tests {
         assert!(rendered.contains(report.restart_hint().unwrap()));
         assert_eq!(report.observed_controller(), Some("stm32f446"));
         Ok(())
+    }
+
+    #[test]
+    fn no_reset_accepts_only_an_active_due_rom() {
+        let mut target = Device::explicit_port(Path::new("unopened"));
+        assert!(!supports_no_reset(&target, Protocol::SamBa));
+        target.boot_protocol = Some(Protocol::SamBa);
+        assert!(supports_no_reset(&target, Protocol::SamBa));
     }
 
     #[test]

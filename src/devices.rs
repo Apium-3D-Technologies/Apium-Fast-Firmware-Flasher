@@ -131,6 +131,10 @@ impl Device {
         self.boot_protocol == Some(protocol) && (protocol != Protocol::Uf2 || self.volume.is_some())
     }
 
+    pub(crate) fn esp_serial_jtag(&self) -> bool {
+        (self.vid, self.pid) == (Some(0x303a), Some(0x1001))
+    }
+
     pub fn compatible(&self, board: &Board) -> bool {
         self.compatible_protocol(board, board.protocol)
             || (self.id.starts_with("probe:") && self.compatible_protocol(board, Protocol::Swd))

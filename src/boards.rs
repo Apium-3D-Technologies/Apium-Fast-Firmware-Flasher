@@ -102,6 +102,9 @@ pub struct Board {
     pub protocol: Protocol,
     #[serde(default)]
     pub protocols: Vec<Protocol>,
+    /// Conservative upload layout after a matching controller read on this transport.
+    #[serde(default)]
+    pub auto_flash: Option<Protocol>,
     pub reset: Reset,
     pub instructions: String,
     #[serde(default)]
@@ -221,6 +224,24 @@ static DATABASE: LazyLock<Database> = LazyLock::new(|| {
                 .is_none_or(|offset| (board.flash_start..board.flash_end).contains(&offset)),
             "board offset outside writable flash"
         );
+        if let Some(protocol) = board.auto_flash {
+            assert!(board.supports(protocol));
+            for other in database
+                .board
+                .iter()
+                .filter(|b| b.mcu == board.mcu && b.supports(protocol) && b.id != board.id)
+            {
+                assert_ne!(
+                    other.auto_flash,
+                    Some(protocol),
+                    "ambiguous automatic profile"
+                );
+                assert!(
+                    board.flash_start >= other.flash_start && board.flash_end <= other.flash_end,
+                    "automatic profile exceeds a protected layout"
+                );
+            }
+        }
         if board.erase_default == crate::flash::EraseMode::Full {
             assert!(
                 board.flash_start == board.controller().flash_start

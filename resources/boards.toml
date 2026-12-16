@@ -46,6 +46,7 @@ reference = "https://github.com/arduino/ArduinoCore-renesas/blob/main/variants/M
 
 [[board]]
 id = "arduino-nano-atmega328p"
+auto_flash = "stk500v1"
 name = "Arduino Nano (ATmega328P)"
 mcu = "atmega328p"
 protocol = "stk500v1"
@@ -404,6 +405,7 @@ reference = "https://docs.espressif.com/projects/esptool/en/latest/esp32p4/"
 
 [[board]]
 id = "pico"
+auto_flash = "picoboot"
 name = "Raspberry Pi Pico / Pico H (RP2040) (no WiFi)"
 mcu = "rp2040"
 protocol = "uf2"
@@ -488,6 +490,7 @@ reference = "https://github.com/bigtreetech/SKR-Pico/blob/master/Klipper/README.
 
 [[board]]
 id = "pico-2"
+auto_flash = "picoboot"
 name = "Raspberry Pi Pico 2 / Pico 2 with headers (RP2350) (no WiFi)"
 mcu = "rp2350"
 protocol = "uf2"

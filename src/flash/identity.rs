@@ -12,6 +12,66 @@ pub struct IdentityReport {
     pub board_candidates: Vec<String>,
 }
 
+pub(crate) fn can_identify(target: &Device, protocol: Protocol) -> bool {
+    match protocol {
+        Protocol::Esp | Protocol::Stm32Uart | Protocol::Stk500v1 | Protocol::Stk500v2 => {
+            target.ports.len() == 1 && target.boot_protocol.is_none()
+        }
+        Protocol::Swd | Protocol::Jtag => target.id.starts_with("probe:"),
+        Protocol::Stm32Dfu | Protocol::Picoboot | Protocol::SamBa => target.boot_ready(protocol),
+        _ => false,
+    }
+}
+
+// Use all catalogued handshake speeds, with the reviewed profile's rates first.
+// This temporary profile is never used to decide what may be written.
+fn serial_seed(target: &Device, protocol: Protocol) -> Result<Board> {
+    let profiles = crate::boards::all()
+        .iter()
+        .filter(|b| b.protocol == protocol && target.compatible_protocol(b, protocol));
+    let mut seed = profiles
+        .clone()
+        .max_by_key(|b| (b.auto_flash == Some(protocol), b.baud.len()))
+        .context("No compatible serial bootloader profile")?
+        .clone();
+    for &rate in profiles.flat_map(|b| &b.baud) {
+        if !seed.baud.contains(&rate) {
+            seed.baud.push(rate);
+        }
+    }
+    Ok(seed)
+}
+
+/// Probe exactly one transport, retaining explicit user speed settings.
+pub(crate) fn identify_protocol(
+    target: &Device,
+    protocol: Protocol,
+    baud: Option<u32>,
+    cancel: &Cancel,
+) -> Result<IdentityReport> {
+    ensure!(
+        can_identify(target, protocol),
+        "Choose the exact board profile for {} on {}.",
+        protocol.name(),
+        target.id
+    );
+    let seed = matches!(protocol, Protocol::Stk500v1 | Protocol::Stk500v2)
+        .then(|| serial_seed(target, protocol))
+        .transpose()?;
+    read_identity(
+        target.clone(),
+        seed.as_ref(),
+        ReadOptions {
+            protocol: Some(protocol),
+            allow_reset: true,
+            programmer: None,
+            baud,
+        },
+        cancel,
+        |_| {},
+    )
+}
+
 pub(crate) fn programmer_board(
     target: &Device,
     programmer: &str,
@@ -44,8 +104,42 @@ pub fn inspect(
     allow_reset: bool,
     programmer: Option<&str>,
     cancel: &Cancel,
+    progress: impl FnMut(Progress),
+) -> Result<IdentityReport> {
+    read_identity(
+        target,
+        board,
+        ReadOptions {
+            protocol,
+            allow_reset,
+            programmer,
+            baud: None,
+        },
+        cancel,
+        progress,
+    )
+}
+
+struct ReadOptions<'a> {
+    protocol: Option<Protocol>,
+    allow_reset: bool,
+    programmer: Option<&'a str>,
+    baud: Option<u32>,
+}
+
+fn read_identity(
+    target: Device,
+    board: Option<&Board>,
+    options: ReadOptions<'_>,
+    cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<IdentityReport> {
+    let ReadOptions {
+        protocol,
+        allow_reset,
+        programmer,
+        baud,
+    } = options;
     let detected_programmer = target.programmer().map(str::to_owned);
     let programmer = programmer.or(detected_programmer.as_deref());
     let board = board
@@ -54,13 +148,12 @@ pub fn inspect(
     let protocol = protocol
         .or_else(|| programmer.map(|_| Protocol::AvrProgrammer))
         .or_else(|| board.map(|b| crate::detection::transport(b, Some(&target), None)))
-        .or_else(|| target.id.starts_with("probe:").then_some(Protocol::Swd))
-        .or_else(|| target.boot_ready(Protocol::Picoboot).then_some(Protocol::Picoboot))
-        .or(target.boot_protocol)
+        .or_else(|| planner::identity_transport(&target))
         .context("Choose the board or transport for this connection; an adapter alone does not identify its MCU")?;
     ensure!(
         allow_reset
-            || (protocol == Protocol::Bossac && target.boot_ready(protocol))
+            || (matches!(protocol, Protocol::Bossac | Protocol::SamBa)
+                && target.boot_ready(protocol))
             || matches!(
                 protocol,
                 Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
@@ -117,8 +210,8 @@ pub fn inspect(
     let mut dfu_geometry = None;
     match protocol {
         Protocol::Stm32Uart => {
-            let baud = board
-                .and_then(|b| b.baud.first().copied())
+            let baud = baud
+                .or_else(|| board.and_then(|b| b.baud.first().copied()))
                 .unwrap_or(115200);
             let (id, capacity) = super::uart::inspect(&target, baud, &job)?;
             stm_id = Some(id);
@@ -219,7 +312,7 @@ pub fn inspect(
             } else {
                 let board = board
                     .context("Choose an AVR board profile before probing its serial bootloader")?;
-                super::avr::inspect(board, &target, protocol, programmer, None, &mut job)?
+                super::avr::inspect(board, &target, protocol, programmer, baud, &mut job)?
             };
             if !matches!(protocol, Protocol::AvrProgrammer | Protocol::Jtag2Updi) {
                 report.source = "bootloader_signature";
@@ -274,4 +367,24 @@ pub fn inspect(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generic_stk_probe_uses_catalog_rates_but_usb_limits_them() -> Result<()> {
+        let mut target = Device {
+            ports: vec!["mock".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            serial_seed(&target, Protocol::Stk500v1)?.baud,
+            [115200, 57600, 19200]
+        );
+        target.board_candidates = vec!["arduino-uno-r3".into()];
+        assert_eq!(serial_seed(&target, Protocol::Stk500v1)?.baud, [115200]);
+        assert!(serial_seed(&target, Protocol::Stk500v2).is_err());
+        Ok(())
+    }
 }

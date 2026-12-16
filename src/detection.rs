@@ -196,6 +196,7 @@ pub fn capabilities(device: &Device) -> Capabilities {
             Some(Reset::DueProgramming) => "due_programming",
             Some(Reset::DueNative) => "due_native",
             _ if device.boot_protocol.is_some() => "bootloader",
+            _ if device.esp_serial_jtag() => "esp_usb_serial_jtag",
             _ if !device.ports.is_empty() => "serial",
             _ if device.id.starts_with("probe:") => "debug_probe",
             _ => "usb",
@@ -402,14 +403,13 @@ fn selectable_protocol(
     operation: Operation,
 ) -> bool {
     let compatible = |endpoint: &Device| {
-        if endpoint.protocol_access_issue(protocol).is_some() {
-            return false;
-        }
-        if matches!(operation, Operation::Extract) {
-            crate::flash::extract::supports_endpoint(board, endpoint, protocol)
-        } else {
-            endpoint.compatible_protocol(board, protocol)
-        }
+        crate::flash::planner::Action::for_operation(operation).map_or_else(
+            || {
+                endpoint.protocol_access_issue(protocol).is_none()
+                    && endpoint.compatible_protocol(board, protocol)
+            },
+            |action| action.selectable(board, endpoint, protocol),
+        )
     };
     if compatible(device) {
         return true;
@@ -431,35 +431,21 @@ pub(crate) fn profiles_for(
         if device.id.starts_with("programmer:") && board.protocol != Protocol::AvrProgrammer {
             return false;
         }
-        let protocols = std::iter::once(board.protocol)
-            .chain(board.protocols.iter().copied())
-            .chain([Protocol::Swd, Protocol::Jtag, Protocol::AvrProgrammer]);
-        let usable =
-            protocols.filter(|&protocol| selectable_protocol(device, board, protocol, operation));
+        let usable = crate::flash::planner::Action::for_operation(operation)
+            .map_or_else(
+                || board.available_protocols(),
+                |action| action.protocols(board),
+            )
+            .into_iter()
+            .any(|protocol| selectable_protocol(device, board, protocol, operation));
         match operation {
-            Operation::Flash | Operation::Extract => usable.count() != 0,
-            Operation::McuInfo => usable.clone().any(|protocol| protocol != Protocol::Uf2),
-            Operation::Erase => usable.clone().any(|protocol| {
-                [
-                    crate::flash::EraseMode::Application,
-                    crate::flash::EraseMode::Full,
-                ]
-                .into_iter()
-                .any(|mode| crate::flash::erase_supported(board, protocol, mode).is_ok())
-            }),
-            Operation::Reset => {
-                if crate::flash::reset::available(board, device) {
-                    return true;
-                }
-                device.ports.len() > 1
-                    && device.ports.iter().any(|port| {
-                        let mut endpoint = device.clone();
-                        endpoint.ports = vec![port.clone()];
-                        crate::flash::reset::available(board, &endpoint)
-                    })
-            }
+            Operation::Flash
+            | Operation::Extract
+            | Operation::McuInfo
+            | Operation::Erase
+            | Operation::Reset => usable,
             Operation::Bootloader => {
-                usable.count() != 0
+                usable
                     && match boot_entry(device, board) {
                         BootEntry::Ready
                         | BootEntry::Touch1200

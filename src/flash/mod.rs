@@ -12,8 +12,8 @@ mod preflight;
 pub(crate) use erase::inactive_image;
 pub use erase::supported as erase_supported;
 pub use erase::{EraseCheck, EraseMode, ErasePrepared, EraseReport, execute_erase};
-pub(crate) use identity::programmer_board;
 pub use identity::{IdentityReport, inspect};
+pub(crate) use identity::{can_identify, identify_protocol, programmer_board};
 mod bootloader;
 pub(crate) mod probe;
 mod recovery;
@@ -256,7 +256,10 @@ impl Prepared {
                 .and_then(Device::programmer)
                 .map(str::to_owned);
         }
-        let uf2_image = firmware::is_uf2(source);
+        let uf2_image = board.supports(Protocol::Picoboot)
+            && device.is_some()
+            && settings.protocol.is_none()
+            && firmware::is_uf2(source);
         let protocol = flash_protocol(board, device.as_ref(), &settings, uf2_image);
         let mut selected = settings.clone();
         selected.protocol = Some(protocol);
@@ -264,7 +267,7 @@ impl Prepared {
         selected.validate(board)?;
         if let Some(device) = &device {
             ensure!(
-                device.compatible_protocol(board, protocol),
+                planner::Action::Flash.supports(board, Some(device), protocol, board.erase_default),
                 "The selected device is incompatible with {}.",
                 board.name
             );

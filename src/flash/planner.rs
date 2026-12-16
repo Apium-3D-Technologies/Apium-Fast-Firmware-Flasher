@@ -1,7 +1,53 @@
 //! Passive operation planning shared by the CLI, TUI and offline previews.
 use super::*;
+use crate::{boards, detection::Operation, firmware::ImageHint};
 
-#[derive(Clone, Copy, Debug, Serialize)]
+/// Transport evidence common to active identification and MCU information.
+pub(crate) fn identity_transport(target: &Device) -> Option<Protocol> {
+    if target.id.starts_with("probe:") {
+        Some(Protocol::Swd)
+    } else if target.boot_ready(Protocol::Picoboot) {
+        Some(Protocol::Picoboot)
+    } else {
+        target.boot_protocol.or_else(|| {
+            (target.esp_serial_jtag() && target.ports.len() == 1).then_some(Protocol::Esp)
+        })
+    }
+}
+
+pub(crate) fn identification_protocols(
+    target: &Device,
+    hint: &ImageHint,
+    requested: Option<Protocol>,
+) -> Vec<Protocol> {
+    let explicit = requested.or_else(|| identity_transport(target));
+    let possible = |p| {
+        if !super::can_identify(target, p) {
+            return false;
+        }
+        boards::all()
+            .iter()
+            .any(|b| target.compatible_protocol(b, p) && hint.matches(b, p))
+    };
+    if let Some(protocol) = explicit {
+        return possible(protocol).then_some(protocol).into_iter().collect();
+    }
+    if target.ports.len() != 1 || crate::detection::firmware_reported_controller(target).is_some() {
+        return Vec::new();
+    }
+    // Never send a UART handshake just because the port exists. An addressed
+    // image can rule out all serial protocols except STM32 ROM.
+    let mut serial: Vec<_> = [Protocol::Esp, Protocol::Stk500v1, Protocol::Stk500v2]
+        .into_iter()
+        .filter(|&p| possible(p))
+        .collect();
+    if serial.is_empty() && matches!(hint, ImageHint::Hex(_)) && possible(Protocol::Stm32Uart) {
+        serial.push(Protocol::Stm32Uart);
+    }
+    serial
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Flash,
@@ -9,6 +55,148 @@ pub(crate) enum Action {
     Extract,
     Info,
     Reset,
+}
+
+impl Action {
+    pub(crate) fn protocols(self, board: &Board) -> Vec<Protocol> {
+        let mut protocols = board.available_protocols();
+        // The Due supports SWD readback only, through the programming layout.
+        if self == Self::Extract && board.reset == crate::boards::Reset::DueProgramming {
+            protocols.push(Protocol::Swd);
+        }
+        protocols
+    }
+
+    pub(crate) fn for_operation(operation: Operation) -> Option<Self> {
+        Some(match operation {
+            Operation::Flash => Self::Flash,
+            Operation::Erase => Self::Erase,
+            Operation::Extract => Self::Extract,
+            Operation::Reset => Self::Reset,
+            Operation::McuInfo => Self::Info,
+            _ => return None,
+        })
+    }
+
+    /// The same predicate drives discovery, profile menus and execution plans.
+    /// Access issues are handled separately so setup can repair an explicit selection.
+    pub(crate) fn supports(
+        self,
+        board: &Board,
+        device: Option<&Device>,
+        protocol: Protocol,
+        mode: EraseMode,
+    ) -> bool {
+        let compatible = || {
+            board.supports(protocol)
+                && device.is_none_or(|d| d.compatible_protocol(board, protocol))
+        };
+        match self {
+            Self::Flash => compatible(),
+            Self::Extract => device.map_or_else(
+                || board.supports(protocol) && protocol != Protocol::Uf2,
+                |d| extract::supports_endpoint(board, d, protocol),
+            ),
+            Self::Erase => compatible() && erase_supported(board, protocol, mode).is_ok(),
+            Self::Reset => device.map_or_else(
+                || reset::available_offline(board, protocol),
+                |d| {
+                    protocol == crate::detection::transport(board, Some(d), None)
+                        && reset::available(board, d)
+                },
+            ),
+            Self::Info => protocol != Protocol::Uf2 && compatible(),
+        }
+    }
+
+    pub(crate) fn selectable(self, board: &Board, device: &Device, protocol: Protocol) -> bool {
+        device.protocol_access_issue(protocol).is_none()
+            && (self.supports(board, Some(device), protocol, board.erase_default)
+                || (self == Self::Erase
+                    && [EraseMode::Application, EraseMode::Full]
+                        .into_iter()
+                        .any(|mode| self.supports(board, Some(device), protocol, mode))))
+    }
+}
+
+/// A short list is not proof of identity. In particular a generic adapter,
+/// file size or DFU geometry alone cannot establish the installed layout.
+pub(crate) struct Profiles {
+    pub automatic: Option<&'static Board>,
+    pub choices: Vec<&'static Board>,
+}
+
+impl Profiles {
+    pub(crate) fn connected(
+        device: &Device,
+        operation: Operation,
+        requested: Option<Protocol>,
+    ) -> Self {
+        let action = Action::for_operation(operation);
+        let known = crate::detection::board(device).or_else(|| {
+            matches!(
+                operation,
+                Operation::Reset | Operation::Bootloader | Operation::McuInfo
+            )
+            .then(|| crate::detection::pico_rom_profile(device))
+            .flatten()
+        });
+        let choices: Vec<_> = crate::detection::profiles_for(device, operation)
+            .filter(|b| {
+                requested.is_none_or(|p| action.is_some_and(|a| a.selectable(b, device, p)))
+            })
+            .filter(|b| {
+                !device.esp_serial_jtag() || requested.is_some() || b.protocol == Protocol::Esp
+            })
+            .collect();
+        Self {
+            automatic: known.filter(|b| choices.iter().any(|c| c.id == b.id)),
+            choices,
+        }
+    }
+
+    pub(crate) fn identified(device: &Device, action: Action, identity: &IdentityReport) -> Self {
+        let protocol = identity.protocol;
+        let choices: Vec<_> = identity
+            .board_candidates
+            .iter()
+            .filter_map(|id| boards::get(id).ok())
+            .filter(|b| {
+                identity
+                    .controller_candidates
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(&b.mcu))
+            })
+            .filter(|b| {
+                device.board_candidates.is_empty() || device.board_candidates.contains(&b.id)
+            })
+            .filter(|b| action.selectable(b, device, protocol))
+            .collect();
+        let automatic =
+            if identity.controller_candidates.len() != 1 || identity.source == "dfu_geometry" {
+                None
+            } else if let [only] = choices.as_slice() {
+                // A transport filter cannot prove that a board has no protected
+                // bootloader. Other layouts on the same silicon still matter.
+                let conflicting_layout = boards::all().iter().any(|b| {
+                    b.mcu == only.mcu
+                        && b.protocol != Protocol::AvrProgrammer
+                        && (b.flash_start != only.flash_start || b.flash_end != only.flash_end)
+                });
+                (identity.board_candidates.len() == 1
+                    && (!conflicting_layout
+                        || crate::detection::board(device).is_some_and(|b| b.id == only.id)))
+                .then_some(*only)
+            } else if action == Action::Flash {
+                choices
+                    .iter()
+                    .copied()
+                    .find(|b| b.auto_flash == Some(protocol))
+            } else {
+                None
+            };
+        Self { automatic, choices }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -70,7 +258,9 @@ impl OperationPlan {
                 start: board.flash_start,
                 end: board.flash_end,
             },
-            identity_source: if device.is_some_and(|d| d.board_candidates.contains(&board.id)) {
+            identity_source: if device.is_some_and(|d| {
+                d.board_candidates.len() == 1 && d.board_candidates.contains(&board.id)
+            }) {
                 "usb_profile"
             } else {
                 "selected_profile"
@@ -106,39 +296,13 @@ impl OperationPlan {
         mode: EraseMode,
     ) -> Result<Self> {
         let preferred = crate::detection::transport(board, device, requested);
-        let usable = |protocol| match action {
-            Action::Extract => device.map_or_else(
-                || board.supports(protocol) && protocol != Protocol::Uf2,
-                |d| extract::supports_endpoint(board, d, protocol),
-            ),
-            Action::Erase => {
-                erase_supported(board, protocol, mode).is_ok()
-                    && device.is_none_or(|d| d.compatible_protocol(board, protocol))
-            }
-            Action::Reset => {
-                protocol == preferred
-                    && device.map_or_else(
-                        || reset::available_offline(board, protocol),
-                        |d| reset::available(board, d),
-                    )
-            }
-            Action::Info => {
-                board.supports(protocol)
-                    && protocol != Protocol::Uf2
-                    && device.is_none_or(|d| d.compatible_protocol(board, protocol))
-            }
-            Action::Flash => unreachable!(),
-        };
+        let usable = |protocol| action.supports(board, device, protocol, mode);
         if usable(preferred) {
             return Ok(Self::selected(action, board, device, preferred));
         }
         if requested.is_none()
             && device.is_some()
-            && let Some(protocol) = [board.protocol]
-                .into_iter()
-                .chain(board.protocols.iter().copied())
-                .chain([Protocol::Swd, Protocol::Jtag, Protocol::AvrProgrammer])
-                .find(|&p| usable(p))
+            && let Some(protocol) = action.protocols(board).into_iter().find(|&p| usable(p))
         {
             return Ok(Self::selected(action, board, device, protocol));
         }
@@ -181,6 +345,28 @@ fn drive_upload(
 mod tests {
     use super::*;
     use crate::boards;
+
+    #[test]
+    fn a_single_transport_match_does_not_prove_the_installed_bootloader() {
+        let target = Device {
+            ports: vec!["mock".into()],
+            ..Default::default()
+        };
+        let identity = IdentityReport {
+            device: target.id.clone(),
+            protocol: Protocol::Stm32Uart,
+            source: "silicon",
+            silicon_id: None,
+            flash_capacity: Some(512 * 1024),
+            controller_candidates: vec!["stm32f446".into()],
+            board_candidates: vec!["nucleo-f446re".into()],
+        };
+        for action in [Action::Flash, Action::Erase, Action::Extract] {
+            let profiles = Profiles::identified(&target, action, &identity);
+            assert!(profiles.automatic.is_none());
+            assert_eq!(profiles.choices.len(), 1);
+        }
+    }
 
     #[test]
     fn nano_every_usb_modes_select_distinct_silicon_and_boundaries() -> Result<()> {
