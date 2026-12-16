@@ -6,6 +6,30 @@ fff info <board>
 
 Read MCU information from a connected target.
 
+## Arduino Due USB and bridge
+
+Use `fff info --mc Due` (also `--micro-controller Due`) to inspect the
+USB connections without opening a serial port. Add `--port COM34` to
+show just one. For an active chip read use `fff info due --port COM34`.
+See [Arduino Due](due.md) for the wiring and recovery requirements.
+
+| Additional flag | Purpose |
+| --- | --- |
+| `--status` | Show passive USB status, the default. |
+| `--check FILE` | Check an application offline. Optionally add `--bootloader FILE`. |
+| `--isp-test --port PORT` | Test the RAM helper on Native SAM-BA without driving pins. |
+| `--dfu --port PORT` | Ask a provisioned FFF Due Bridge to enter DFU. |
+| `--backup` | Read and save the ATmega16U2 flash visible to the selected transport. |
+| `--flash-bootloader` | Install the bundled bridge. Wired ISP also installs FFF Loader. |
+| `--update FILE` or `--restore FILE` | Verify and install a supported image. Only wired ISP accepts a separate `--bootloader FILE` for writing. |
+| `--rename PRODUCT` | Edit the product of a recognized stock image. Use `fff rename` for a running FFF Bridge. |
+| `--bridge-license` | Print the bundled LUFA license. |
+
+For backup, installation, update and stock rename, select an active DFU
+endpoint with `--device ID` or a level-shifted ISP connection with
+`--wired --port PORT`. The latter requires a Native SAM-BA endpoint.
+Only pass `--yes` after checking the physical target.
+
 ## Arguments
 
 | Argument | Value / type | Example | Description |

@@ -39,6 +39,7 @@ Run `fff` in a terminal to open the interactive interface, or choose a command b
 | [`fff extract`](extract.md) | Read firmware into a new backup file. |
 | [`fff reset`](reset.md) | Reset a controller. |
 | [`fff bootloader`](bootloader.md) | Enter bootloader or onboard programming mode. |
+| [`fff info --mc Due`](due.md) | Identify Arduino Due USB connections and service the 16U2 bridge. |
 | [`fff monitor`](monitor.md) | Receive and send serial data. |
 
 When an operation needs a serial port on Windows, Linux, or macOS, FFF lists the visible processes holding that port by name and PID. In an interactive terminal or the TUI, confirm to terminate the listed processes and continue the same operation. Declining stops the operation.
