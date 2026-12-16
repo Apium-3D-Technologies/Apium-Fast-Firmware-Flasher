@@ -372,15 +372,16 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     if plan.erase_only.is_some() {
         drop(core);
         let sectors = plan.erase_sectors()?;
-        for (_, range) in &sectors {
+        let total = super::progress::sector_bytes(&sectors);
+        for (index, (_, range)) in sectors.iter().enumerate() {
             job.check()?;
             let current_uid = silicon.uid(&mut session.core(0)?)?;
             ensure!(current_uid == uid, "Connected controller changed");
             job.mutate()?;
             job.emit(
                 Stage::Erasing,
-                format!("Erasing flash sector at 0x{:08x}", range.start),
-                None,
+                "Erasing flash sectors",
+                Some(index as f64 / sectors.len() as f64),
             );
             probe_rs::flashing::erase(
                 &mut session,
@@ -399,7 +400,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 super::erase::verify_blank(address, &data)?;
                 address += data.len() as u32;
                 job.evidence.bytes_verified += data.len() as u64;
-                job.emit(Stage::Verifying, "Verifying erased flash", None);
+                job.checking_blank(total);
             }
         }
         job.evidence.verification_method = Some("probe-blank-readback".into());
@@ -410,15 +411,20 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         plan.board.flash_start,
         plan.board.flash_end,
     )?;
+    let total = super::progress::sector_bytes(&sectors);
     let merged = if let Some(cached) = job.prepared("probe") {
         cached
     } else {
         let mut merged = Vec::new();
+        let mut read = 0;
+        job.preserving(read, total);
         for (_, range) in sectors {
             job.check()?;
             let mut data = vec![0; (range.end - range.start) as usize];
             core.read_8(u64::from(range.start), &mut data)
                 .context("Cannot preserve protected or unreadable flash; no erase performed")?;
+            read += data.len() as u64;
+            job.preserving(read, total);
             merged.push(crate::controllers::preserve_sector(
                 range.start,
                 data,
@@ -434,8 +440,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     if plan.settings.erase == Erase::Chip {
         bail!("Use page/sector erase for probe uploads; automatic mass-unlock is not supported");
     }
-    let total = merged.len();
-    for (index, segment) in merged.iter().enumerate() {
+    for segment in &merged {
         job.check()?;
         let current_uid = silicon.uid(&mut session.core(0)?)?;
         ensure!(
@@ -458,26 +463,51 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         options.verify = true;
         options.keep_unwritten_bytes = true;
         job.mutate()?;
+        let mut processed = 0;
+        let mut length = 0;
         options.progress = FlashProgress::new(|event| {
-            let operation = match event {
-                ProgressEvent::Started(operation) => Some(operation),
-                _ => None,
+            let (operation, part) = match event {
+                ProgressEvent::AddProgressBar {
+                    operation: ProgressOperation::Program,
+                    total,
+                } => {
+                    length = total.unwrap_or(0);
+                    return;
+                }
+                ProgressEvent::Started(operation) => (operation, 0.0),
+                ProgressEvent::Progress {
+                    operation: ProgressOperation::Program,
+                    size,
+                    ..
+                } if length > 0 => {
+                    processed += size;
+                    (
+                        ProgressOperation::Program,
+                        (processed as f64 / length as f64).min(1.0),
+                    )
+                }
+                _ => return,
             };
-            if let Some(operation) = operation {
-                let stage = match operation {
-                    ProgressOperation::Erase => Stage::Erasing,
-                    ProgressOperation::Verify => Stage::Verifying,
-                    _ => Stage::Writing,
-                };
-                job.emit(
-                    stage,
-                    format!("Debug probe · {operation:?}"),
-                    Some(index as f64 / total as f64),
-                );
-            }
+            let (stage, fraction) = match operation {
+                ProgressOperation::Erase => (Stage::Erasing, 0.0),
+                ProgressOperation::Fill => (Stage::Writing, 0.0),
+                ProgressOperation::Program => (Stage::Writing, 0.1 + 0.8 * part),
+                ProgressOperation::Verify => (Stage::Verifying, 0.9),
+            };
+            let done = job.evidence.bytes_verified as f64 + fraction * segment.data.len() as f64;
+            job.emit(
+                stage,
+                "Programming and verifying flash via debug probe",
+                Some(done / total as f64),
+            );
         });
         loader.commit(&mut session, options)?;
         job.evidence.bytes_verified += segment.data.len() as u64;
+        job.emit(
+            Stage::Verifying,
+            "Programming and verifying flash via debug probe",
+            Some(job.evidence.bytes_verified as f64 / total as f64),
+        );
     }
     job.evidence.verification_method = Some("probe-readback".into());
     job.check()?;
