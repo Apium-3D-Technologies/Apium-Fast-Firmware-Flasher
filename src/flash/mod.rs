@@ -535,7 +535,12 @@ pub fn execute(
             )
             && target.location.is_some()
         {
-            let deadline = Instant::now() + Duration::from_millis(1500);
+            // A successful Native SAM-BA session already proves an intervening
+            // ROM enumeration. Windows may reuse the application's attachment.
+            let native_rom = plan.protocol == Protocol::SamBa
+                && plan.board.reset == crate::boards::Reset::DueNative;
+            let deadline =
+                Instant::now() + Duration::from_millis(if native_rom { 3500 } else { 1500 });
             while Instant::now() < deadline && !cancel.requested() {
                 if let Ok(snapshot) = devices::scan() {
                     job.evidence.application_observed = snapshot.iter().any(|device| {
@@ -543,7 +548,7 @@ pub fn execute(
                             && device.boot_protocol.is_none()
                             && !device.ports.is_empty()
                             && device.board_candidates.contains(&plan.board.id)
-                            && !device.same_attachment(&target)
+                            && (native_rom || !device.same_attachment(&target))
                     });
                     if job.evidence.application_observed {
                         break;
@@ -696,10 +701,15 @@ fn target_failure(error: anyhow::Error) -> Failure {
 fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
     let pico_bootloader = plan.board.supports(Protocol::Picoboot)
         && matches!(plan.protocol, Protocol::Picoboot | Protocol::Uf2);
-    let is_boot_volume = matches!(
-        plan.protocol,
-        Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
-    );
+    let waiting_due = plan.protocol == Protocol::SamBa
+        && plan.board.reset == crate::boards::Reset::DueNative
+        && plan.device.is_none()
+        && plan.erase_only.is_none();
+    let is_boot_volume = waiting_due
+        || matches!(
+            plan.protocol,
+            Protocol::Uf2 | Protocol::Picoboot | Protocol::Stm32Dfu | Protocol::ArduinoDfu
+        );
     if matches!(plan.protocol, Protocol::Swd | Protocol::Jtag) {
         return probe::select(plan);
     }
@@ -827,10 +837,18 @@ fn find_target(plan: &Prepared, job: &mut Job<'_>) -> Result<(Device, File)> {
         job.emit(Stage::WaitingForBootloader, &plan.board.instructions, None);
         wait(timeout, job)?
     };
-    lock_selected(boot.ok_or_else(|| {
+    let boot = boot.ok_or_else(|| {
         anyhow!(crate::diagnostics::Remedy::boot(&plan.board.instructions))
             .context("Timed out waiting for the selected bootloader")
-    })?)
+    })?;
+    if waiting_due {
+        let (device, lock) = lock_selected(boot)?;
+        return Ok((
+            crate::access::prepare(&device, plan.settings.allow_klipper_takeover)?,
+            lock,
+        ));
+    }
+    lock_selected(boot)
 }
 
 fn wait_for_pico_bootloader(
@@ -871,39 +889,44 @@ fn wait_for_bootloader(
     while Instant::now() < end {
         job.wait()?;
         let snapshot = devices::scan()?;
-        let matches: Vec<_> = snapshot
-            .into_iter()
-            .filter(|device| {
-                let protocol = plan.protocol_for(device);
-                device.boot_ready(protocol) && device.compatible_protocol(plan.board, protocol)
-            })
-            .filter(|device| {
-                if let Some(target) = selected.filter(|device| device.location.is_some()) {
-                    recovery::matches_bootloader(
-                        device,
-                        target,
-                        plan.board,
-                        plan.protocol_for(device),
-                    )
-                } else if let Some(selected) = selected {
-                    device.id == selected.id && device.same_attachment(selected)
-                } else {
-                    !initial.iter().any(|before| {
-                        before.boot_ready(plan.protocol_for(before))
-                            && before.same_attachment(device)
-                    })
-                }
-            })
-            .collect();
-        match matches.as_slice() {
-            [device] => return Ok(Some(device.clone())),
-            [] => {}
-            _ => {
-                bail!("Several bootloader targets appeared. Select the intended device explicitly.")
-            }
+        if let Some(device) = bootloader_in_snapshot(plan, initial, selected, snapshot)? {
+            return Ok(Some(device));
         }
     }
     Ok(None)
+}
+
+fn bootloader_in_snapshot(
+    plan: &Prepared,
+    initial: &[Device],
+    selected: Option<&Device>,
+    snapshot: Vec<Device>,
+) -> Result<Option<Device>> {
+    let matches: Vec<_> = snapshot
+        .into_iter()
+        .filter(|device| {
+            let protocol = plan.protocol_for(device);
+            device.boot_ready(protocol) && device.compatible_protocol(plan.board, protocol)
+        })
+        .filter(|device| {
+            if let Some(target) = selected.filter(|device| device.location.is_some()) {
+                recovery::matches_bootloader(device, target, plan.board, plan.protocol_for(device))
+            } else if let Some(selected) = selected {
+                device.id == selected.id && device.same_attachment(selected)
+            } else {
+                !initial.iter().any(|before| {
+                    before.boot_ready(plan.protocol_for(before)) && before.same_attachment(device)
+                })
+            }
+        })
+        .collect();
+    match matches.as_slice() {
+        [device] => Ok(Some(device.clone())),
+        [] => Ok(None),
+        _ => {
+            bail!("Several bootloader targets appeared. Select the intended device explicitly.")
+        }
+    }
 }
 
 fn touch_1200(path: &Path) -> Result<()> {
@@ -976,6 +999,45 @@ mod tests {
         assert!(remedy.action.contains("/dev/ttyACM0"));
         assert!(remedy.action.contains("fff setup"));
         assert!(!job.changed);
+    }
+
+    #[test]
+    fn native_recovery_only_uses_a_single_new_rom() -> Result<()> {
+        let board = crate::boards::get("arduino-due-native")?;
+        let plan = Prepared {
+            board,
+            device: None,
+            protocol: Protocol::SamBa,
+            settings: Settings::default(),
+            firmware: Firmware {
+                segments: vec![],
+                uf2: None,
+                name: "test".into(),
+                source_sha256: None,
+            },
+            erase_only: None,
+        };
+        let rom = |port: &str| Device {
+            id: port.into(),
+            ports: vec![port.into()],
+            boot_protocol: Some(Protocol::SamBa),
+            board_candidates: vec![board.id.clone()],
+            ..Default::default()
+        };
+        let mut application = rom("COM34");
+        application.boot_protocol = None;
+        let old = rom("COM1");
+        let initial = std::slice::from_ref(&old);
+        assert!(
+            bootloader_in_snapshot(&plan, initial, None, vec![old.clone(), application])?.is_none()
+        );
+        let next =
+            bootloader_in_snapshot(&plan, initial, None, vec![old.clone(), rom("COM39")])?.unwrap();
+        assert_eq!(next.id, "COM39");
+        assert!(
+            bootloader_in_snapshot(&plan, initial, None, vec![rom("COM2"), rom("COM39")]).is_err()
+        );
+        Ok(())
     }
 
     #[test]

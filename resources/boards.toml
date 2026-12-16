@@ -134,7 +134,7 @@ name = "Arduino Due (Native USB Port)"
 mcu = "sam3x8e"
 protocol = "sam-ba"
 reset = "due-native"
-instructions = "Waiting for the Due bootloader. If needed, connect the Programming USB port, or hold ERASE briefly, release it, then press RESET."
+instructions = "Connect Native USB. If SAM-BA does not appear, ERASE deletes all installed firmware. Only for recovery, hold ERASE briefly with power on, release it, then press RESET."
 # pid.codes private-test PID, qualified by product to avoid matching unrelated test devices.
 usb = [
   { vid = 0x2341, pid = 0x003e },
