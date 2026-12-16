@@ -430,68 +430,6 @@ fn esp_image_mcu(bytes: &[u8]) -> Option<String> {
     None
 }
 
-/// Hints narrow profiles; they never replace the target's active identity check.
-pub(crate) fn controller_hint(source: &Source) -> Result<Option<String>> {
-    if let Source::Backup(backup) = source {
-        return Ok(Some(backup.manifest.mcu.clone()));
-    }
-    let Source::File { path, .. } = source else {
-        return Ok(None);
-    };
-    let bytes = read(path)?;
-    if backup::is_container(path) || bytes.starts_with(backup::MAGIC) {
-        return Ok(Some(backup::from_bytes(path, bytes, None)?.manifest.mcu));
-    }
-    if format(&bytes).as_deref() == Some("uf2") {
-        return Ok(bytes
-            .get(28..32)
-            .and_then(|value| value.try_into().ok())
-            .map(u32::from_le_bytes)
-            .and_then(|family| match family {
-                0xe48b_ff56 => Some("rp2040"),
-                0xe48b_ff59..=0xe48b_ff5b => Some("rp2350"),
-                0x68ed_2b88 => Some("samd21g18a"),
-                0x5511_4460 => Some("samd51j19a"),
-                0xada5_2840 => Some("nrf52840"),
-                _ => None,
-            })
-            .map(str::to_owned));
-    }
-    if format(&bytes).as_deref() == Some("json") {
-        let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
-        return Ok(manifest["extra_esptool_args"]["chip"]
-            .as_str()
-            .map(str::to_owned));
-    }
-    // ESP32-family boot image headers contain the exact chip ID at bytes 12..14.
-    for offset in [0, 0x1000, 0x2000] {
-        if let Some(header) = bytes
-            .get(offset..offset + 24)
-            .filter(|header| header[0] == 0xe9 && (1..=16).contains(&header[1]))
-        {
-            let id = u16::from_le_bytes([header[12], header[13]]);
-            let mcu = match id {
-                0 => "esp32",
-                2 => "esp32s2",
-                5 => "esp32c3",
-                9 => "esp32s3",
-                12 => "esp32c6",
-                16 => "esp32h2",
-                18 => "esp32p4",
-                23 => "esp32c5",
-                _ => continue,
-            };
-            // ESP8266 has a different eight-byte header. Its checked image parser
-            // takes precedence, avoiding an accidental ID in its segment data.
-            if crate::flash::esp8266::validate_boot_image(&bytes[offset..]).is_ok() {
-                return Ok(Some("esp8266".into()));
-            }
-            return Ok(Some(mcu.into()));
-        }
-    }
-    Ok(None)
-}
-
 fn binary_offset(bytes: &[u8], board: &Board) -> Option<u32> {
     board.offset.or_else(|| {
         // A merged flash image carries a partition table at its physical offset.

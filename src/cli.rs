@@ -42,7 +42,7 @@ Matching ignores case when the result is unique. A unique path suffix can omit l
 directories. Supply --board or --protocol if a generic serial adapter does not identify \
 the controller.\n\n\
 By default, FFF may reset the device or leave it in its bootloader. \
-Use --no-reset to require an already active Pico BOOTSEL (Picoboot) or STM32 DFU \
+Use --no-reset to require an already active bootloader such as SAM-BA or STM32 DFU \
 connection.\n\n\
 With --auto, FFF accepts a sufficiently close match with a clear lead. \
 Omit the target with --auto to select the only readable device. \
@@ -188,14 +188,18 @@ enum Command {
         #[arg(short, long, conflicts_with = "id", value_name = "WORDS")]
         search: Option<String>,
     },
-    /// Upload firmware to a target mcu.
+    /// Flash a firmware file to a connected board.
     ///
-    /// Use a board selector followed by a firmware path. The selector can be a
-    /// board profile ID, FFF device ID, or saved alias. For a firmware-only
-    /// argument, add --board or use a detected device with a known profile.
-    /// Use --board with --segment for separate ESP image files.
-    /// Preview the selected layout and erase ranges with --dry-run.
-    /// See fff guide offsets for image addressing.
+    /// Use fff flash due <FIRMWARE> for either Arduino Due USB port.
+    /// Start with fff flash <FIRMWARE> for a single detected board.
+    /// Use --dry-run to preview writes and erases. For an offline preview,
+    /// put a profile ID before the file. Find profiles with fff boards --search.
+    /// With several boards, select a device ID, port or alias from fff list.
+    ///
+    /// ESP-IDF manifests and recognized ESP image headers can supply an
+    /// offline profile. Use --segment for separate ESP files.
+    /// Run fff guide offsets for help with flash addresses.
+    /// Live identification may reset the board. Use --protocol to restrict it.
     ///
     /// Use --require-verify to require device verification and disallow
     /// fallback to a Pico BOOTSEL drive.
@@ -208,7 +212,7 @@ enum Command {
         after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --require-verify\n  fff flash pico blink.uf2 --protocol uf2 --allow-unverified\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
     Flash(Box<FlashArgs>),
-    /// Erase the flashed firmware from the mcu.
+    /// Erase firmware from a controller.
     ///
     /// Defaults to application erase, or full erase for reviewed profiles with
     /// an independent programmer, such as Nano Every. Review the range with
@@ -218,7 +222,7 @@ enum Command {
         after_long_help = "Examples\n  fff erase COM34 --dry-run\n  fff erase arduino-nano-every --dry-run\n  fff erase pico --dry-run\n  fff erase esp32 --mode full --yes"
     )]
     Erase(EraseArgs),
-    /// Extract the flashed firmware from the mcu and write it to a file.
+    /// Back up firmware from a controller to a file.
     ///
     /// Choose a connection that supports firmware readback. The output path
     /// must name a new file in an existing directory. On Arduino Due, use an
@@ -292,7 +296,7 @@ enum Command {
         after_long_help = "Examples\n  fff monitor arduino-uno-r3 --restore\n  fff monitor --port COM33 --baud 115200"
     )]
     Monitor(MonitorArgs),
-    /// Reset an identified target mcu.
+    /// Reset a connected controller.
     ///
     /// Available reset methods depend on the board and connection. Use
     /// fff list to locate the target. For a running Arduino Due, use its
@@ -585,57 +589,66 @@ struct FlashArgs {
     /// Local BIN, HEX, ELF, UF2, FFF backup or ESP-IDF flasher_args.json.
     #[arg(value_name = "FIRMWARE", conflicts_with = "segment")]
     image: Option<PathBuf>,
-    /// ESP image segment, repeatable. Use a hexadecimal or decimal address.
-    #[arg(long, value_name = "ADDRESS=FILE", value_parser = parse_segment, conflicts_with = "offset")]
-    segment: Vec<(u32, PathBuf)>,
-    #[command(flatten)]
-    selector: Selector,
-    /// Board profile ID shown by fff boards.
-    #[arg(long)]
-    board: Option<String>,
-    /// Require a specific upload protocol.
-    #[arg(long, value_enum)]
-    protocol: Option<Protocol>,
-    /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
-    #[arg(long)]
-    programmer: Option<String>,
-    /// Debug probe selector VID:PID:SERIAL (see fff list).
-    #[arg(long, conflicts_with_all=["device","port","alias","programmer"])]
-    probe: Option<String>,
-    /// Validate the addressed image and show erase ranges without opening or resetting hardware.
+    /// Validate the image and preview writes and erases without opening hardware.
     #[arg(long)]
     dry_run: bool,
     /// Save the final JSON report to a new file.
     #[arg(long)]
     report: Option<PathBuf>,
+    #[command(flatten, next_help_heading = "Target")]
+    selector: Selector,
+    /// Board profile ID shown by fff boards.
+    #[arg(long)]
+    board: Option<String>,
+    /// Require a specific upload protocol.
+    #[arg(long, value_enum, help_heading = "Connection")]
+    protocol: Option<Protocol>,
+    /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
+    #[arg(long, help_heading = "Connection")]
+    programmer: Option<String>,
+    /// Debug probe selector VID:PID:SERIAL (see fff list).
+    #[arg(long, help_heading = "Connection", conflicts_with_all=["device","port","alias","programmer"])]
+    probe: Option<String>,
     /// Transfer speed: auto (default) or a fixed positive baud rate.
-    #[arg(long, value_name = "AUTO|RATE")]
+    #[arg(long, value_name = "AUTO|RATE", help_heading = "Connection")]
     baud: Option<flash::BaudMode>,
+    /// Wait for bootloader mode, in seconds, after automatic or manual entry.
+    #[arg(long, help_heading = "Connection", value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
+    wait_for_bootloader: Option<u64>,
+    /// ESP image segment, repeatable. Use a hexadecimal or decimal address.
+    #[arg(long, help_heading = "Image layout", value_name = "ADDRESS=FILE", value_parser = parse_segment, conflicts_with = "offset")]
+    segment: Vec<(u32, PathBuf)>,
     /// Absolute flash address for a raw binary.
-    #[arg(long, value_name = "ADDRESS", value_parser = parse_address)]
+    #[arg(long, help_heading = "Image layout", value_name = "ADDRESS", value_parser = parse_address)]
     offset: Option<u32>,
     /// Read board, MCU, address and checksum settings for a raw firmware backup.
-    #[arg(long, value_name = "FILE", conflicts_with = "segment")]
+    #[arg(
+        long,
+        help_heading = "Image layout",
+        value_name = "FILE",
+        conflicts_with = "segment"
+    )]
     manifest: Option<PathBuf>,
     /// Erase touched pages or sectors, or explicitly erase the entire chip.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = "Erase and verification")]
     erase: Option<Erase>,
     /// Confirm full-chip erase.
-    #[arg(long)]
+    #[arg(long, help_heading = "Erase and verification")]
     yes: bool,
     /// Allow uploads without immediate flash readback, such as a UF2 drive upload.
-    #[arg(long)]
+    #[arg(long, help_heading = "Erase and verification")]
     allow_unverified: bool,
     /// Require device verification during upload.
-    #[arg(long, conflicts_with = "allow_unverified")]
+    #[arg(
+        long,
+        help_heading = "Erase and verification",
+        conflicts_with = "allow_unverified"
+    )]
     require_verify: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
-    #[arg(long)]
+    #[arg(long, help_heading = "Connection")]
     allow_klipper_takeover: bool,
-    /// Wait for bootloader mode, in seconds, after automatic or manual entry.
-    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
-    wait_for_bootloader: Option<u64>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Klipper CAN and Katapult")]
     can: CanArgs,
     /// Target exactly this twelve-digit Klipper CAN UUID.
     #[arg(long, conflicts_with = "alias")]
@@ -1546,12 +1559,19 @@ fn dispatch(
                 let board = if let Some(programmer) = target.programmer() {
                     programmer_profile(board, &target, programmer, dry_run)?
                 } else {
-                    board
-                        .or_else(|| crate::detection::board(&target))
-                        .or_else(|| crate::detection::pico_rom_profile(&target))
-                        .ok_or_else(|| {
-                            Error::new(2, "Select the exact reset board profile with --board")
-                        })?
+                    match board {
+                        Some(board) => board,
+                        None => resolve::operation_profile(
+                            &target,
+                            Operation::Reset,
+                            None,
+                            None,
+                            &crate::firmware::ImageHint::Unknown,
+                            options,
+                            dry_run,
+                        )
+                        .map_err(|e| Error::from_anyhow(2, e))?,
+                    }
                 };
                 (board, target)
             };
@@ -2322,16 +2342,6 @@ fn unique_target(
     }
 }
 
-fn choose_target(
-    args: &FlashArgs,
-    devices: &[Device],
-    board: Option<&'static Board>,
-    settings: &Settings,
-    options: RunOptions,
-) -> Result<(&'static Board, Option<Device>)> {
-    resolve::flash_target(args, devices, board, settings, options)
-}
-
 fn erase_command(
     mut args: EraseArgs,
     options: RunOptions,
@@ -2384,77 +2394,7 @@ fn erase_command(
         )
         .map_err(invalid)?;
     }
-    let protocol = args
-        .protocol
-        .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
-        .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
-        .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
-    let (board, target) = if args.dry_run && board.is_some() && !args.selector.is_explicit() {
-        // A board-only preview works offline. A selected port uses passive discovery.
-        (
-            board.ok_or_else(|| {
-                Error::new(
-                    2,
-                    "Supply a board profile or a connected device for --dry-run.",
-                )
-            })?,
-            None,
-        )
-    } else if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        resolve::probe_target(
-            &args.selector,
-            args.probe.as_deref(),
-            board,
-            protocol.unwrap(),
-            args.dry_run,
-            options,
-        )
-        .map_err(|e| Error::from_anyhow(3, e))?
-    } else if protocol == Some(Protocol::AvrProgrammer) {
-        let (board, target) = external_target(
-            &args.selector,
-            board,
-            args.programmer.as_deref(),
-            args.dry_run,
-        )?;
-        (board, Some(target))
-    } else {
-        let adapter = FlashArgs {
-            firmware: None,
-            image: None,
-            segment: Vec::new(),
-            selector: args.selector,
-            board: args.board,
-            protocol: args.protocol,
-            programmer: args.programmer,
-            probe: args.probe,
-            dry_run: args.dry_run,
-            report: None,
-            baud: args.baud,
-            offset: None,
-            manifest: None,
-            erase: None,
-            yes: args.yes,
-            allow_unverified: false,
-            require_verify: false,
-            allow_klipper_takeover: args.allow_klipper_takeover,
-            wait_for_bootloader: args.wait_for_bootloader,
-            can: CanArgs::default(),
-            can_uuid: None,
-            allow_klipper_stop: false,
-            install_katapult: None,
-            katapult_config: None,
-            allow_unconfirmed_build: false,
-        };
-        choose_target(
-            &adapter,
-            &devices::scan().map_err(|e| Error::from_anyhow(3, e))?,
-            board,
-            &settings,
-            options,
-        )
-        .map_err(|e| Error::from_anyhow(3, e))?
-    };
+    let (board, target) = resolve::WriteRequest::erase(&args).resolve(board, &settings, options)?;
     let mode = args.mode.unwrap_or(board.erase_default);
     let plan = flash::ErasePrepared::new(board, target, settings, mode).map_err(invalid)?;
     let check = plan.check().map_err(invalid)?;
@@ -2564,7 +2504,6 @@ fn flash_command(
 ) -> Result<Output, Error> {
     let explicitly_confirmed = args.yes;
     args.yes |= options.unattended;
-    let short = args.image.is_some();
     if let Some(image) = args.image.take() {
         let target = args
             .firmware
@@ -2575,6 +2514,12 @@ fn flash_command(
             .ok_or_else(|| Error::new(2, "Invalid board selector"))?;
         positional_target(Some(target), &mut args.selector, &mut args.board)
             .map_err(|e| Error::from_anyhow(2, e))?;
+        if args.probe.is_some() && args.selector.target.is_some() {
+            return Err(Error::new(
+                2,
+                "Use --probe with a board profile, or select a device without --probe.",
+            ));
+        }
     }
     due::require_usb(
         args.board.as_deref(),
@@ -2641,7 +2586,7 @@ fn flash_command(
         .map(boards::get)
         .transpose()
         .map_err(|error| Error::from_anyhow(2, error))?;
-    let interactive_erase = short && !args.dry_run && !args.yes && options.can_prompt();
+    let can_confirm = args.dry_run || options.can_prompt();
     let mut settings = Settings {
         protocol: args
             .protocol
@@ -2650,35 +2595,22 @@ fn flash_command(
         programmer: args.programmer.clone(),
         probe: args.probe.clone(),
         baud: args.baud.and_then(flash::BaudMode::fixed),
-        erase: args.erase.unwrap_or_else(|| {
-            if args.programmer.is_some() && (args.yes || args.dry_run || options.can_prompt()) {
-                Erase::Chip
-            } else {
-                Erase::Page
-            }
-        }),
-        confirmed_erase: args.yes
-            || (args.programmer.is_some() && (args.dry_run || options.can_prompt()))
-            || interactive_erase
-            || board.is_some_and(|b| b.protocol == Protocol::SamBa),
-        allow_unverified: args.allow_unverified || (options.unattended && !args.require_verify),
+        erase: args.erase.unwrap_or_default(),
+        confirmed_erase: args.yes || can_confirm,
+        allow_unverified: args.allow_unverified
+            || ((options.unattended || can_confirm) && !args.require_verify),
         require_verify: args.require_verify,
         allow_inactive_firmware: false,
         allow_klipper_takeover: args.allow_klipper_takeover,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
     };
-    if args.erase.is_none()
-        && board.is_some_and(|board| {
-            crate::detection::transport(board, None, settings.protocol) == Protocol::SamBa
-        })
-    {
-        settings.erase = Erase::Chip;
-    }
     if let Some(board) = board
         && (board.protocol != Protocol::AvrProgrammer || settings.programmer.is_some())
         && (settings.protocol.is_some() || !args.selector.is_explicit())
     {
-        settings
+        let mut preview = settings.clone();
+        preview.upload_defaults(board, None, args.erase);
+        preview
             .validate(board)
             .map_err(|error| Error::from_anyhow(2, error))?;
     }
@@ -2692,81 +2624,33 @@ fn flash_command(
     } else {
         Source::Segments(args.segment.clone())
     };
-    if args.dry_run {
-        // Board-only and external-programmer previews can run fully offline.
-        let (board, device) = if (args.selector.is_explicit() || board.is_none())
-            && settings.protocol != Some(Protocol::AvrProgrammer)
-        {
-            let snapshot = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-            choose_target(&args, &snapshot, board, &settings, options)
-                .map_err(|e| Error::from_anyhow(3, e))?
-        } else {
-            (
-                board.ok_or_else(|| {
-                    Error::new(
-                        2,
-                        "Supply --board or a uniquely identified target for --dry-run.",
-                    )
-                })?,
-                args.programmer
-                    .as_deref()
-                    .zip(args.selector.port.as_deref())
-                    .map(|(p, path)| Device::programmer_port(p, path)),
-            )
-        };
-        if short
-            && args.erase.is_none()
-            && args.yes
-            && crate::detection::transport(board, device.as_ref(), settings.protocol)
-                == Protocol::SamBa
-        {
-            settings.erase = Erase::Chip;
-        }
-        let plan = Prepared::new(board, device, settings, &source)
-            .map_err(|e| Error::from_anyhow(2, e))?;
-        let check = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
-        let text = reports::flash_preview(&check, options.concise);
-        return Ok(Output::new(check, text));
-    }
-    let protocol = args
-        .protocol
-        .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd))
-        .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
-        .or_else(|| board.map(|b| crate::detection::transport(b, None, None)));
-    let (board, device) = if matches!(protocol, Some(Protocol::Swd | Protocol::Jtag)) {
-        resolve::probe_target(
-            &args.selector,
-            args.probe.as_deref(),
-            board,
-            protocol.unwrap(),
-            false,
-            options,
-        )
-        .map_err(|e| Error::from_anyhow(3, e))?
-    } else if protocol == Some(Protocol::AvrProgrammer) {
-        let (board, target) =
-            external_target(&args.selector, board, args.programmer.as_deref(), false)?;
-        (board, Some(target))
+    crate::firmware::check_inputs(&source).map_err(|e| Error::from_anyhow(2, e))?;
+    let request = resolve::WriteRequest::flash(&args, &source, board)
+        .map_err(|e| Error::from_anyhow(2, e))?;
+    let from_image = args.dry_run
+        && board.is_none()
+        && !args.selector.is_explicit()
+        && settings.probe.is_none()
+        && settings.programmer.is_none();
+    let inferred = if from_image {
+        request.hint.offline_profile()
     } else {
-        let devices = devices::scan().map_err(|e| Error::from_anyhow(3, e))?;
-        choose_target(&args, &devices, board, &settings, options)
-            .map_err(|e| Error::from_anyhow(3, e))?
+        None
     };
-    if crate::detection::transport(board, device.as_ref(), settings.protocol) == Protocol::SamBa {
-        settings.erase = Erase::Chip;
-        settings.confirmed_erase = true;
-    }
-    if board.protocol == Protocol::AvrProgrammer
-        && args.erase.is_none()
-        && (args.yes || options.can_prompt())
-    {
-        settings.erase = Erase::Chip;
-        settings.confirmed_erase = true;
-    }
+    let (board, device) = request.resolve(board.or(inferred), &settings, options)?;
+    settings.upload_defaults(board, device.as_ref(), args.erase);
     let full_erase = settings.erase == Erase::Chip;
     let target_name = device.as_ref().map(|device| device.id.clone());
     let plan =
         Prepared::new(board, device, settings, &source).map_err(|e| Error::from_anyhow(2, e))?;
+    if args.dry_run {
+        let mut check = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
+        if inferred.is_some() {
+            check.plan.identity_source = "firmware";
+        }
+        let text = reports::flash_preview(&check, options.concise);
+        return Ok(Output::new(check, text));
+    }
     let report_file = args
         .report
         .as_ref()
@@ -2782,6 +2666,19 @@ fn flash_command(
         .map_err(|e| Error::from_anyhow(2, e))?;
     let cancel = interruptible()?;
     let preflight = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
+    if !plan.protocol.verifies_upload() && !args.allow_unverified && options.can_prompt() {
+        confirm(
+            options,
+            progress,
+            &format!(
+                "{} uses {}. {}",
+                board.name,
+                plan.protocol.name(),
+                preflight.warnings.join(" ")
+            ),
+            "Flash without readback",
+        )?;
+    }
     if full_erase && !args.yes && plan.protocol != Protocol::SamBa {
         let target = target_name.as_deref().unwrap_or(&board.id);
         confirm(
@@ -3058,20 +2955,19 @@ fn extract_command(
         .or_else(|| target.programmer().map(str::to_owned));
     let board = if let Some(programmer) = args.programmer.as_deref() {
         programmer_profile(board, &target, programmer, args.dry_run)?
-    } else if let Some(board) = board.or_else(|| crate::detection::board(&target)) {
+    } else if let Some(board) = board {
         board
-    } else if let Some(rom) = crate::detection::pico_rom_profile(&target) {
-        resolve::pico_operation_profile(
+    } else {
+        resolve::operation_profile(
             &target,
-            rom,
             Operation::Extract,
             args.protocol,
+            args.baud.and_then(flash::BaudMode::fixed),
+            &crate::firmware::ImageHint::Unknown,
             options,
             args.dry_run,
         )
-        .map_err(|error| Error::from_anyhow(2, error))?
-    } else {
-        return Err(Error::new(2, "Select the exact extraction board profile"));
+        .map_err(invalid)?
     };
     let requested = args
         .protocol

@@ -188,7 +188,8 @@ fn heading() -> String {
 
 pub(super) fn intro() -> String {
     format!(
-        "Run {COMMAND}fff{COMMAND:#} to open the interactive tui.  Use {COMMAND}fff list{COMMAND:#} to see connected micro-controllers.\n\
+        "Run {COMMAND}fff{COMMAND:#} for the interactive menu or {COMMAND}fff list{COMMAND:#} to see connected boards.\n\
+         Try {COMMAND}fff flash firmware.bin --dry-run{COMMAND:#} to preview an upload to a detected board.\n\
          Use {COMMAND}fff help <command>{COMMAND:#} for options and {COMMAND}fff guide permissions{COMMAND:#} for device setup."
     )
 }

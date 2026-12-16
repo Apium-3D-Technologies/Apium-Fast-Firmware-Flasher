@@ -693,7 +693,18 @@ fn ranges(ranges: &[Range]) -> String {
     if ranges.is_empty() {
         return "None".into();
     }
-    ranges
+    // Keep sector boundaries in JSON, but show one line per contiguous span in the terminal.
+    let mut spans: Vec<Range> = Vec::new();
+    for range in ranges {
+        if let Some(last) = spans.last_mut()
+            && last.end == range.start
+        {
+            last.end = range.end;
+        } else {
+            spans.push(range.clone());
+        }
+    }
+    spans
         .iter()
         .map(|r| {
             format!(
@@ -720,8 +731,27 @@ pub(super) fn flash_preview(check: &FlashCheck, concise: bool) -> String {
     let mut rows = vec![
         ("Board", check.board.clone()),
         ("Controller", check.controller.clone()),
+        (
+            "Target",
+            check.plan.endpoint.clone().unwrap_or_else(|| {
+                if check.plan.identity_source == "firmware" {
+                    "Offline profile from firmware".into()
+                } else {
+                    "Offline profile".into()
+                }
+            }),
+        ),
         ("Backend", check.plan.backend.into()),
         ("Protocol", check.protocol.name().to_owned()),
+        (
+            "Verification",
+            if check.protocol.verifies_upload() {
+                "Read back after writing"
+            } else {
+                "No flash readback"
+            }
+            .into(),
+        ),
         ("Hardware validation", check.hardware_validation.to_owned()),
         ("Write ranges [start, end)", ranges(&check.write_ranges)),
         ("Erase ranges [start, end)", ranges(&check.erase_ranges)),
