@@ -514,6 +514,89 @@ fn legacy_aliases_are_used_until_the_first_edit_under_fff() {
 }
 
 #[test]
+fn profile_search_matches_multiple_fields_and_preserves_exact_selectors() -> anyhow::Result<()> {
+    let app = env!("CARGO_BIN_EXE_fff");
+    let run = |args: &[&str]| Command::new(app).args(args).output();
+    let result = run(&["boards", "--search", "RP2040 raspberry", "--concise"])?;
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout)?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["pico", "pico-w"]
+    );
+    let result = run(&["boards", "-s", "stm32f411ce DFU", "--json"])?;
+    let data: Value = serde_json::from_slice(&result.stdout)?;
+    let profiles = data["result"]["boards"].as_array().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["id"], "stm32f411ce");
+    let none = run(&["boards", "-s", "not-a-profile", "--json"])?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&none.stdout)?["result"]["boards"],
+        serde_json::json!([])
+    );
+    assert_eq!(run(&["boards", "rp2040"])?.status.code(), Some(2));
+    assert_eq!(
+        run(&["boards", "pico", "--search", "uno"])?.status.code(),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn preview_merges_adjacent_sectors_only_in_human_output() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("firmware.bin");
+    std::fs::write(&path, [0x42; 8192])?;
+    let preview = |format| {
+        Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(["flash", "pico"])
+            .arg(&path)
+            .args(["--dry-run", format])
+            .output()
+    };
+    let text = String::from_utf8(preview("--concise")?.stdout)?;
+    assert!(
+        text.contains("Erase: 0x10000000..0x10002000 (8192 bytes)"),
+        "{text}"
+    );
+    let json: Value = serde_json::from_slice(&preview("--json")?.stdout)?;
+    assert_eq!(json["result"]["erase_ranges"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn missing_images_and_conflicting_targets_fail_before_discovery() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (args, message) in [
+        (vec!["pico"], "Missing firmware file"),
+        (vec!["absent.bin"], "Could not access"),
+        (
+            vec!["COM8", "absent.bin", "--probe", "abcd:0123"],
+            "without --probe",
+        ),
+        (
+            vec!["--board", "esp32", "--segment", "0x0=missing.bin"],
+            "Could not access",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(dir.path())
+            .arg("flash")
+            .args(args)
+            .args(["--json", "--dry-run"])
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        let json: Value = serde_json::from_slice(&output.stdout)?;
+        assert!(
+            json["error"]["message"].as_str().unwrap().contains(message),
+            "{json}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_reports_the_cargo_version_and_provides_flash_help() {
     let app = env!("CARGO_BIN_EXE_fff");
     let version = Command::new(app).arg("--version").output().unwrap();
@@ -547,6 +630,8 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
     assert!(help.contains("--force"));
     assert!(help.contains("jtag2updi"));
     assert!(help.contains("fff guide offsets"));
+    assert!(help.contains("Klipper CAN and Katapult:"));
+    assert!(help.contains("Erase and verification:"));
 }
 
 #[test]
@@ -577,7 +662,12 @@ fn redirected_help_is_plain_even_if_the_parent_forces_color() {
         assert!(help.contains("Usage:"));
         assert!(!help.contains('\x1b') && !help.contains('⠉'));
         if args.len() == 1 {
-            assert!(help.contains("Run fff to open the interactive tui.  Use fff list to see connected micro-controllers."));
+            assert!(
+                help.contains(
+                    "Run fff for the interactive menu or fff list to see connected boards."
+                )
+            );
+            assert!(help.contains("fff flash firmware.bin --dry-run"));
             assert!(help.contains(
                 "Use fff help <command> for options and fff guide permissions for device setup."
             ));
@@ -663,8 +753,9 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     assert!(
         board
             .lines()
-            .any(|line| line.contains("│ Protocol") && line.contains("│ uf2"))
+            .any(|line| line.contains("│ Default protocol") && line.contains("│ picoboot"))
     );
+    assert!(board.contains("uf2, picoboot"));
     let catalog = run(&["boards"]);
     assert!(catalog.starts_with('╭') && catalog.contains("Board profile"));
     assert!(catalog.contains("arduino-mega-2560"));
@@ -924,6 +1015,22 @@ fn esp_idf_manifest_is_checked_before_connecting() {
     };
     let (ok, result) = preflight(&manifest);
     assert!(ok, "{result}");
+    let auto = Command::new(env!("CARGO_BIN_EXE_fff"))
+        .arg("flash")
+        .arg(&path)
+        .args(["--dry-run", "--json"])
+        .output()
+        .unwrap();
+    let inferred: Value = serde_json::from_slice(&auto.stdout).unwrap();
+    assert!(auto.status.success(), "{inferred}");
+    let plan = &inferred["result"]["plan"];
+    assert_eq!(plan["board"], "esp32");
+    assert_eq!(plan["identity_source"], "firmware");
+    assert!(plan["endpoint"].is_null());
+    assert_eq!(
+        inferred["result"]["write_ranges"],
+        result["result"]["write_ranges"]
+    );
     for (field, invalid, expected) in [
         ("/extra_esptool_args/chip", "esp32s3", "requires"),
         ("/flash_settings/flash_mode", "qio", "Conflicting"),
