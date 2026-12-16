@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     sync::{Arc, Mutex, OnceLock, Weak, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
@@ -205,10 +205,13 @@ impl Line {
             COMMAND,
             terminal_width(),
         );
-        Self::clear();
-        let mut stderr = io::stderr().lock();
-        let _ = write!(stderr, "{text}");
-        let _ = stderr.flush();
+        // Overwrite in place so the terminal never displays an empty frame.
+        let _ = execute!(
+            io::stderr().lock(),
+            crossterm::cursor::MoveToColumn(0),
+            crossterm::style::Print(text),
+            Clear(ClearType::UntilNewLine)
+        );
     }
 }
 

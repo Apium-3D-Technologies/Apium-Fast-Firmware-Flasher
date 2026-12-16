@@ -242,6 +242,36 @@ impl FlashIo for Connection {
     }
 }
 
+const PAGE_SIZE: usize = 256;
+
+/// Count a preservation read, an erase, each page write and a readback per
+/// sector. These are completed operations, not an estimate of elapsed time.
+struct ProgramProgress {
+    total: usize,
+    done: usize,
+    last: Option<(bool, usize)>,
+}
+
+impl ProgramProgress {
+    fn report(&mut self, job: &mut Job<'_>, stage: Stage) {
+        let preparing = stage == Stage::Connecting;
+        // Round down so only a successful final comparison can show 100%.
+        let percent = self.done * 100 / self.total;
+        if self.last == Some((preparing, percent)) {
+            // Keep failure and recovery diagnostics precise even between UI updates.
+            job.stage = Some(stage);
+            return;
+        }
+        self.last = Some((preparing, percent));
+        let message = if preparing {
+            "Reading Pico sectors to preserve existing data"
+        } else {
+            "Programming and verifying Pico flash"
+        };
+        job.emit(stage, message, Some(percent as f64 / 100.0));
+    }
+}
+
 /// Read every touched sector before the first erase, preserving sparse images.
 fn program(
     io: &mut impl FlashIo,
@@ -253,17 +283,22 @@ fn program(
         board
             .controller()
             .erase_sectors(image, board.flash_start, board.flash_end, false)?;
+    let mut progress = ProgramProgress {
+        total: sectors
+            .iter()
+            .map(|(_, range)| 3 + ((range.end - range.start) as usize).div_ceil(PAGE_SIZE))
+            .sum(),
+        done: 0,
+        last: None,
+    };
     let desired = if let Some(cached) = job.prepared("pico") {
+        progress.done = cached.len();
         cached
     } else {
         let mut desired = Vec::with_capacity(sectors.len());
         for (_, range) in sectors {
             job.check()?;
-            job.emit(
-                Stage::Connecting,
-                "Reading Pico sectors to preserve existing data",
-                None,
-            );
+            progress.report(job, Stage::Connecting);
             let original = io.read(range.start, range.end - range.start)?;
             ensure!(
                 original.len() == (range.end - range.start) as usize,
@@ -274,35 +309,33 @@ fn program(
                 original,
                 image,
             )?);
+            progress.done += 1;
         }
         job.remember("pico", &desired);
         desired
     };
-    for (index, sector) in desired.iter().enumerate() {
+    for sector in &desired {
         job.check()?;
-        if job.evidence.recovery_attempts > 0
-            && io.read(sector.address, sector.data.len() as u32)? == sector.data
-        {
-            job.evidence.bytes_verified += sector.data.len() as u64;
-            continue;
+        let pages = sector.data.chunks(PAGE_SIZE);
+        if job.evidence.recovery_attempts > 0 {
+            progress.report(job, Stage::Verifying);
+            if io.read(sector.address, sector.data.len() as u32)? == sector.data {
+                job.evidence.bytes_verified += sector.data.len() as u64;
+                progress.done += 2 + pages.len();
+                continue;
+            }
         }
-        job.emit(
-            Stage::Erasing,
-            format!("Erasing Pico sector at 0x{:08x}", sector.address),
-            Some(index as f64 / desired.len() as f64),
-        );
+        progress.report(job, Stage::Erasing);
         job.mutate()?;
         io.erase(sector.address, sector.data.len() as u32)?;
-        job.emit(Stage::Writing, "Writing Pico flash", None);
-        for (page, bytes) in sector.data.chunks(256).enumerate() {
+        progress.done += 1;
+        for (page, bytes) in pages.enumerate() {
+            progress.report(job, Stage::Writing);
             job.check()?;
-            io.write(sector.address + (page * 256) as u32, bytes)?;
+            io.write(sector.address + (page * PAGE_SIZE) as u32, bytes)?;
+            progress.done += 1;
         }
-        job.emit(
-            Stage::Verifying,
-            "Comparing Pico flash, including preserved bytes",
-            None,
-        );
+        progress.report(job, Stage::Verifying);
         job.check()?;
         let actual = io.read(sector.address, sector.data.len() as u32)?;
         ensure!(
@@ -311,7 +344,9 @@ fn program(
             sector.address
         );
         job.evidence.bytes_verified += actual.len() as u64;
+        progress.done += 1;
     }
+    progress.report(job, Stage::Verifying);
     job.evidence.verification_method = Some("picoboot-sector-readback".into());
     Ok(())
 }
@@ -824,6 +859,58 @@ mod tests {
     }
 
     #[test]
+    fn progress_stays_measured_across_sectors_until_verified() -> Result<()> {
+        let board = crate::boards::get("pico")?;
+        let cancel = Cancel::default();
+        let mut io = memory();
+        let sectors = 32;
+        io.bytes.resize(sectors * 4096, 0xa5);
+        let image = [Segment {
+            address: board.flash_start,
+            data: vec![0x42; io.bytes.len()],
+        }];
+        // Fail the last comparison after all page writes have succeeded.
+        io.fail_read = Some(sectors * 2);
+        let mut updates = Vec::new();
+        let mut job = Job {
+            cancel: &cancel,
+            progress: &mut |p| updates.push(p),
+            changed: false,
+            stage: None,
+            prepared: Default::default(),
+            evidence: Evidence::default(),
+        };
+        assert!(program(&mut io, board, &image, &mut job).is_err());
+        assert_eq!(job.stage, Some(Stage::Verifying));
+        assert_eq!(job.evidence.bytes_verified, ((sectors - 1) * 4096) as u64);
+
+        // On recovery every sector already matches, including the last one.
+        let mut retry = Vec::new();
+        job.evidence.recovery_attempts = 1;
+        job.evidence.bytes_verified = 0;
+        let mut record_retry = |p| retry.push(p);
+        job.progress = &mut record_retry;
+        program(&mut io, board, &image, &mut job)?;
+        assert_eq!(io.erased.len(), sectors);
+        assert_eq!(job.evidence.bytes_verified, io.bytes.len() as u64);
+        assert_eq!(updates.first().unwrap().fraction, Some(0.0));
+        assert_eq!(updates.last().unwrap().fraction, Some(0.99));
+        assert_eq!(retry.last().unwrap().fraction, Some(1.0));
+        for events in [&updates, &retry] {
+            assert!(events.len() <= 102);
+            assert!(
+                events
+                    .windows(2)
+                    .all(|pair| { pair[0].fraction.unwrap() <= pair[1].fraction.unwrap() })
+            );
+            let mut messages = events.iter().map(|p| &p.message).collect::<Vec<_>>();
+            messages.dedup();
+            assert!(messages.len() <= 2);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retry_uses_original_preserved_bytes_and_skips_a_completed_sector() -> Result<()> {
         let cancel = Cancel::default();
         let mut progress = |_| {};
@@ -867,10 +954,10 @@ mod tests {
     #[test]
     fn sparse_unaligned_updates_preserve_and_verify_whole_sectors() -> Result<()> {
         let cancel = Cancel::default();
-        let mut progress = |_| {};
+        let mut updates = Vec::new();
         let mut job = Job {
             cancel: &cancel,
-            progress: &mut progress,
+            progress: &mut |p| updates.push(p),
             changed: false,
             stage: None,
             prepared: Default::default(),
@@ -894,6 +981,13 @@ mod tests {
         expected[8195..8212].fill(0x24);
         assert_eq!(io.bytes, expected);
         assert_eq!(job.evidence.bytes_verified, 8192);
+        assert_eq!(updates.last().unwrap().fraction, Some(1.0));
+        assert!(updates.iter().filter(|p| p.stage == Stage::Writing).count() > 2);
+        assert!(
+            updates
+                .windows(2)
+                .all(|pair| { pair[0].fraction.unwrap() < pair[1].fraction.unwrap() })
+        );
         Ok(())
     }
 
