@@ -342,7 +342,7 @@ pub(super) fn external_signature(
     job.check()?;
     let mut session = Session::start(&mut cmd)?;
     session.close_input();
-    let success = session.finish_transfer(Duration::from_secs(12), job, true)?;
+    let success = session.finish_transfer(Duration::from_secs(12), job, Transfer::Read)?;
     let output = session.output()?;
     ensure!(
         success || output.to_lowercase().contains("expected signature"),
@@ -417,7 +417,7 @@ pub(super) fn extract(
         job.emit(Stage::Reading, "Reading AVR flash", None);
         let mut session = Session::start(&mut command)?;
         session.close_input();
-        if session.finish_transfer(Duration::from_secs(120), job, true)? {
+        if session.finish_transfer(Duration::from_secs(120), job, Transfer::Read)? {
             let controller = board.controller();
             let start = (board.flash_start - controller.flash_start) as usize;
             let end = (board.flash_end - controller.flash_start) as usize;
@@ -1057,10 +1057,23 @@ pub(super) fn helper_output(
     job.check()?;
     let mut session = Session::start(command)?;
     session.close_input();
-    let ok = session.finish_transfer(Duration::from_secs(120), job, read_only)?;
+    let transfer = match (read_only, job.stage) {
+        (true, Some(Stage::Verifying)) => Transfer::BossaReadback,
+        (true, _) => Transfer::Read,
+        (false, _) => Transfer::Bossa,
+    };
+    let ok = session.finish_transfer(Duration::from_secs(120), job, transfer)?;
     let output = session.output()?;
     ensure!(ok, "Programming helper failed: {output}");
     Ok(output)
+}
+
+#[derive(Clone, Copy)]
+enum Transfer {
+    Read,
+    Avr,
+    Bossa,
+    BossaReadback,
 }
 
 struct Session {
@@ -1155,37 +1168,44 @@ impl Session {
     }
 
     fn finish(&mut self, timeout: Duration, job: &mut Job<'_>) -> Result<bool> {
-        self.finish_transfer(timeout, job, false)
+        self.finish_transfer(timeout, job, Transfer::Avr)
     }
 
     fn finish_transfer(
         &mut self,
         timeout: Duration,
         job: &mut Job<'_>,
-        read_only: bool,
+        transfer: Transfer,
     ) -> Result<bool> {
         let deadline = Instant::now() + timeout;
         let mut last_progress = None;
         loop {
-            if read_only {
+            if matches!(transfer, Transfer::Read | Transfer::BossaReadback) {
                 job.check()?;
             }
             let status = self.child.try_wait()?;
-            if !read_only
-                && let Some(progress) =
-                    avr_progress(&read_tail_from(&self.stderr, self.progress_start)?)
-                && last_progress != Some(progress)
+            let progress = match transfer {
+                Transfer::Read => None,
+                Transfer::Avr => avr_progress(&read_tail_from(&self.stderr, self.progress_start)?)
+                    .map(|(stage, part)| {
+                        let label = if stage == Stage::Writing {
+                            "Writing AVR flash"
+                        } else {
+                            "Verifying AVR flash"
+                        };
+                        (stage, label, part)
+                    }),
+                Transfer::Bossa | Transfer::BossaReadback => super::bossac::progress(
+                    &read_tail(&self.stdout)?,
+                    job.stage,
+                    matches!(transfer, Transfer::BossaReadback),
+                ),
+            };
+            if let Some((stage, label, part)) = progress
+                && last_progress != progress
             {
-                job.emit(
-                    progress.0,
-                    if progress.0 == Stage::Writing {
-                        "Writing AVR flash"
-                    } else {
-                        "Verifying AVR flash"
-                    },
-                    Some(progress.1),
-                );
-                last_progress = Some(progress);
+                job.emit(stage, label, Some(part));
+                last_progress = progress;
             }
             if let Some(status) = status {
                 if !status.success() {

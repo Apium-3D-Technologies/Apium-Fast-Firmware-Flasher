@@ -77,6 +77,47 @@ impl Connection {
     }
 }
 
+/// BOSSA prints carriage-return bars on stdout. The phase heading can scroll
+/// out of the captured tail, so keep the last known phase between polls.
+pub(super) fn progress(
+    log: &str,
+    previous: Option<Stage>,
+    readback: bool,
+) -> Option<(Stage, &'static str, f64)> {
+    let mut stage = previous;
+    let mut percent = None;
+    for line in log.split(['\r', '\n']).map(str::trim) {
+        if line.starts_with("Write ") || line.starts_with("Verify ") {
+            stage = Some(if line.starts_with("Write ") {
+                Stage::Writing
+            } else {
+                Stage::Verifying
+            });
+            percent = None;
+        } else if line.starts_with('[')
+            && let Some((_, rest)) = line.split_once(']')
+            && let Some((value, _)) = rest.split_once('%')
+            && let Ok(value @ 0..=100) = value.trim().parse::<u8>()
+        {
+            percent = Some(f64::from(value) / 100.0);
+        }
+    }
+    let part = percent?;
+    // The helper verifies the image, then FFF checks the full application area.
+    if readback {
+        return Some((
+            Stage::Verifying,
+            "Reading back the SAMD application area",
+            0.5 + part * 0.5,
+        ));
+    }
+    match stage? {
+        Stage::Writing => Some((Stage::Writing, "Writing SAMD flash", part)),
+        Stage::Verifying => Some((Stage::Verifying, "Verifying SAMD flash", part * 0.5)),
+        _ => None,
+    }
+}
+
 fn geometry(output: &str, board: &Board) -> Result<(String, bool)> {
     let field = |key| {
         output
@@ -216,6 +257,11 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     job.evidence.bytes_verified = expected.len() as u64;
     job.evidence.verification_method = Some("bossac_readback".into());
     if plan.erase_only.is_none() {
+        job.emit(
+            Stage::Restarting,
+            "Restarting the SAMD application",
+            Some(1.0),
+        );
         avr::helper_output(connection.command()?.arg("-R"), job, false)?;
         job.evidence.restart_requested = true;
     }
@@ -279,6 +325,18 @@ pub(super) fn reset(board: &Board, target: &Device) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tracks_bossa_stdout_and_reserves_the_full_readback() {
+        let write = "Write 256 bytes to flash (4 pages)\n\r[===   ] 50% (2/4 pages)";
+        let verify = format!("{write}\r[======] 100%\nVerify 256 bytes of flash\n\r[===   ] 50%");
+        assert_eq!(progress(write, None, false).unwrap().2, 0.5);
+        let (stage, _, part) = progress(&verify, Some(Stage::Writing), false).unwrap();
+        assert_eq!((stage, part), (Stage::Verifying, 0.25));
+        assert_eq!(progress("[=== ] 50%", Some(stage), true).unwrap().2, 0.75);
+        assert!(progress("[=== ] 101%", Some(stage), false).is_none());
+        assert!(progress("Write 256 bytes\r[= ] 1", None, false).is_none());
+    }
+
     #[test]
     fn validates_chip_and_bootloader_relative_addressing_before_access() {
         let board = crate::boards::get("arduino-nano-every-muxto").unwrap();
