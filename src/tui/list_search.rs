@@ -1,7 +1,6 @@
 use super::*;
 
 const MAX_QUERY_CHARS: usize = 160;
-const SEARCH_BACKGROUND: Color = Color::Rgb(0x22, 0x25, 0x29);
 
 #[derive(Default)]
 pub(super) struct ListSearch {
@@ -132,8 +131,7 @@ impl ListSearch {
             })
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(edge))
-            .padding(Padding::horizontal(1))
-            .style(Style::new().bg(SEARCH_BACKGROUND));
+            .padding(Padding::horizontal(1));
         let input = bar.inner(area);
         frame.render_widget(bar, area);
 
@@ -236,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_field_has_a_distinct_background_and_focus_border() -> Result<()> {
+    fn search_field_inherits_the_terminal_background_and_keeps_focus_border() -> Result<()> {
         use ratatui::backend::TestBackend;
 
         for (height, row, edge) in [(1, 0, "│"), (3, 1, "╭")] {
@@ -250,7 +248,7 @@ mod tests {
                 let buffer = terminal.backend().buffer();
                 assert_eq!(buffer[(0, 0)].symbol(), edge);
                 assert_eq!(buffer[(0, 0)].fg, if focused { Color::Cyan } else { MUTED });
-                assert_eq!(buffer[(38, row)].bg, SEARCH_BACKGROUND);
+                assert!(buffer.content.iter().all(|cell| cell.bg == Color::Reset));
                 let input: String = (0..40)
                     .map(|column| buffer[(column, row)].symbol())
                     .collect();
@@ -259,6 +257,22 @@ mod tests {
                 } else {
                     "Search: [/] Type to filter"
                 }));
+                let background = Color::Rgb(41, 47, 55);
+                terminal.draw(|frame| {
+                    frame.render_widget(
+                        Block::default().style(Style::new().bg(background)),
+                        frame.area(),
+                    );
+                    search.render(frame, frame.area());
+                })?;
+                assert!(
+                    terminal
+                        .backend()
+                        .buffer()
+                        .content
+                        .iter()
+                        .all(|cell| cell.bg == background)
+                );
             }
         }
         Ok(())
