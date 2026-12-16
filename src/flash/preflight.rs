@@ -107,6 +107,70 @@ impl FlashCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        detection,
+        firmware::Source,
+        flash::{Erase, Settings},
+    };
+
+    #[test]
+    fn every_profile_can_plan_an_offline_upload_within_its_writable_region() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        for board in crate::boards::all() {
+            let protocol = detection::transport(board, None, None);
+            let erase = Erase::for_upload(protocol);
+            let settings = Settings {
+                erase,
+                confirmed_erase: erase == Erase::Chip,
+                allow_unverified: !protocol.verifies_upload(),
+                programmer: (protocol == Protocol::AvrProgrammer).then(|| "usbasp".into()),
+                ..Settings::default()
+            };
+            // Fixtures only exercise addressing and planning, never a hardware backend.
+            let path = directory.path().join("test.bin");
+            let start = board.flash_start;
+            let offset = if protocol == Protocol::Esp {
+                Some(0x10000)
+            } else {
+                None
+            };
+            let mut image = vec![0x42; 256];
+            if protocol == Protocol::Uf2 {
+                image.resize(512, 0);
+                for (i, value) in [
+                    (0, 0x0a324655),
+                    (4, 0x9e5d5157),
+                    (8, 0x2000),
+                    (12, start),
+                    (16, 256),
+                    (20, 0),
+                    (24, 1),
+                    (28, board.family.unwrap()),
+                    (508, 0x0ab16f30),
+                ] {
+                    image[i..i + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            } else if let Some(ram) = board.controller().ram_start {
+                image[..4].copy_from_slice(&(ram + 256).to_le_bytes());
+                image[4..8].copy_from_slice(&(start + 9).to_le_bytes());
+            }
+            std::fs::write(&path, image)?;
+            let plan = Prepared::new(board, None, settings, &Source::File { path, offset })
+                .unwrap_or_else(|e| panic!("{}: {e:#}", board.id));
+            let check = FlashCheck::new(&plan)?;
+            assert_eq!(check.protocol, protocol, "{}", board.id);
+            assert!(!check.erase_ranges.is_empty(), "{}", board.id);
+            for range in check.write_ranges.iter().chain(&check.erase_ranges) {
+                assert!(
+                    range.start >= start && range.end <= board.flash_end,
+                    "{}",
+                    board.id
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn sparse_mega_writes_preserve_the_bootloaders_entire_sequential_erase_range() {
         let board = crate::boards::get("arduino-mega-2560").unwrap();

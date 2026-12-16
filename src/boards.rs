@@ -27,6 +27,23 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    pub(crate) fn accepts_baud(self) -> bool {
+        matches!(
+            self,
+            Self::Avr109
+                | Self::AvrProgrammer
+                | Self::Stk500v1
+                | Self::Stk500v2
+                | Self::Jtag2Updi
+                | Self::Esp
+                | Self::Stm32Uart
+        )
+    }
+
+    pub(crate) fn verifies_upload(self) -> bool {
+        !matches!(self, Self::Uf2 | Self::ArduinoDfu)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Avr109 => "avr109",

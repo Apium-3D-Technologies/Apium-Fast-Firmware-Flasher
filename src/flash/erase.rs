@@ -155,15 +155,7 @@ impl ErasePrepared {
         );
         ensure!(settings.baud != Some(0), "Baud rate must be positive");
         ensure!(
-            settings.baud.is_none()
-                || matches!(
-                    protocol,
-                    Protocol::Esp
-                        | Protocol::Stm32Uart
-                        | Protocol::AvrProgrammer
-                        | Protocol::Jtag2Updi
-                )
-                || avr_serial(protocol),
+            settings.baud.is_none() || protocol.accepts_baud(),
             "This transport has no baud rate"
         );
         ensure!(

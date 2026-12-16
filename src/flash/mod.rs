@@ -71,6 +71,15 @@ pub enum Erase {
     Chip,
 }
 
+impl Erase {
+    pub(crate) fn for_upload(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::SamBa | Protocol::AvrProgrammer => Self::Chip,
+            _ => Self::Page,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub protocol: Option<Protocol>,
@@ -87,6 +96,17 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn upload_defaults(
+        &mut self,
+        board: &Board,
+        device: Option<&Device>,
+        erase: Option<Erase>,
+    ) {
+        let protocol = crate::detection::transport(board, device, self.protocol);
+        self.erase = erase.unwrap_or_else(|| Erase::for_upload(protocol));
+        self.confirmed_erase |= protocol == Protocol::SamBa;
+    }
+
     pub fn validate(&self, board: &Board) -> Result<Protocol> {
         let protocol = crate::detection::transport(board, None, self.protocol);
         ensure!(
@@ -129,14 +149,14 @@ impl Settings {
         );
         ensure!(
             protocol != Protocol::SamBa || (self.erase == Erase::Chip && self.confirmed_erase),
-            "Arduino Due uploads erase both flash banks. Use --erase chip --yes to confirm."
+            "Arduino Due uploads over SAM-BA erase both flash banks. Remove --erase page to use the required chip erase."
         );
         ensure!(
-            !matches!(protocol, Protocol::Uf2 | Protocol::ArduinoDfu) || !self.require_verify,
+            protocol.verifies_upload() || !self.require_verify,
             "This upload transport cannot satisfy --require-verify."
         );
         ensure!(
-            !matches!(protocol, Protocol::Uf2 | Protocol::ArduinoDfu) || self.allow_unverified,
+            protocol.verifies_upload() || self.allow_unverified,
             "This upload transport requires --allow-unverified."
         );
         ensure!(
@@ -145,17 +165,7 @@ impl Settings {
         );
         ensure!(self.baud != Some(0), "Baud rate must be greater than zero.");
         ensure!(
-            self.baud.is_none()
-                || matches!(
-                    protocol,
-                    Protocol::Avr109
-                        | Protocol::AvrProgrammer
-                        | Protocol::Stk500v1
-                        | Protocol::Stk500v2
-                        | Protocol::Jtag2Updi
-                        | Protocol::Esp
-                        | Protocol::Stm32Uart
-                ),
+            self.baud.is_none() || protocol.accepts_baud(),
             "This transport has no baud rate."
         );
         Ok(protocol)
