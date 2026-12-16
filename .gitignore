@@ -46,6 +46,15 @@
 # Maintained inputs and project guides
 !resources/
 !resources/*.toml
+!resources/due/
+!resources/due/*.c
+!resources/due/*.bin
+!resources/bridge/
+!resources/bridge/*.bin
+!resources/bridge/*.c
+!resources/bridge/*.h
+!resources/bridge/LICENSE-LUFA
+!scripts/build_due_tools.py
 !doc/
 !doc/*.md
 !doc/wiki/
