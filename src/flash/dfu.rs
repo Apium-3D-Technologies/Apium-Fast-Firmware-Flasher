@@ -455,12 +455,13 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
             "{} (DFU geometry match; silicon not independently identified)",
             controller.id
         ));
-        for (_, range) in &sectors {
+        let total = super::progress::sector_bytes(&sectors);
+        for (index, (_, range)) in sectors.iter().enumerate() {
             job.mutate()?;
             job.emit(
                 Stage::Erasing,
-                format!("Erasing STM32 sector at 0x{:08x}", range.start),
-                None,
+                "Erasing STM32 flash",
+                Some(index as f64 / sectors.len() as f64),
             );
             addressed(&dfu, 0x41, range.start)?;
         }
@@ -475,7 +476,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 job.evidence.bytes_verified += data.len() as u64;
                 send(&dfu, ABORT, 0, &[])?;
                 wait_for(&dfu, IDLE)?;
-                job.emit(Stage::Verifying, "Verifying erased STM32 flash", None);
+                job.checking_blank(total);
             }
         }
         job.evidence.verification_method = Some("blank-readback".into());
@@ -486,16 +487,16 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     } else {
         let mut segments = Vec::new();
         if plan.settings.erase == Erase::Page {
-            job.emit(
-                Stage::Connecting,
-                "Reading erase sectors to preserve existing data",
-                None,
-            );
+            let total = super::progress::sector_bytes(&sectors);
+            let mut read = 0;
+            job.preserving(read, total);
             for (_, range) in &sectors {
                 let mut original = vec![0; (range.end - range.start) as usize];
                 for (index, chunk) in original.chunks_mut(transfer).enumerate() {
                     job.check()?;
                     read_chunk(&dfu, range.start + (index * transfer) as u32, chunk)?;
+                    read += chunk.len() as u64;
+                    job.preserving(read, total);
                 }
                 segments.push(crate::controllers::preserve_sector(
                     range.start,
@@ -556,7 +557,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         job.check()?;
         job.emit(
             Stage::Erasing,
-            format!("Erasing STM32 sector at 0x{address:08x}"),
+            "Erasing STM32 flash",
             Some(index as f64 / sectors.len() as f64),
         );
         addressed(&dfu, 0x41, address)?;

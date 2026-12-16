@@ -100,9 +100,14 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         );
         let sectors = plan.erase_sectors()?;
         // Erase individual units to honor cancellation and never round into a bootloader.
-        for (id, _) in &sectors {
+        let total = super::progress::sector_bytes(&sectors);
+        for (index, (id, _)) in sectors.iter().enumerate() {
             job.mutate()?;
-            job.emit(Stage::Erasing, format!("Erasing STM32 sector {id}"), None);
+            job.emit(
+                Stage::Erasing,
+                "Erasing STM32 flash",
+                Some(index as f64 / sectors.len() as f64),
+            );
             erase(port.as_mut(), extended, Erase::Page, &BTreeSet::from([*id]))?;
         }
         for (_, range) in sectors {
@@ -114,7 +119,7 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
                 super::erase::verify_blank(address, &data)?;
                 address += size as u32;
                 job.evidence.bytes_verified += size as u64;
-                job.emit(Stage::Verifying, "Verifying erased STM32 flash", None);
+                job.checking_blank(total);
             }
         }
         job.evidence.verification_method = Some("blank-readback".into());
@@ -130,14 +135,21 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     } else {
         let mut segments = Vec::new();
         if plan.settings.erase == super::Erase::Page {
-            job.emit(
-                Stage::Connecting,
-                "Reading erase sectors to preserve existing data",
-                None,
-            );
+            let total = super::progress::sector_bytes(&sectors);
+            let mut read = 0;
+            job.preserving(read, total);
             for (_, range) in &sectors {
                 let mut original = vec![0; (range.end - range.start) as usize];
-                read_memory(port.as_mut(), range.start, &mut original, job)?;
+                for (index, chunk) in original.chunks_mut(MAX_CHUNK).enumerate() {
+                    read_memory(
+                        port.as_mut(),
+                        range.start + (index * MAX_CHUNK) as u32,
+                        chunk,
+                        job,
+                    )?;
+                    read += chunk.len() as u64;
+                    job.preserving(read, total);
+                }
                 segments.push(crate::controllers::preserve_sector(
                     range.start,
                     original,

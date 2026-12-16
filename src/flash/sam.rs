@@ -154,10 +154,15 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
     if !already_written {
         job.mutate()?;
         job.emit(Stage::Erasing, "Erasing both SAM3X8E flash banks", None);
-        for controller in EEFC {
+        for (index, controller) in EEFC.into_iter().enumerate() {
             job.check()?;
             monitor.write_word(controller, 6 << 8)?;
             monitor.flash_command(controller, ERASE_ALL, 0)?;
+            job.emit(
+                Stage::Erasing,
+                "Erasing both SAM3X8E flash banks",
+                Some((index + 1) as f64 / EEFC.len() as f64),
+            );
         }
         job.remember("sam-erased", &[]);
     }
@@ -197,10 +202,9 @@ pub(super) fn run(plan: &Prepared, target: &Device, job: &mut Job<'_>) -> Result
         job.check()?;
         // Both banks were erased above. A backup can contain hundreds of KiB
         // of blank pages; leave these erased and still verify them below.
-        if data.iter().all(|&byte| byte == 0xff) {
-            continue;
+        if !data.iter().all(|&byte| byte == 0xff) {
+            monitor.write_page(address, data)?;
         }
-        monitor.write_page(address, data)?;
         job.emit(
             Stage::Writing,
             "Writing Arduino Due flash",
