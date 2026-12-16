@@ -76,7 +76,6 @@ const MUTED: Color = Color::DarkGray;
 const TICK: Duration = Duration::from_millis(70);
 const QUIT_SHORTCUT: &str = "[Q] Quit";
 const HELP_SHORTCUT: &str = "[?] Help";
-const FILE_HINT: &str = "Select a local firmware image.";
 const PATH_HINT: &str = "Enter a firmware path or directory.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,6 +204,7 @@ struct App {
     port_consent: Option<PortConsent>,
     operation_succeeded: Option<bool>,
     return_to: Screen,
+    help_scroll: u16,
     profile_back: Screen,
     index: usize,
     home_index: usize,
@@ -304,6 +304,7 @@ impl App {
             port_consent: None,
             operation_succeeded: None,
             return_to: Screen::Home,
+            help_scroll: 0,
             profile_back: Screen::Devices,
             index: 0,
             home_index: 0,
@@ -392,7 +393,7 @@ impl App {
 
     fn visible_devices(&self) -> Vec<&Device> {
         let devices = self.unfiltered_devices();
-        if self.screen == Screen::Devices && self.list_search.has_filter() {
+        if self.context_screen() == Screen::Devices && self.list_search.has_filter() {
             self.list_search.items(&devices).copied().collect()
         } else {
             devices
@@ -424,7 +425,7 @@ impl App {
 
     fn refresh_list_search(&mut self) {
         let search = &self.list_search;
-        let matches = match self.screen {
+        let matches = match self.context_screen() {
             Screen::Devices => search.rank(self.unfiltered_devices().into_iter().map(|device| {
                 let mut fields = vec![
                     self.device_name(device),
@@ -666,7 +667,7 @@ impl App {
             }
             Message::Snapshot(Ok(devices), detached) => {
                 self.scan_ready = true;
-                let previous = (self.screen == Screen::Devices)
+                let previous = (self.context_screen() == Screen::Devices)
                     .then(|| {
                         self.visible_devices()
                             .get(self.index)
@@ -675,10 +676,10 @@ impl App {
                     .flatten();
                 self.devices = devices;
                 self.resume_after_setup();
-                if self.screen == Screen::Devices && self.list_search.has_filter() {
+                if self.context_screen() == Screen::Devices && self.list_search.has_filter() {
                     self.refresh_list_search();
                 }
-                if self.screen == Screen::Devices
+                if self.context_screen() == Screen::Devices
                     && let Some(id) = previous
                     && let Some(index) = self
                         .visible_devices()
@@ -687,7 +688,7 @@ impl App {
                 {
                     self.index = index;
                 }
-                if self.screen == Screen::Devices {
+                if self.context_screen() == Screen::Devices {
                     self.index = self
                         .index
                         .min(self.visible_devices().len().saturating_sub(1));
@@ -700,7 +701,7 @@ impl App {
                 self.status = format!("Discovery failed: {error:#}");
             }
             Message::Prepared(id, result)
-                if id == self.pending && self.screen == Screen::Review =>
+                if id == self.pending && self.context_screen() == Screen::Review =>
             {
                 match result {
                     Ok(plan) => {
@@ -712,6 +713,10 @@ impl App {
                             && let Some(device) = self.device.clone()
                         {
                             self.wait_for_access(device, issue, true);
+                        } else if error.is::<crate::firmware::MissingOffset>()
+                            && self.can_edit_offset()
+                        {
+                            self.status = "This BIN needs a flash address. Press [O] to enter it or [ESC] to choose a file with addresses.".into();
                         } else {
                             self.status = format!("{error:#}");
                         }
@@ -1341,7 +1346,6 @@ impl App {
             self.set_screen(Screen::EraseReview);
             return;
         }
-        self.settings.allow_unverified = false;
         if std::mem::take(&mut self.repeat_firmware) && self.source.is_some() {
             self.show_review();
             return;
@@ -1499,6 +1503,9 @@ impl App {
             self.can_select_file(path);
             return;
         }
+        if !matches!(&self.source, Some(Source::File { path: previous, .. }) if *previous == path) {
+            self.offset = None;
+        }
         self.source = Some(Source::File {
             path,
             offset: self.offset,
@@ -1512,7 +1519,14 @@ impl App {
         } else if self.purpose == Purpose::Extract {
             "Choose a destination folder or enter a new file path."
         } else {
-            FILE_HINT
+            match self.settings.protocol {
+                Some(Protocol::Esp) => {
+                    "Choose a BIN, flasher_args.json or FFF backup. Use [+] for separate BIN files."
+                }
+                Some(Protocol::Uf2) => "Choose a UF2 image for this board.",
+                Some(Protocol::Picoboot) => "Choose a UF2, BIN, HEX, ELF or FFF backup.",
+                _ => "Choose a BIN, HEX, ELF or FFF backup.",
+            }
         }
     }
 
@@ -1625,6 +1639,8 @@ impl App {
         if settings.protocol == Some(Protocol::Picoboot) && !self.explicit_transport {
             settings.protocol = None;
         }
+        // The review explicitly asks for confirmation without readback on these transports.
+        settings.allow_unverified = settings.protocol.is_some_and(|p| !p.verifies_upload());
         settings.confirmed_erase = settings.erase == Erase::Chip;
         let sender = self.sender.clone();
         self.pending = self.pending.wrapping_add(1);
@@ -1654,6 +1670,7 @@ impl App {
             return;
         };
         self.settings.allow_klipper_takeover = false;
+        self.settings.protocol = Some(prepared.protocol);
         self.upload_firmware = prepared.firmware.name.clone();
         self.upload_bytes = prepared
             .firmware
@@ -1696,7 +1713,11 @@ impl App {
                 } else {
                     Some(cli::parse_address(input).map_err(anyhow::Error::msg)?)
                 };
-                self.set_screen(Screen::Advanced);
+                if self.return_to == Screen::Review {
+                    self.show_review();
+                } else {
+                    self.set_screen(Screen::Advanced);
+                }
             }
             Edit::Baud => {
                 self.settings.baud = if input.is_empty() {
@@ -1756,9 +1777,26 @@ impl App {
             }
             Edit::Segment(path) => {
                 let address = cli::parse_address(input).map_err(anyhow::Error::msg)?;
-                self.segments.retain(|(existing, _)| *existing != address);
+                anyhow::ensure!(
+                    address.is_multiple_of(4096),
+                    "ESP addresses must be aligned to 4 KiB."
+                );
+                if let Some((_, existing)) = self
+                    .segments
+                    .iter()
+                    .find(|(existing, _)| *existing == address)
+                {
+                    return Err(anyhow!(
+                        "0x{address:08x} is already assigned to {}. Choose another address or clear the list with [ESC], then [X].",
+                        file_label(existing)
+                    ));
+                }
                 self.segments.push((address, path));
                 self.set_screen(Screen::Files);
+                self.status = format!(
+                    "Added 0x{address:08x}. {} selected. Press [+] to add another or [F] to review.",
+                    self.segments.len()
+                );
             }
             Edit::ExtractFilename(directory) => {
                 let name = input.to_owned();
@@ -1837,7 +1875,7 @@ impl App {
                 return false;
             }
         }
-        if self.screen != Screen::Files
+        if !matches!(self.screen, Screen::Files | Screen::Help)
             && let Some(wizard) = &mut self.can_wizard
             && wizard.search_key(key)
         {
@@ -1863,12 +1901,25 @@ impl App {
             return false;
         }
         if self.screen == Screen::Help {
-            if key.code == KeyCode::Esc {
-                self.go_back();
+            let limit = self.detail_max_scroll.get();
+            self.help_scroll = self.help_scroll.min(limit);
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('?') => self.go_back(),
+                KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+                KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1).min(limit),
+                KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(8),
+                KeyCode::PageDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(8).min(limit)
+                }
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = limit,
+                _ => {}
             }
             return false;
         }
         if plain && key.code == KeyCode::Char('?') && self.help_available() {
+            self.help_scroll = 0;
+            self.detail_max_scroll.set(0);
             self.return_to = self.screen;
             self.screen = Screen::Help;
             return false;
@@ -2272,7 +2323,10 @@ impl App {
                         .board
                         .is_some_and(|board| board.protocol == Protocol::Esp) =>
             {
-                if let Some(entry) = self.selected_file().filter(|entry| !entry.directory) {
+                if let Some(entry) = self
+                    .selected_file()
+                    .filter(|entry| !entry.directory && is_raw_binary(&entry.path))
+                {
                     self.start_input(Edit::Segment(entry.path.clone()), String::new());
                 }
             }
@@ -2350,13 +2404,16 @@ impl App {
                     }
                 }
             }
-            (Screen::Advanced, KeyCode::Char('o' | 'O')) if self.can_edit_offset() => self
-                .start_input(
+            (Screen::Advanced | Screen::Review, KeyCode::Char('o' | 'O'))
+                if self.purpose == Purpose::Flash && self.can_edit_offset() =>
+            {
+                self.start_input(
                     Edit::Offset,
                     self.offset
                         .map(|address| format!("0x{address:x}"))
                         .unwrap_or_default(),
-                ),
+                )
+            }
             (Screen::Advanced, KeyCode::Char('o' | 'O')) => {
                 self.status =
                     "Flash addresses come from the selected image or ESP segment list.".into();
@@ -2558,7 +2615,8 @@ impl App {
         }
 
         if self.screen == Screen::Help {
-            return "Open an offline reference with fff guide TOPIC.".into();
+            return "Press [ESC] to return. Offline guides are available with fff guide TOPIC."
+                .into();
         }
         if self.list_search_available()
             && self.list_search.has_filter()
@@ -2601,7 +2659,7 @@ impl App {
             Screen::Files if self.files.is_empty() => {
                 "No matching files. Open a folder or enter a path."
             }
-            Screen::Files => FILE_HINT,
+            Screen::Files => self.file_hint(),
             Screen::Review if self.purpose == Purpose::Flash && self.prepared.is_none() => {
                 "Validating firmware…"
             }
@@ -2646,6 +2704,14 @@ impl App {
             Screen::EraseReview if self.can_confirm_erase() => Some(ENTER_CONFIRM),
             Screen::Identify if self.can_confirm_device() => Some(ENTER_CONFIRM),
             Screen::Review => match self.purpose {
+                Purpose::Flash
+                    if self
+                        .prepared
+                        .as_ref()
+                        .is_some_and(|p| !p.protocol.verifies_upload()) =>
+                {
+                    Some("[ENTER] Flash without readback")
+                }
                 Purpose::Flash if self.prepared.is_some() => Some(ENTER_CONFIRM),
                 Purpose::Extract if self.extract_output.is_some() => Some(ENTER_CONFIRM),
                 Purpose::Bootloader => self.bridge_hint(),
@@ -3091,13 +3157,65 @@ impl App {
             }
             Screen::Upload => self.render_upload(frame, area),
             Screen::Result => self.render_result(frame, area),
-            Screen::Help => render_text(
-                frame,
-                area,
-                "Offline references",
-                "fff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide katapult\nfff guide offsets\nfff guide architectures\nfff guide permissions",
-            ),
+            Screen::Help => self.render_help(frame, area),
         }
+    }
+
+    fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
+        let context = match self.return_to {
+            Screen::Devices | Screen::Profiles | Screen::Review
+                if self.purpose == Purpose::Bootloader =>
+            {
+                "Choose the USB connection with Enter. On a Due, use Native USB with a level-shifted ISP adapter to install the full 16U2 image. Keep the same USB socket when switching ports. Check the wiring before pressing Enter on the final review. DFU updates the bridge application only."
+            }
+            Screen::Devices if self.purpose == Purpose::Flash => {
+                "Select a board with Enter. Press I and reconnect it to check its identity. Use B to wait for a USB bootloader or P for an AVR programmer."
+            }
+            Screen::Devices | Screen::Ports | Screen::Programmers => {
+                "Use / to search by name or port. Use the arrow keys to highlight a connection and Enter to select it."
+            }
+            Screen::Profiles => {
+                "Search by board, MCU or protocol with /. F5 reads the chip using the highlighted transport when supported. Serial and debug connections may reset the board. A shared USB ID can cover several models. Choose the exact flash layout."
+            }
+            Screen::Files if self.purpose == Purpose::Extract => {
+                "Select a destination folder with Enter or use Tab to enter a new file path. Existing backups are kept."
+            }
+            Screen::Files => {
+                "Enter opens a folder or selects a file. Left goes up one folder. Press / to filter or Tab to enter a path. Press Tab again to complete the path."
+            }
+            Screen::Review | Screen::Advanced if self.purpose == Purpose::Flash => {
+                "Check the target, file, erase range and verification before confirming. Use Advanced to change the board, speed or address when available."
+            }
+            Screen::EraseReview => {
+                "Up selects the application. Down selects the full chip. Check the erase range before pressing Enter."
+            }
+            Screen::Monitor | Screen::Plotter => {
+                "Tab switches between monitor and plotter. In the monitor, press Down to change the baud rate, display mode or log file."
+            }
+            _ => {
+                "Use the arrow keys to move, Enter to select and Esc to go back. Press Ctrl+Q to quit."
+            }
+        };
+        let mut text = context.to_owned();
+        if matches!(
+            self.return_to,
+            Screen::Files | Screen::Review | Screen::Advanced
+        ) && self.purpose == Purpose::Flash
+            && self.can_wizard.is_none()
+            && let Some(board) = self.board
+        {
+            text.push_str(&format!("\n\n{}\n{}", board.name, board.instructions));
+        }
+        text.push_str("\n\nfff --help\nfff guide recovery\nfff guide programmers\nfff guide monitor\nfff guide katapult\nfff guide offsets\nfff guide architectures\nfff guide permissions");
+        let block = panel("Help");
+        let inner = block.inner(area);
+        let help = Paragraph::new(text).wrap(Wrap { trim: true });
+        let limit = help
+            .line_count(inner.width)
+            .saturating_sub(usize::from(inner.height)) as u16;
+        self.detail_max_scroll.set(limit);
+        frame.render_widget(block, area);
+        frame.render_widget(help.scroll((self.help_scroll.min(limit), 0)), inner);
     }
 
     fn render_monitor_baud_menu(&self, frame: &mut Frame<'_>, area: Rect, selected: usize) {
@@ -3346,6 +3464,7 @@ impl App {
                         "[ENTER] Select"
                     });
                     if !entry.directory
+                        && is_raw_binary(&entry.path)
                         && self.purpose == Purpose::Flash
                         && self
                             .board
@@ -3374,6 +3493,9 @@ impl App {
             Screen::Review => {
                 if self.purpose == Purpose::Flash {
                     keys.push("[A] Advanced");
+                    if self.can_edit_offset() && self.prepared.is_none() {
+                        keys.push("[O] Flash address");
+                    }
                 }
                 keys.push("[ESC] Back");
             }
@@ -3407,7 +3529,7 @@ impl App {
             }
             Screen::Diagnostics => keys.push("[ESC] Back"),
             Screen::McuInfo => keys.extend(self.mcu_info_shortcuts()),
-            Screen::Help => keys.push("[ESC] Back"),
+            Screen::Help => keys.extend(["[ESC] Back", "[UP/DOWN] Scroll"]),
         }
         if self.klipper_owns_target
             && !matches!(self.purpose, Purpose::Reset | Purpose::Extract)
@@ -4929,6 +5051,133 @@ mod command_center_tests {
     use ratatui::backend::TestBackend;
 
     #[test]
+    fn uno_r4_review_survives_help_and_requires_explicit_unverified_confirmation() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new(sender);
+        let board = boards::get("arduino-uno-r4-minima")?;
+        app.device = Some(Device {
+            board_candidates: vec![board.id.clone()],
+            boot_protocol: Some(Protocol::ArduinoDfu),
+            ..Device::default()
+        });
+        app.settings.require_verify = true;
+        app.select_board(board);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("sketch.bin");
+        let mut data = [0; 256];
+        data[..4].copy_from_slice(&0x2000_8000u32.to_le_bytes());
+        data[4..8].copy_from_slice(&0x4009u32.to_le_bytes());
+        fs::write(&path, data)?;
+        app.select_file(path);
+        app.key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        assert!(app.screen == Screen::Help);
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        assert!(app.prepared.is_some(), "{}", app.status);
+        for (width, height) in [(80, 24), (110, 30)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            terminal.draw(|frame| app.render(frame))?;
+            let screen = terminal.backend().to_string();
+            assert!(
+                screen.contains("[ENTER] Flash without readback"),
+                "{screen}"
+            );
+            assert!(!screen.contains("Check target and written flash"));
+            assert_eq!(screen.matches("arduino-dfu").count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_terminal_help_scrolls_independently_of_the_selected_file() -> Result<()> {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Files);
+        app.board = Some(boards::get("pico")?);
+        app.index = 3;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.key(key(KeyCode::Char('?')));
+        let mut terminal = Terminal::new(TestBackend::new(40, 15))?;
+        terminal.draw(|frame| app.render(frame))?;
+        assert!(app.detail_max_scroll.get() > 0);
+        app.key(key(KeyCode::End));
+        terminal.draw(|frame| app.render(frame))?;
+        assert!(
+            terminal
+                .backend()
+                .to_string()
+                .contains("fff guide permissions")
+        );
+        app.key(key(KeyCode::Esc));
+        assert!(app.screen == Screen::Files);
+        assert_eq!(app.index, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn esp_bin_address_can_be_supplied_from_review_without_starting_upload() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.device = Some(Device::explicit_port(Path::new("mock")));
+        app.select_board(boards::get("esp32")?);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("app.bin");
+        fs::write(&path, [0x42; 256])?;
+        app.select_file(path);
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        assert!(app.status.contains("[O]") && app.enter_hint().is_none());
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.key(key(KeyCode::Char('o')));
+        assert!(app.screen == Screen::Input);
+        app.input = PathInput::at_end("0x10000".into());
+        app.key(key(KeyCode::Enter));
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        assert!(app.screen == Screen::Review && !app.operation_active());
+        assert_eq!(app.prepared.unwrap().firmware.segments[0].address, 0x10000);
+        Ok(())
+    }
+
+    #[test]
+    fn esp_segment_input_rejects_duplicate_and_unaligned_addresses_without_replacing_files() {
+        let mut app = App::new(mpsc::channel().0);
+        app.set_screen(Screen::Files);
+        app.segments.push((0x1000, "boot.bin".into()));
+        app.start_input(Edit::Segment("other.bin".into()), "0x1000".into());
+        assert!(
+            app.apply_input()
+                .unwrap_err()
+                .to_string()
+                .contains("boot.bin")
+        );
+        app.input = PathInput::at_end("0x1001".into());
+        assert!(app.apply_input().is_err());
+        assert_eq!(app.segments, [(0x1000, PathBuf::from("boot.bin"))]);
+    }
+
+    #[test]
+    fn changing_binary_clears_the_previous_files_address() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new(sender);
+        app.select_board(boards::get("pico")?);
+        app.offset = Some(0x1000_2000);
+        app.source = Some(Source::File {
+            path: "previous.bin".into(),
+            offset: app.offset,
+        });
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("different.bin");
+        fs::write(&path, [0x42; 256])?;
+        app.select_file(path);
+        app.message(receiver.recv_timeout(Duration::from_secs(5))?);
+        assert_eq!(app.offset, None);
+        assert_eq!(
+            app.prepared.unwrap().firmware.segments[0].address,
+            0x1000_0000
+        );
+        Ok(())
+    }
+
+    #[test]
     fn profile_search_filters_live_and_enter_selects_the_highlighted_match() -> Result<()> {
         let mut app = App::new(mpsc::channel().0);
         app.set_screen(Screen::Profiles);
@@ -4990,10 +5239,15 @@ mod command_center_tests {
         assert_eq!(app.item_count(), 2);
         app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(app.visible_devices()[app.index].id, second.id);
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        assert!(app.screen == Screen::Help);
         app.message(Message::Snapshot(
             Ok(vec![second.clone(), pico, first]),
             vec![],
         ));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
         assert_eq!(app.visible_devices()[app.index].id, second.id);
 
         app.key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));

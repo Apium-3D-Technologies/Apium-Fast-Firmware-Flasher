@@ -41,6 +41,10 @@ impl App {
             Screen::Input => {
                 self.edit = None;
                 self.input = PathInput::default();
+                if self.return_to == Screen::Review && self.purpose == Purpose::Flash {
+                    self.show_review();
+                    return;
+                }
                 self.return_to
             }
             Screen::Advanced => {

@@ -648,7 +648,9 @@ impl App {
             options.push((
                 KeyCode::Char('u'),
                 "UF2 drive upload",
-                if self.settings.allow_unverified {
+                if !self.explicit_transport {
+                    "Automatic"
+                } else if self.settings.allow_unverified {
                     "Unverified UF2"
                 } else {
                     "Direct Picoboot"
@@ -890,11 +892,16 @@ impl App {
                 rows.push(("EEPROM", "May be erased by existing fuse settings".into()));
             }
         }
-        if self
-            .board
-            .is_some_and(|board| self.settings.protocol.unwrap_or(board.protocol) == Protocol::Uf2)
+        if let Some(plan) = &self.prepared
+            && !plan.protocol.verifies_upload()
         {
-            rows.push(("Readback", "Unverified".into()));
+            rows.push(("Verification", "No flash readback".into()));
+            if plan.protocol == Protocol::Uf2 && plan.board.supports(Protocol::Picoboot) {
+                rows.push((
+                    "Erase",
+                    "Unwritten pages in affected 4 KiB sectors will be lost".into(),
+                ));
+            }
         }
         rows.push((
             "Board",
@@ -927,18 +934,13 @@ impl App {
                         plan.board.flash_start, plan.board.flash_end
                     ),
                 ));
-            } else if self.settings.erase != Erase::Chip && plan.protocol != Protocol::Uf2 {
+            } else if self.settings.erase != Erase::Chip && plan.protocol.verifies_upload() {
                 let sectors = plan.upload_erase_sectors().map_or(0, |v| v.len());
                 rows.push(("Erase", format!("{sectors} units · preserve other bytes")));
             }
-            rows.push((
-                "Verification",
-                if plan.protocol == Protocol::Uf2 {
-                    "No flash readback".into()
-                } else {
-                    "Check target and written flash".into()
-                },
-            ));
+            if plan.protocol.verifies_upload() {
+                rows.push(("Verification", "Check target and written flash".into()));
+            }
             if let Some(hash) = &plan.firmware.source_sha256 {
                 rows.push(("SHA-256", format!("{}…", &hash[..16])));
             }
@@ -952,12 +954,39 @@ impl App {
                         .sum(),
                 ),
             ));
-            if let Some(range) = plan.firmware.ranges().first() {
-                rows.push(("Address", format!("0x{:08x}", range.start)));
+            let segments = &plan.firmware.segments;
+            for segment in segments.iter().take(8) {
+                let file = match &self.source {
+                    Some(Source::Segments(paths)) => paths
+                        .iter()
+                        .find(|(address, _)| *address == segment.address)
+                        .map(|(_, path)| format!(" · {}", file_label(path)))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                rows.push((
+                    "Write",
+                    format!(
+                        "0x{:08x} · {} bytes{file}",
+                        segment.address,
+                        segment.data.len()
+                    ),
+                ));
+            }
+            if segments.len() > 8 {
+                rows.push((
+                    "More ranges",
+                    format!(
+                        "{} more. See fff flash --dry-run for all ranges.",
+                        segments.len() - 8
+                    ),
+                ));
             }
         }
-        if area.height >= 12 {
-            rows.extend(self.target_details().into_iter().skip(2));
+        if area.height >= 12
+            && let Some(board) = self.board
+        {
+            rows.push(("Processor", board.mcu.clone()));
         }
         self.render_details(frame, area, "Review upload", rows);
     }
@@ -1149,6 +1178,8 @@ impl App {
                         .map_or_else(|_| report.board.into(), |board| board.name.clone()),
                 ),
                 ("Firmware", report.firmware.clone()),
+                ("Protocol", report.protocol.name().into()),
+                ("Device", report.device.clone()),
                 ("Elapsed", elapsed(self.upload_elapsed)),
             ],
         );
@@ -1217,7 +1248,7 @@ pub(super) fn stage_name(stage: Stage) -> (&'static str, usize) {
 fn detail_field((label, value): (&str, String)) -> DetailRow {
     let style = match value.as_str() {
         "Verified" | "Available" => Style::new().fg(SUCCESS),
-        "Unverified" | "Unavailable" => Style::new().fg(WARNING).bold(),
+        "Unverified" | "Unavailable" | "No flash readback" => Style::new().fg(WARNING).bold(),
         _ if value.starts_with("FULL CHIP") => Style::new().fg(WARNING).bold(),
         _ => Style::new(),
     };
