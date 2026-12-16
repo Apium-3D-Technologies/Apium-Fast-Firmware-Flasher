@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod detect;
+pub(crate) mod due;
 mod info_target;
 mod katapult;
 pub(crate) mod progress;
@@ -172,7 +173,7 @@ enum Command {
     #[command(
         display_order = 12,
         long_about = INFO_BEHAVIOR,
-        after_long_help = "Examples\n  fff info ARDUINO-UNO-R3\n  fff info com4 --board esp8266\n  fff info serial/by-id/usb-Arduino_Uno-if00\n  fff info usbmodem1101\n  fff info arudino-uno-r3 --auto\n  fff info --auto --no-reset\n  fff info pico --no-reset"
+        after_long_help = "Examples\n  fff info --mc Due\n  fff info --mc Due --isp-test --port COM39\n  fff info ARDUINO-UNO-R3\n  fff info com4 --board esp8266\n  fff info serial/by-id/usb-Arduino_Uno-if00\n  fff info usbmodem1101\n  fff info arudino-uno-r3 --auto\n  fff info --auto --no-reset\n  fff info pico --no-reset"
     )]
     Info(InfoArgs),
     /// List board profiles or show flash details for one profile.
@@ -436,6 +437,8 @@ fn parse_usb_id(value: &str) -> Result<(u16, u16), String> {
 #[derive(Args, Default)]
 struct Selector {
     #[arg(skip)]
+    pinned: Option<Device>,
+    #[arg(skip)]
     target: Option<String>,
     /// Device ID shown by fff list or fff detect.
     #[arg(long, conflicts_with_all = ["port", "alias"])]
@@ -450,7 +453,8 @@ struct Selector {
 
 impl Selector {
     fn is_explicit(&self) -> bool {
-        self.target.is_some()
+        self.pinned.is_some()
+            || self.target.is_some()
             || self.device.is_some()
             || self.port.is_some()
             || self.alias.is_some()
@@ -463,7 +467,13 @@ fn positional_target(
     board: &mut Option<String>,
 ) -> Result<()> {
     let Some(target) = target else { return Ok(()) };
-    if let Some(profile) = info_target::board_by_id(target) {
+    if due::family(target) {
+        ensure!(
+            board.as_deref().is_none_or(due::family),
+            "Conflicting board profiles"
+        );
+        *board = Some("due".into());
+    } else if let Some(profile) = info_target::board_by_id(target) {
         ensure!(
             board
                 .as_deref()
@@ -511,6 +521,8 @@ struct InfoArgs {
     no_reset: bool,
     #[arg(long = "allow-reset", hide = true, conflicts_with = "no_reset")]
     _allow_reset: bool,
+    #[command(flatten, next_help_heading = "Arduino Due bridge operations")]
+    bridge: due::BridgeArgs,
 }
 
 #[derive(Args)]
@@ -1505,6 +1517,8 @@ fn dispatch(
             mut board,
         } => {
             positional_target(target.as_deref(), &mut selector, &mut board)
+                .and_then(|_| due::require_usb(board.as_deref(), programmer.is_some()))
+                .and_then(|_| due::resolve(&mut selector, &mut board, options, false))
                 .map_err(|e| Error::from_anyhow(2, e))?;
             let board = board
                 .as_deref()
@@ -1571,6 +1585,7 @@ fn dispatch(
         } => {
             yes |= options.unattended;
             positional_target(target.as_deref(), &mut selector, &mut board)
+                .and_then(|_| due::resolve(&mut selector, &mut board, options, false))
                 .map_err(|e| Error::from_anyhow(2, e))?;
             let board = board
                 .as_deref()
@@ -1655,11 +1670,30 @@ fn dispatch(
 }
 
 fn info_command(
-    args: InfoArgs,
+    mut args: InfoArgs,
     options: RunOptions,
     progress: &progress::Bar,
 ) -> Result<Output, Error> {
     let invalid = |e| Error::from_anyhow(2, e);
+    if args.bridge.mc.is_some() {
+        return due::run(args, options, progress);
+    }
+    if args.target.as_deref().is_some_and(due::family)
+        || args.board.as_deref().is_some_and(due::family)
+    {
+        positional_target(
+            args.target.take().as_deref(),
+            &mut args.selector,
+            &mut args.board,
+        )
+        .map_err(invalid)?;
+    }
+    due::require_usb(
+        args.board.as_deref(),
+        args.probe.is_some() || args.programmer.is_some(),
+    )
+    .map_err(invalid)?;
+    due::resolve(&mut args.selector, &mut args.board, options, false).map_err(invalid)?;
     let explicit_board = args
         .board
         .as_deref()
@@ -1813,6 +1847,7 @@ fn info_command(
 
 pub(crate) fn relevant(device: &Device) -> bool {
     device.id.starts_with("probe:")
+        || crate::usb_name::due_dfu(device)
         || crate::usb_name::candidate(device)
         || device.pico_reset_interface.is_some()
         || device.boot_protocol.is_some()
@@ -1981,6 +2016,9 @@ fn manual_selection(
     devices: &[Device],
     board: Option<&Board>,
 ) -> Result<Option<Device>> {
+    if let Some(target) = &selector.pinned {
+        return target.revalidate(devices).map(Some);
+    }
     if let Some(id) = std::env::var_os("_FFF_RESUME_DEVICE") {
         let current = devices::by_id(
             devices,
@@ -2279,6 +2317,13 @@ fn erase_command(
         return Err(Error::new(2, "Erase requires explicit confirmation: --yes"));
     }
     positional_target(args.target.as_deref(), &mut args.selector, &mut args.board)
+        .and_then(|_| {
+            due::require_usb(
+                args.board.as_deref(),
+                args.probe.is_some() || args.programmer.is_some(),
+            )
+        })
+        .and_then(|_| due::resolve(&mut args.selector, &mut args.board, options, false))
         .map_err(invalid)?;
 
     let board = args
@@ -2505,9 +2550,39 @@ fn flash_command(
         positional_target(Some(target), &mut args.selector, &mut args.board)
             .map_err(|e| Error::from_anyhow(2, e))?;
     }
+    due::require_usb(
+        args.board.as_deref(),
+        args.probe.is_some() || args.programmer.is_some(),
+    )
+    .map_err(|e| Error::from_anyhow(2, e))?;
     if katapult::route(&mut args)? {
         return katapult::flash(args, explicitly_confirmed, options, progress);
     }
+    if let Some(path) = &args.firmware
+        && !path.exists()
+        && let Some(profile) = path.to_str().and_then(|id| {
+            if due::family(id) {
+                Some("due")
+            } else {
+                info_target::board_by_id(id).map(|p| p.id.as_str())
+            }
+        })
+    {
+        return Err(Error::new(
+            2,
+            format!(
+                "Missing firmware file. Use fff flash {} <FIRMWARE>.",
+                profile
+            ),
+        ));
+    }
+    due::resolve(
+        &mut args.selector,
+        &mut args.board,
+        options,
+        args.wait_for_bootloader.is_some(),
+    )
+    .map_err(|e| Error::from_anyhow(3, e))?;
     let backup = args
         .firmware
         .as_ref()
@@ -2884,6 +2959,7 @@ fn extract_command(
     let invalid = |e| Error::from_anyhow(2, e);
     if args.programmer.is_some()
         && args.selector.port.is_none()
+        && !due::family(&args.target)
         && boards::get(&args.target).is_err()
     {
         args.selector.port = Some(PathBuf::from(&args.target));
@@ -2891,6 +2967,12 @@ fn extract_command(
         positional_target(Some(&args.target), &mut args.selector, &mut args.board)
             .map_err(invalid)?;
     }
+    due::require_usb(
+        args.board.as_deref(),
+        args.probe.is_some() || args.programmer.is_some(),
+    )
+    .map_err(invalid)?;
+    due::resolve(&mut args.selector, &mut args.board, options, false).map_err(invalid)?;
     flash::extract::check_destinations(&args.output, args.manifest.as_deref()).map_err(invalid)?;
     let board = args
         .board
@@ -3037,6 +3119,7 @@ fn rename_command(
     let mut selector = Selector::default();
     let mut board = None;
     positional_target(Some(target), &mut selector, &mut board)
+        .and_then(|_| due::resolve(&mut selector, &mut board, options, false))
         .map_err(|e| Error::from_anyhow(2, e))?;
     let board = board
         .as_deref()
@@ -3270,10 +3353,13 @@ fn monitor_stream(
         .map(Duration::from_millis)
         .or(options.unattended.then_some(UNATTENDED_TIMEOUT));
     positional_target(args.target.as_deref(), &mut args.selector, &mut args.board)?;
+    due::resolve(&mut args.selector, &mut args.board, options, false)?;
     let board = args.board.as_deref().map(boards::get).transpose()?;
     let devices = devices::scan()?;
     let target = match args.selector.port.as_deref() {
-        Some(port) if args.restore => select_serial_port(&devices, port, true)?,
+        Some(port) if args.restore && args.selector.pinned.is_none() => {
+            select_serial_port(&devices, port, true)?
+        }
         _ => operation_target(&args.selector, &devices, board, Operation::Monitor, options)?,
     };
     let cancel = interruptible().map_err(|e| anyhow!(e.message))?;
