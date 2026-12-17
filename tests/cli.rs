@@ -1264,6 +1264,54 @@ fn downloads_are_setup_only_and_offline_is_no_longer_a_flag() {
 }
 
 #[test]
+fn short_help_focuses_on_common_options_and_full_help_keeps_specialized_flags() {
+    for (command, common, advanced) in [
+        ("flash", "--report", "--install-katapult"),
+        ("info", "--no-reset", "--isp-test"),
+        ("erase", "--dry-run", "--programmer"),
+        ("extract", "--manifest", "--probe"),
+        ("list", "--can", "--can-interface"),
+        ("monitor", "--format", "--line-ending"),
+    ] {
+        for flag in ["-h", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+                .args([command, flag])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let help = String::from_utf8(output.stdout).unwrap();
+            let words = help
+                .split_whitespace()
+                .map(|word| word.trim_end_matches([',', ']', ')']))
+                .collect::<Vec<_>>();
+            for alias in [
+                "--c",
+                "--compact",
+                "--force",
+                "--no-questions-asked",
+                "--kp",
+                "--json-pretty",
+            ] {
+                assert!(words.contains(&alias), "{alias} missing from {help}");
+            }
+            if command == "flash" {
+                assert!(
+                    help.contains("--sdp") && help.contains("--show-device-path"),
+                    "{help}"
+                );
+                assert!(!help.contains("With --concise") && !help.contains("--sdp --concise"));
+                for name in ["Linux", "macOS", "Windows"] {
+                    assert!(help.contains(name), "{help}");
+                }
+            }
+            assert!(help.contains(common), "{help}");
+            assert_eq!(help.contains(advanced), flag == "--help", "{help}");
+            assert!(!help.contains("--offline"), "{help}");
+        }
+    }
+}
+
+#[test]
 fn setup_check_emits_one_json_report() {
     let output = Command::new(env!("CARGO_BIN_EXE_fff"))
         .args(["setup", "--check", "--json"])

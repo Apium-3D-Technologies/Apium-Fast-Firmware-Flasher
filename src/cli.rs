@@ -161,13 +161,13 @@ enum Command {
         #[arg(long, requires = "active")]
         board: Option<String>,
         /// Programming transport to use for active identification.
-        #[arg(long, value_enum, requires = "active")]
+        #[arg(hide_short_help = true, long, value_enum, requires = "active")]
         protocol: Option<Protocol>,
         /// Permit resets or interruptions caused by opening a serial port or probe.
         #[arg(long, requires = "active")]
         allow_reset: bool,
         /// AVRDUDE programmer ID for a read-only AVR signature probe.
-        #[arg(long, requires_all = ["active", "port"])]
+        #[arg(hide_short_help = true, long, requires_all = ["active", "port"])]
         programmer: Option<String>,
     },
     /// Read MCU information by board profile, device ID, alias and native path.
@@ -450,13 +450,13 @@ struct Selector {
     #[arg(skip)]
     target: Option<String>,
     /// Device ID shown by fff list or fff detect.
-    #[arg(long, conflicts_with_all = ["port", "alias"])]
+    #[arg(hide_short_help = true, long, conflicts_with_all = ["port", "alias"])]
     device: Option<String>,
-    /// Serial endpoint such as COM4, /dev/cu.usbmodem..., or /dev/serial/by-id/...
-    #[arg(long, conflicts_with = "alias")]
+    /// Serial port or path, such as COM4 or /dev/ttyACM0.
+    #[arg(hide_short_help = true, long, conflicts_with = "alias")]
     port: Option<PathBuf>,
     /// Persistent fff device alias.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     alias: Option<String>,
 }
 
@@ -514,16 +514,16 @@ struct InfoArgs {
     #[arg(long)]
     dry_run: bool,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
-    #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
+    #[arg(hide_short_help = true, long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Board profile used to configure the connection, when needed.
     #[arg(long)]
     board: Option<String>,
     /// Override automatic selection of the programming transport.
-    #[arg(long, value_enum)]
+    #[arg(hide_short_help = true, long, value_enum)]
     protocol: Option<Protocol>,
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
-    #[arg(long, requires = "port")]
+    #[arg(hide_short_help = true, long, requires = "port")]
     programmer: Option<String>,
     /// Skip resets, temporary RAM probes, and sessions that may interrupt the device.
     #[arg(long)]
@@ -545,13 +545,13 @@ struct EraseArgs {
     #[arg(long)]
     board: Option<String>,
     /// Require a specific erase transport.
-    #[arg(long, value_enum)]
+    #[arg(hide_short_help = true, long, value_enum)]
     protocol: Option<Protocol>,
     /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
-    #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
+    #[arg(hide_short_help = true, long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
     /// Override the board's erase default: application, or full for reviewed independent programmers.
     #[arg(long, value_enum)]
@@ -560,10 +560,10 @@ struct EraseArgs {
     #[arg(long)]
     yes: bool,
     /// Install verified deactivation firmware in the application area.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     allow_inactive_firmware: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     allow_klipper_takeover: bool,
     /// Preview the erase without opening hardware. Use a board profile or a connected device.
     #[arg(long)]
@@ -574,7 +574,7 @@ struct EraseArgs {
     /// Transfer speed: auto (default) or a fixed positive baud rate.
     #[arg(long, value_name = "AUTO|RATE")]
     baud: Option<flash::BaudMode>,
-    /// Wait for bootloader mode, in seconds, after automatic or manual entry.
+    /// Wait up to this many seconds for bootloader mode.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     wait_for_bootloader: Option<u64>,
 }
@@ -609,7 +609,7 @@ struct FlashArgs {
     /// Local BIN, HEX, ELF, UF2, FFF backup or ESP-IDF flasher_args.json.
     #[arg(value_name = "FIRMWARE", conflicts_with = "segment")]
     image: Option<PathBuf>,
-    /// Validate the image and preview writes and erases without opening hardware.
+    /// Check the image and preview writes and erases.
     #[arg(long)]
     dry_run: bool,
     /// Print the serial path last after upload (Linux by-id, macOS /dev/cu.*, Windows COM).
@@ -624,28 +624,34 @@ struct FlashArgs {
     #[arg(long)]
     board: Option<String>,
     /// Require a specific upload protocol.
-    #[arg(long, value_enum, help_heading = "Connection")]
+    #[arg(hide_short_help = true, long, value_enum, help_heading = "Connection")]
     protocol: Option<Protocol>,
     /// AVRDUDE programmer ID. FFF reads the chip signature when the board is omitted.
-    #[arg(long, help_heading = "Connection")]
+    #[arg(hide_short_help = true, long, help_heading = "Connection")]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
-    #[arg(long, help_heading = "Connection", conflicts_with_all=["device","port","alias","programmer"])]
+    #[arg(hide_short_help = true, long, help_heading = "Connection", conflicts_with_all=["device","port","alias","programmer"])]
     probe: Option<String>,
     /// Transfer speed: auto (default) or a fixed positive baud rate.
-    #[arg(long, value_name = "AUTO|RATE", help_heading = "Connection")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "AUTO|RATE",
+        help_heading = "Connection"
+    )]
     baud: Option<flash::BaudMode>,
-    /// Wait for bootloader mode, in seconds, after automatic or manual entry.
-    #[arg(long, help_heading = "Connection", value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
+    /// Wait up to this many seconds for bootloader mode.
+    #[arg(hide_short_help = true, long, help_heading = "Connection", value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     wait_for_bootloader: Option<u64>,
     /// ESP image segment, repeatable. Use a hexadecimal or decimal address.
     #[arg(long, help_heading = "Image layout", value_name = "ADDRESS=FILE", value_parser = parse_segment, conflicts_with = "offset")]
     segment: Vec<(u32, PathBuf)>,
     /// Absolute flash address for a raw binary.
-    #[arg(long, help_heading = "Image layout", value_name = "ADDRESS", value_parser = parse_address)]
+    #[arg(hide_short_help = true, long, help_heading = "Image layout", value_name = "ADDRESS", value_parser = parse_address)]
     offset: Option<u32>,
-    /// Read board, MCU, address and checksum settings for a raw firmware backup.
+    /// Read board, MCU, address and checksum for a raw backup.
     #[arg(
+        hide_short_help = true,
         long,
         help_heading = "Image layout",
         value_name = "FILE",
@@ -667,24 +673,29 @@ struct FlashArgs {
     #[arg(long, hide = true)]
     require_verify: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
-    #[arg(long, help_heading = "Connection")]
+    #[arg(hide_short_help = true, long, help_heading = "Connection")]
     allow_klipper_takeover: bool,
     #[command(flatten, next_help_heading = "Klipper CAN and Katapult")]
     can: CanArgs,
     /// Target exactly this twelve-digit Klipper CAN UUID.
-    #[arg(long, conflicts_with = "alias")]
+    #[arg(hide_short_help = true, long, conflicts_with = "alias")]
     can_uuid: Option<crate::katapult::Uuid>,
     /// Allow stopping the owning Klipper service after FFF verifies the printer is idle.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     allow_klipper_stop: bool,
     /// Install this Katapult image via STM32 ROM DFU before writing Klipper.
-    #[arg(long, value_name = "FILE")]
+    #[arg(hide_short_help = true, long, value_name = "FILE")]
     install_katapult: Option<PathBuf>,
     /// Katapult build .config accompanying the bootloader image.
-    #[arg(long, requires = "install_katapult", value_name = "FILE")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        requires = "install_katapult",
+        value_name = "FILE"
+    )]
     katapult_config: Option<PathBuf>,
     /// Confirm a Katapult bootloader image with no accompanying build configuration.
-    #[arg(long, requires_all = ["install_katapult", "yes"])]
+    #[arg(hide_short_help = true, long, requires_all = ["install_katapult", "yes"])]
     allow_unconfirmed_build: bool,
 }
 
@@ -694,16 +705,16 @@ struct CanArgs {
     #[arg(long)]
     can: bool,
     /// OpenSSH host alias or user@hostname for the Linux printer host.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     host: Option<String>,
     /// Exact SocketCAN interface or USB adapter ID from fff list --can.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     can_interface: Option<String>,
     /// Actual bus bitrate for a directly attached USB-CAN adapter.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(10_000..=1_000_000))]
+    #[arg(hide_short_help = true, long, value_parser = clap::value_parser!(u32).range(10_000..=1_000_000))]
     can_bitrate: Option<u32>,
     /// Confirm Klipper is stopped for direct desktop CAN maintenance.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     maintenance: bool,
 }
 
@@ -774,7 +785,7 @@ struct MonitorArgs {
     stop_bits: u8,
     #[arg(hide = true, long, value_enum, default_value_t=crate::monitor::MonitorParity::None)]
     parity: crate::monitor::MonitorParity,
-    #[arg(long, value_enum, default_value_t=crate::monitor::LineEnding::CrLf)]
+    #[arg(hide_short_help = true, long, value_enum, default_value_t=crate::monitor::LineEnding::CrLf)]
     line_ending: crate::monitor::LineEnding,
     /// Show received bytes in hexadecimal.
     #[arg(long)]
@@ -788,10 +799,10 @@ struct MonitorArgs {
     #[arg(long, conflicts_with = "dtr")]
     no_dtr: bool,
     /// Assert RTS on open.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     rts: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     allow_klipper_takeover: bool,
     /// Append received data to a file.
     #[arg(long, value_name = "FILE")]
@@ -821,16 +832,16 @@ struct ExtractArgs {
     #[arg(long)]
     board: Option<String>,
     /// Require a specific readback transport.
-    #[arg(long, value_enum)]
+    #[arg(hide_short_help = true, long, value_enum)]
     protocol: Option<Protocol>,
     /// Transfer speed: auto (default) or a fixed positive baud rate.
     #[arg(long, value_name = "AUTO|RATE")]
     baud: Option<flash::BaudMode>,
     /// AVRDUDE programmer ID. Select its exact endpoint with --port.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     programmer: Option<String>,
     /// Debug probe selector VID:PID:SERIAL (see fff list).
-    #[arg(long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
+    #[arg(hide_short_help = true, long, conflicts_with_all = ["device", "port", "alias", "programmer"])]
     probe: Option<String>,
 }
 

@@ -101,31 +101,41 @@ fn choose<'a>(
 #[command(next_help_heading = "Arduino Due bridge operations")]
 pub(super) struct Flags {
     /// List Due USB connections without resetting the SAM3X (default).
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     status: bool,
     /// Test the SRAM helper without driving pins on the selected Native ROM port.
-    #[arg(long, requires = "port", conflicts_with = "no_reset")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        requires = "port",
+        conflicts_with = "no_reset"
+    )]
     isp_test: bool,
     /// Request DFU on an installed FFF Bridge.
-    #[arg(long, requires = "port", conflicts_with = "no_reset")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        requires = "port",
+        conflicts_with = "no_reset"
+    )]
     dfu: bool,
     /// Check a Due bridge BIN or HEX and optional bootloader offline.
-    #[arg(long, value_name = "FILE")]
+    #[arg(hide_short_help = true, long, value_name = "FILE")]
     check: Option<PathBuf>,
     /// Save a verified backup from DFU or wired ISP.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     backup: bool,
-    /// Update or restore from a verified bridge BIN or HEX.
+    /// Update or restore the --mc Due bridge from a verified BIN or HEX.
     #[arg(long, visible_alias = "restore", value_name = "FILE")]
     update: Option<PathBuf>,
     /// Change the USB product in a supported stock application.
-    #[arg(long, value_name = "PRODUCT")]
+    #[arg(hide_short_help = true, long, value_name = "PRODUCT")]
     rename: Option<String>,
     /// Install bundled FFF Bridge (DFU) or Bridge and loader (wired ISP).
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     flash_bootloader: bool,
     /// Show the bundled LUFA license.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     bridge_license: bool,
 }
 
@@ -143,13 +153,18 @@ pub(super) struct BridgeArgs {
     #[command(flatten)]
     flags: Flags,
     /// Also validate a loader with --check or program it with --update --wired.
-    #[arg(long, requires = "mc", value_name = "FILE")]
+    #[arg(hide_short_help = true, long, requires = "mc", value_name = "FILE")]
     bootloader: Option<PathBuf>,
     /// Confirm external level-shifted ICSP wiring to the Native ROM board.
-    #[arg(long, requires_all = ["mc", "port"], conflicts_with = "no_reset")]
+    #[arg(hide_short_help = true, long, requires_all = ["mc", "port"], conflicts_with = "no_reset")]
     wired: bool,
     /// Approve the selected bridge operation without prompting.
-    #[arg(long, requires = "mc", conflicts_with = "no_reset")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        requires = "mc",
+        conflicts_with = "no_reset"
+    )]
     yes: bool,
 }
 

@@ -268,6 +268,16 @@ fn render_command(mut command: clap::Command, name: String, out: &Path) -> Resul
             .after_long_help(clap::builder::Resettable::Reset)
             .after_help(clap::builder::Resettable::Reset);
     }
+    // clap_mangen omits visible aliases from its option descriptions.
+    let aliases = command
+        .get_arguments()
+        .filter(|arg| !arg.is_hide_set())
+        .filter_map(|arg| {
+            let name = arg.get_long()?;
+            let aliases = arg.get_visible_aliases()?;
+            Some(format!("--{name}  --{}", aliases.join(", --")))
+        })
+        .collect::<Vec<_>>();
     let usage = command.render_usage().to_string();
     let mut generated = Vec::new();
     clap_mangen::Man::new(command.display_name(&name))
@@ -289,6 +299,10 @@ fn render_command(mut command: clap::Command, name: String, out: &Path) -> Resul
         page.write_all(description.as_bytes())?;
     } else {
         page.extend_from_slice(generated.as_bytes());
+    }
+    if !aliases.is_empty() {
+        writeln!(page, ".SH ALIASES")?;
+        write_command_lines(&mut page, &aliases.join("\n"))?;
     }
     if let Some(examples) = examples {
         writeln!(page, ".SH EXAMPLES\n.RS")?;
@@ -437,6 +451,9 @@ mod tests {
         assert!(!info.contains(r"\-\-allow\-reset"));
 
         let flash = read("fff-flash")?;
+        assert!(flash.contains(r"\-\-show\-device\-path  \-\-sdp"));
+        assert!(flash.contains(r"\-\-concise  \-\-c, \-\-compact"));
+        assert!(flash.contains(r"\-\-nqa  \-\-no\-questions\-asked, \-\-force"));
         assert!(flash.contains(".SH SYNOPSIS\n.nf\n\\&fff flash [OPTIONS] <TARGET> <FIRMWARE>\n"));
         assert!(flash.contains(r"\&fff flash [OPTIONS] [TARGET] \-\-segment <ADDRESS=FILE>..."));
         assert!(flash.contains(r"\&fff flash pico blink.uf2 \-\-dry\-run"));
