@@ -199,15 +199,14 @@ enum Command {
     /// Run fff guide offsets for help with flash addresses.
     /// Live identification may reset the board. Use --protocol to restrict it.
     ///
-    /// Use --require-verify to require device verification and disallow
-    /// fallback to a Pico BOOTSEL drive.
+    /// Use --verify required to prevent fallback to a Pico BOOTSEL drive.
     /// A .fff backup supplies the board, protocol and flash offset. Use --manifest FILE
     /// to restore a raw backup with its separate JSON manifest.
     /// Pico uploads try to enter BOOTSEL over USB, then prompt for manual entry if needed.
     #[command(
         display_order = 14,
         override_usage = FLASH_USAGE,
-        after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --require-verify\n  fff flash pico blink.uf2 --protocol uf2 --allow-unverified\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
+        after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --verify required\n  fff flash pico blink.uf2 --protocol uf2 --verify optional\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
     Flash(Box<FlashArgs>),
     /// Erase firmware from a controller.
@@ -574,6 +573,28 @@ struct EraseArgs {
     wait_for_bootloader: Option<u64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum VerifyMode {
+    /// Ask when needed. Previews and --nqa allow transfers without readback.
+    Auto,
+    /// Reject transports without readback, including UF2 drives.
+    Required,
+    /// Permit transfers without readback. Still verify where supported.
+    Optional,
+}
+
+impl FlashArgs {
+    fn verification(&self) -> VerifyMode {
+        if self.require_verify {
+            VerifyMode::Required
+        } else if self.allow_unverified {
+            VerifyMode::Optional
+        } else {
+            self.verify
+        }
+    }
+}
+
 #[derive(Args)]
 struct FlashArgs {
     /// Board selector, or the firmware path when only one argument is supplied.
@@ -632,15 +653,13 @@ struct FlashArgs {
     /// Confirm full-chip erase.
     #[arg(long, help_heading = "Erase and verification")]
     yes: bool,
-    /// Allow uploads without immediate flash readback, such as a UF2 drive upload.
-    #[arg(long, help_heading = "Erase and verification")]
+    /// Choose readback policy. Aliases are --require-verify (required) and --allow-unverified (optional).
+    #[arg(long, value_enum, default_value_t = VerifyMode::Auto,
+          help_heading = "Erase and verification", conflicts_with_all = ["allow_unverified", "require_verify"])]
+    verify: VerifyMode,
+    #[arg(long, hide = true, conflicts_with = "require_verify")]
     allow_unverified: bool,
-    /// Require device verification during upload.
-    #[arg(
-        long,
-        help_heading = "Erase and verification",
-        conflicts_with = "allow_unverified"
-    )]
+    #[arg(long, hide = true)]
     require_verify: bool,
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
     #[arg(long, help_heading = "Connection")]
@@ -2575,6 +2594,7 @@ fn flash_command(
         .transpose()
         .map_err(|error| Error::from_anyhow(2, error))?;
     let can_confirm = args.dry_run || options.can_prompt();
+    let verify = args.verification();
     let mut settings = Settings {
         protocol: args
             .protocol
@@ -2585,9 +2605,12 @@ fn flash_command(
         baud: args.baud.and_then(flash::BaudMode::fixed),
         erase: args.erase.unwrap_or_default(),
         confirmed_erase: args.yes || can_confirm,
-        allow_unverified: args.allow_unverified
-            || ((options.unattended || can_confirm) && !args.require_verify),
-        require_verify: args.require_verify,
+        allow_unverified: match verify {
+            VerifyMode::Auto => options.unattended || can_confirm,
+            VerifyMode::Required => false,
+            VerifyMode::Optional => true,
+        },
+        require_verify: verify == VerifyMode::Required,
         allow_inactive_firmware: false,
         allow_klipper_takeover: args.allow_klipper_takeover,
         wait: args.wait_for_bootloader.map(Duration::from_secs),
@@ -2654,7 +2677,7 @@ fn flash_command(
         .map_err(|e| Error::from_anyhow(2, e))?;
     let cancel = interruptible()?;
     let preflight = flash::FlashCheck::new(&plan).map_err(|e| Error::from_anyhow(2, e))?;
-    if !plan.protocol.verifies_upload() && !args.allow_unverified && options.can_prompt() {
+    if !plan.protocol.verifies_upload() && verify == VerifyMode::Auto && options.can_prompt() {
         confirm(
             options,
             progress,

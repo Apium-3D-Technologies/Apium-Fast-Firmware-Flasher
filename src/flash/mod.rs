@@ -154,11 +154,11 @@ impl Settings {
         );
         ensure!(
             protocol.verifies_upload() || !self.require_verify,
-            "This upload transport cannot satisfy --require-verify."
+            "This upload transport cannot satisfy --verify required."
         );
         ensure!(
             protocol.verifies_upload() || self.allow_unverified,
-            "This upload transport requires --allow-unverified."
+            "This upload transport requires --verify optional."
         );
         ensure!(
             !self.allow_inactive_firmware,

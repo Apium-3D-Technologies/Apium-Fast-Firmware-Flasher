@@ -219,7 +219,7 @@ pub(super) fn flash(
         || args.erase.is_some()
         || args.manifest.is_some()
         || !args.segment.is_empty()
-        || args.allow_unverified
+        || args.verification() == VerifyMode::Optional
         || args.allow_klipper_takeover
         || args.selector.port.is_some()
         || args.selector.alias.is_some()

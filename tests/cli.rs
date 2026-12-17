@@ -1411,21 +1411,35 @@ fn picoboot_preflights_bin_and_uf2_without_a_mount_or_unverified_consent() {
     );
     let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
     assert_eq!(report["result"]["protocol"], "uf2");
-    let required = Command::new(env!("CARGO_BIN_EXE_fff"))
-        .args([
-            "flash",
-            "pico",
-            uf2.to_str().unwrap(),
-            "--protocol",
-            "uf2",
-            "--dry-run",
-            "--nqa",
-            "--require-verify",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(required.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&required.stderr).contains("--require-verify"));
+    for mode in [
+        &["--verify", "required"][..],
+        &["--require-verify"],
+        &["--verify=optional"],
+        &["--allow-unverified"],
+        &["--verify", "auto"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(["flash", "pico"])
+            .arg(&uf2)
+            .args(["--protocol", "uf2", "--dry-run", "--nqa", "--json"])
+            .args(mode)
+            .output()
+            .unwrap();
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if mode.contains(&"required") || mode.contains(&"--require-verify") {
+            assert_eq!(out.status.code(), Some(2), "{data}");
+            assert!(
+                data["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--verify required"),
+                "{data}"
+            );
+        } else {
+            assert!(out.status.success(), "{mode:?} {data}");
+            assert_eq!(data["result"], report["result"]);
+        }
+    }
     for image in [&bin, &uf2] {
         let output = Command::new(env!("CARGO_BIN_EXE_fff"))
             .args([
@@ -1493,7 +1507,7 @@ fn uf2_flash_refuses_missing_verification_consent_before_touching_a_device() {
         result["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("--allow-unverified")
+            .contains("--verify optional")
     );
 }
 
