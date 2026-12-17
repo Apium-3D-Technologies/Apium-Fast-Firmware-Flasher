@@ -5,12 +5,11 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{
-    checksum,
     release_manifest::{BINARY, MSI},
     setup::system_directory,
 };
@@ -71,27 +70,29 @@ pub(super) fn stage_parent(install: &Installation) -> Result<PathBuf> {
     }
 }
 
-pub(super) fn schedule(
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InstallStatus {
+    Installed,
+    RestartRequired,
+}
+
+pub(super) fn install(
     install: &Installation,
-    stage: tempfile::TempDir,
     payload: &Path,
     sha256: &str,
-    executable: &Path,
-) -> Result<PathBuf> {
+    old_hash: &str,
+) -> Result<InstallStatus> {
     let system = system_directory()?;
-    let log_path = stage.path().join("update.log");
-    let log = fs::File::create(&log_path)?;
     let code: Vec<_> = include_str!("../../resources/windows/update-fff.ps1")
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let old_hash = checksum::sha256_file(executable)?;
-    let lock = stage
-        .path()
+    let lock = payload
         .parent()
+        .and_then(Path::parent)
         .context("Invalid staging path")?
         .join(".fff-update.lock");
-    Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
+    let result = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -104,16 +105,59 @@ pub(super) fn schedule(
         .env("FFF_UPDATE_TYPE", install.package_type)
         .env("FFF_UPDATE_SHA256", sha256)
         .env("FFF_UPDATE_OLD_SHA256", old_hash)
-        .env("FFF_UPDATE_PARENT", std::process::id().to_string())
         .env("FFF_UPDATE_LOCK", lock)
         .env("FFF_UPDATE_MSIEXEC", system.join("msiexec.exe"))
         .current_dir(&system)
         .stdin(Stdio::null())
-        .stderr(log.try_clone()?)
-        .stdout(log)
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .context("Could not start the Windows FFF update helper")?;
-    let _ = stage.keep();
-    Ok(log_path)
+        .output()
+        .context("Could not run the Windows FFF update helper")?;
+    match result.status.code() {
+        Some(0) => Ok(InstallStatus::Installed),
+        Some(3010) if install.package_type == MSI => Ok(InstallStatus::RestartRequired),
+        _ => {
+            let message = String::from_utf8_lossy(&result.stdout);
+            if message.trim().is_empty() {
+                bail!("Windows FFF update helper failed ({})", result.status);
+            }
+            bail!("{}", message.trim())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checksum::sha256_file;
+
+    #[test]
+    fn replace_running_binary_before_returning() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stage = tempfile::tempdir_in(root.path())?;
+        let destination = root.path().join("fff.exe");
+        let payload = stage.path().join("payload.exe");
+        fs::copy(system_directory()?.join("cmd.exe"), &destination)?;
+        fs::write(&payload, b"verified replacement")?;
+        let old_hash = sha256_file(&destination)?;
+        let new_hash = sha256_file(&payload)?;
+        let installation = Installation {
+            destination,
+            package_type: BINARY,
+        };
+        // Keep the old executable mapped until the helper has returned.
+        let mut running = Command::new(&installation.destination)
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+        let status = install(&installation, &payload, &new_hash, &old_hash);
+        let still_running = running.try_wait()?.is_none();
+        running.wait()?;
+        assert!(still_running);
+        assert_eq!(status?, InstallStatus::Installed);
+        assert_eq!(sha256_file(&installation.destination)?, new_hash);
+        assert_eq!(sha256_file(&root.path().join("fff.exe.old"))?, old_hash);
+        Ok(())
+    }
 }

@@ -29,15 +29,29 @@ pub(crate) struct Report {
     pub(crate) message: String,
 }
 
+pub(crate) enum Outcome {
+    Report(Report),
+    Declined,
+    Installed(Report, PathBuf),
+}
+
 struct Installation {
     destination: PathBuf,
     package_type: &'static str,
 }
 
-pub(crate) fn run(check: bool) -> Result<Report> {
+pub(crate) fn run(check: bool, confirm: impl FnOnce(&str) -> Result<bool>) -> Result<Outcome> {
+    let tag = latest_tag(&format!("{REPOSITORY}/releases"))?;
+    run_for_tag(&tag, check, confirm, download)
+}
+
+fn run_for_tag(
+    tag: &str,
+    check: bool,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+    download: impl Fn(&str, &Path, u64, u32) -> Result<()>,
+) -> Result<Outcome> {
     let (os, arch) = release_platform()?;
-    let release_url = format!("{REPOSITORY}/releases");
-    let tag = latest_tag(&release_url)?;
     let latest = Version::parse(&tag[1..])?;
     let make_report = |status, message| Report {
         current_version: VERSION,
@@ -46,24 +60,20 @@ pub(crate) fn run(check: bool) -> Result<Report> {
         message,
     };
     if latest.cmp_precedence(&Version::parse(VERSION)?).is_le() {
-        return Ok(make_report(
+        return Ok(Outcome::Report(make_report(
             "up_to_date",
             format!("FFF {VERSION} is up to date."),
-        ));
+        )));
     }
 
     let executable = env::current_exe()?.canonicalize()?;
-    let installation = if check {
-        managed_installation(&executable).ok()
-    } else {
-        Some(managed_installation(&executable)?)
-    };
+    let installation = managed_installation(&executable);
     let default_type = if os == "macos" { MACOS_APP_ZIP } else { BINARY };
     let package_type = installation
         .as_ref()
         .map_or(default_type, |install| install.package_type);
 
-    let download_base = format!("{release_url}/download/{tag}");
+    let download_base = format!("{REPOSITORY}/releases/download/{tag}");
     let metadata = tempfile::tempdir()?;
     let manifest_path = metadata.path().join(release_manifest::FILENAME);
     download(
@@ -76,16 +86,22 @@ pub(crate) fn run(check: bool) -> Result<Report> {
         fs::metadata(&manifest_path)?.len() <= MAX_MANIFEST_BYTES,
         "Release manifest is too large"
     );
-    let manifest = ReleaseManifest::parse(&fs::read(manifest_path)?, &tag, &download_base)?;
+    let manifest = ReleaseManifest::parse(&fs::read(manifest_path)?, tag, &download_base)?;
     let asset = manifest.select(os, arch, package_type)?;
+    let available = make_report(
+        "available",
+        format!("FFF {latest} is available (installed: {VERSION})."),
+    );
     if check {
-        return Ok(make_report(
-            "available",
-            format!("FFF {latest} is available (installed: {VERSION})."),
-        ));
+        return Ok(Outcome::Report(available));
+    }
+    #[cfg(windows)]
+    let old_hash = crate::checksum::sha256_file(&executable)?;
+    if !confirm(&available.message)? {
+        return Ok(Outcome::Declined);
     }
 
-    let install = installation.context("Could not find the FFF installation")?;
+    let install = installation?;
     #[cfg(windows)]
     let stage_parent = windows::stage_parent(&install)?;
     #[cfg(unix)]
@@ -117,36 +133,34 @@ pub(crate) fn run(check: bool) -> Result<Report> {
     asset.verify(&payload)?;
 
     #[cfg(windows)]
+    if windows::install(&install, &payload, &asset.sha256, &old_hash)?
+        == windows::InstallStatus::RestartRequired
     {
-        let log = windows::schedule(&install, stage, &payload, &asset.sha256, &executable)?;
-        Ok(make_report(
-            "scheduled",
-            format!(
-                "Verified FFF {latest}. Windows will install it after FFF exits. Update log: {}",
-                log.display()
-            ),
-        ))
+        return Ok(Outcome::Report(make_report(
+            "restart_required",
+            format!("Restart Windows to finish installing FFF {latest}."),
+        )));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    install_macos(&install, &payload, &executable)?;
+    #[cfg(target_os = "linux")]
     {
-        #[cfg(target_os = "macos")]
-        install_macos(&install, &payload, &executable)?;
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt;
 
-            fs::set_permissions(&payload, fs::Permissions::from_mode(0o755))?;
-            // The updater and installer can stage independently. Recheck the
-            // original binary before switching the destination.
-            ensure_not_replaced(&install.destination, &executable)?;
-            fs::rename(&payload, &install.destination)
-                .context("Could not replace the installed FFF binary")?;
-        }
-        Ok(make_report(
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o755))?;
+        // The updater and installer can stage independently. Recheck the
+        // original binary before switching the destination.
+        ensure_not_replaced(&install.destination, &executable)?;
+        fs::rename(&payload, &install.destination)
+            .context("Could not replace the installed FFF binary")?;
+    }
+    Ok(Outcome::Installed(
+        make_report(
             "updated",
             format!("Updated FFF from {VERSION} to {latest}."),
-        ))
-    }
+        ),
+        install.destination,
+    ))
 }
 
 fn release_platform() -> Result<(&'static str, &'static str)> {
@@ -372,4 +386,70 @@ fn install_macos(install: &Installation, zip: &Path, executable: &Path) -> Resul
     fs::rename(link, &install.destination).context("Could not switch the FFF app symlink")?;
     let _ = unpacked.keep();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest_only(url: &str, path: &Path, _: u64, _: u32) -> Result<()> {
+        let base = url
+            .strip_suffix("/checksum.json")
+            .expect("unexpected package download");
+        let (os, arch) = release_platform()?;
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "version": "99.0.0",
+            "artifacts": [{
+                "type": if os == "macos" { MACOS_APP_ZIP } else { BINARY },
+                "os": os, "arch": arch,
+                "url": format!("{base}/fff"),
+                "size_bytes": 1,
+                "sha256": "0".repeat(64),
+            }],
+        });
+        fs::write(path, manifest.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn current_version_never_prompts_or_downloads() {
+        let result = run_for_tag(
+            &format!("v{VERSION}"),
+            false,
+            |_| panic!("unexpected prompt"),
+            |_, _, _, _| panic!("unexpected download"),
+        )
+        .unwrap();
+        assert!(matches!(result, Outcome::Report(report) if report.status == "up_to_date"));
+    }
+
+    #[test]
+    fn check_only_reports_the_available_version() {
+        let result = run_for_tag(
+            "v99.0.0",
+            true,
+            |_| panic!("unexpected prompt"),
+            manifest_only,
+        )
+        .unwrap();
+        assert!(
+            matches!(result, Outcome::Report(report) if report.status == "available" && report.latest_version == "99.0.0")
+        );
+    }
+
+    #[test]
+    fn declining_stops_before_downloading_or_installing() {
+        let result = run_for_tag(
+            "v99.0.0",
+            false,
+            |message| {
+                assert!(message.contains("99.0.0") && message.contains(VERSION));
+                Ok(false)
+            },
+            manifest_only,
+        )
+        .unwrap();
+        assert!(matches!(result, Outcome::Declined));
+    }
 }

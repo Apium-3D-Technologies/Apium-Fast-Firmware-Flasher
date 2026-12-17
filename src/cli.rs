@@ -365,7 +365,10 @@ enum Command {
     /// Print the installed FFF version (same as --version).
     #[command(display_order = 2)]
     Version,
-    /// Update FFF from the latest stable GitHub release.
+    /// Check for a stable FFF release and ask before installing it.
+    ///
+    /// Select Yes or No with the arrow keys and press Enter. Without an interactive
+    /// terminal, or with --json or --concise, only check unless --nqa is set.
     #[command(display_order = 3)]
     Update {
         /// Check for an update without changing the installation.
@@ -941,7 +944,7 @@ fn parse_segment(value: &str) -> Result<(u32, PathBuf), String> {
 
 struct Output {
     data: Value,
-    text: String,
+    text: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -973,7 +976,14 @@ impl Output {
     fn new(data: impl Serialize, text: impl Into<String>) -> Self {
         Self {
             data: json!(data),
-            text: text.into(),
+            text: Some(text.into()),
+        }
+    }
+
+    fn printed() -> Self {
+        Self {
+            data: Value::Null,
+            text: None,
         }
     }
 }
@@ -1162,7 +1172,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             Err(error) => send_error(options, error),
         };
     }
-    let mut progress = progress::Bar::start(command.progress_label(), !raw && !options.concise);
+    let show_progress = !raw && !options.concise && !matches!(command, Command::Update { .. });
+    let mut progress = progress::Bar::start(command.progress_label(), show_progress);
     if let Command::Monitor(args) = command {
         let result = if let Some(format) = options.json {
             Err(Error::new(
@@ -1187,8 +1198,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         Ok(output) => {
             let result = if let Some(format) = json {
                 format.write(&json!({"schema_version": 2, "status": "ok", "result": output.data}))
+            } else if let Some(text) = output.text {
+                writeln!(io::stdout().lock(), "{}", text.trim_end())
             } else {
-                writeln!(io::stdout().lock(), "{}", output.text.trim_end())
+                Ok(())
             };
             if result.is_ok()
                 || result.is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
@@ -1342,6 +1355,40 @@ fn confirm(
     }
 }
 
+fn update_command(check: bool, options: RunOptions) -> Result<Output> {
+    use crate::update::Outcome;
+
+    let check_only = check || (!options.unattended && !options.can_prompt());
+    let outcome = crate::update::run(check_only, |message| {
+        if options.unattended {
+            return Ok(true);
+        }
+        prompt::ask(message, "Install this update")
+    })?;
+    match outcome {
+        Outcome::Declined => Ok(Output::printed()),
+        Outcome::Installed(_, executable) if options.json.is_none() => {
+            // Inherit the terminal so the newly installed FFF renders its own version table.
+            let mut version = std::process::Command::new(executable);
+            version.arg("version");
+            if options.concise {
+                version.arg("--concise");
+            }
+            let status = version
+                .status()
+                .map_err(|error| anyhow!("Could not run the updated FFF: {error}"))?;
+            ensure!(
+                status.success(),
+                "The updated FFF could not print its version ({status})"
+            );
+            Ok(Output::printed())
+        }
+        Outcome::Report(report) | Outcome::Installed(report, _) => {
+            Ok(Output::new(&report, &report.message))
+        }
+    }
+}
+
 fn dispatch(
     command: Command,
     options: RunOptions,
@@ -1367,8 +1414,7 @@ fn dispatch(
             Ok(Output::new(Value::Null, text))
         }
         Command::Update { check } => {
-            let report = crate::update::run(check).map_err(|error| Error::from_anyhow(1, error))?;
-            Ok(Output::new(&report, &report.message))
+            update_command(check, options).map_err(|error| Error::from_anyhow(1, error))
         }
         Command::Info(args) => info_command(args, options, progress),
         Command::Detect {
@@ -2842,7 +2888,7 @@ fn flash_command(
     let text = flash_summary(&report, board, status, options.concise, device_path);
     Ok(Output {
         data: document["result"].take(),
-        text,
+        text: Some(text),
     })
 }
 
