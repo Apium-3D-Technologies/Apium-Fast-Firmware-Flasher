@@ -1317,6 +1317,8 @@ fn pretty_json_is_indented_and_colorless_when_stdout_is_redirected() {
     assert_eq!(String::from_utf8_lossy(&compact.stdout).lines().count(), 1);
     let expected: Value = serde_json::from_slice(&compact.stdout).unwrap();
     for args in [
+        &["--json=pretty", "boards", "pico-2"][..],
+        &["boards", "--json=pretty", "pico-2"][..],
         &["--json-pretty", "boards", "pico-2"][..],
         &["boards", "pico-2", "--json", "--json-pretty"][..],
     ] {
@@ -1336,7 +1338,7 @@ fn pretty_json_formats_cli_errors_and_keeps_their_exit_codes() {
     let app = env!("CARGO_BIN_EXE_fff");
     for (args, code, message) in [
         (
-            &["boards", "--json-pretty", "--unknown"][..],
+            &["boards", "--json=pretty", "--unknown"][..],
             2,
             "--unknown",
         ),
@@ -1346,15 +1348,11 @@ fn pretty_json_formats_cli_errors_and_keeps_their_exit_codes() {
             "0 ms",
         ),
         (
-            &["detect", "--json-pretty", "--raw-output"][..],
+            &["detect", "--json=pretty", "--raw-output"][..],
             2,
             "--raw-output",
         ),
-        (
-            &["monitor", "--json-pretty", "--port", "COM4"][..],
-            2,
-            "--log",
-        ),
+        (&["monitor", "--json=pretty", "COM4"][..], 2, "--log"),
     ] {
         let output = Command::new(app).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(code));

@@ -64,19 +64,19 @@ const CONCISE_ALIASES: [&str; 2] = ["c", "compact"];
     help_template = terminal::root_help_template()
 )]
 pub struct Cli {
-    /// Write one machine-readable result to stdout.
-    #[arg(long, global = true)]
-    json: bool,
-    /// Write indented JSON with syntax highlighting in a color terminal.
-    #[arg(long, global = true)]
+    /// Write compact JSON. Use --json=pretty (alias --json-pretty) for indentation.
+    #[arg(long, global = true, value_enum, num_args = 0..=1, require_equals = true,
+          default_missing_value = "compact", value_name = "STYLE", hide_possible_values = true)]
+    json: Option<JsonFormat>,
+    #[arg(long, global = true, hide = true)]
     json_pretty: bool,
-    /// Print brief plain text and hide the progress bar.
+    /// Print brief text without progress.
     #[arg(long, visible_aliases = CONCISE_ALIASES, global = true)]
     concise: bool,
-    /// Accept confirmations and run without prompting for input.
-    #[arg(long, visible_aliases = ["nqa", "force"], global = true)]
+    /// Accept confirmations without prompting.
+    #[arg(long = "nqa", visible_aliases = ["no-questions-asked", "force"], global = true)]
     no_questions_asked: bool,
-    /// Terminate processes holding the selected serial port without asking. Required to do so with --nqa.
+    /// Terminate processes holding the selected serial port without asking.
     #[arg(long, visible_alias = "kp", global = true)]
     kill_process: bool,
     #[command(subcommand)]
@@ -941,13 +941,18 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             .filter_map(|arg| arg.to_str()?.strip_prefix("--"))
             .any(|arg| arg == flag)
     };
-    let json_requested = JsonFormat::from_flags(has_flag("json"), has_flag("json-pretty"));
+    // Clap can return an error before we have a Cli to read the output style from.
+    let json_requested = if has_flag("json=pretty") || has_flag("json-pretty") {
+        Some(JsonFormat::Pretty)
+    } else {
+        (has_flag("json") || has_flag("json=compact")).then_some(JsonFormat::Compact)
+    };
     let concise_requested = has_flag("concise") || CONCISE_ALIASES.into_iter().any(has_flag);
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => Cli {
-            json: matches!(json_requested, Some(JsonFormat::Compact)),
-            json_pretty: matches!(json_requested, Some(JsonFormat::Pretty)),
+            json: json_requested,
+            json_pretty: false,
             concise: concise_requested,
             no_questions_asked: false,
             kill_process: false,
@@ -969,7 +974,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         }
     };
     let options = RunOptions {
-        json: JsonFormat::from_flags(cli.json, cli.json_pretty),
+        json: cli.json_pretty.then_some(JsonFormat::Pretty).or(cli.json),
         concise: cli.concise,
         unattended: cli.no_questions_asked,
     };

@@ -93,25 +93,17 @@ pub(super) fn highlight(text: &str, style: Style, rich: bool) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, clap::ValueEnum)]
 pub(super) enum JsonFormat {
     Compact,
     Pretty,
 }
 
 impl JsonFormat {
-    pub(super) fn from_flags(compact: bool, pretty: bool) -> Option<Self> {
-        if pretty {
-            Some(Self::Pretty)
-        } else {
-            compact.then_some(Self::Compact)
-        }
-    }
-
     pub(super) fn flag(self) -> &'static str {
         match self {
             Self::Compact => "--json",
-            Self::Pretty => "--json-pretty",
+            Self::Pretty => "--json=pretty",
         }
     }
 
