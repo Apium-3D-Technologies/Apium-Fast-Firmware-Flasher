@@ -49,9 +49,9 @@ Omit the target with --auto to select the only readable device. \
 If the choice is ambiguous, run fff list and use the exact device ID or port.";
 
 const FLASH_USAGE: &str = "\
-fff flash [OPTIONS] <BOARD> <FIRMWARE>\n       \
+fff flash [OPTIONS] <TARGET> <FIRMWARE>\n       \
 fff flash [OPTIONS] <FIRMWARE>\n       \
-fff flash [OPTIONS] --segment <ADDRESS=FILE>...";
+fff flash [OPTIONS] [TARGET] --segment <ADDRESS=FILE>...";
 
 const CONCISE_ALIASES: [&str; 2] = ["c", "compact"];
 
@@ -134,7 +134,7 @@ enum Command {
     /// programming connection can interrupt the running application.
     #[command(
         display_order = 11,
-        after_long_help = terminal::examples(&["fff detect", "fff detect --raw-output --timeout 10000", "fff detect --json", "fff detect --active --port COM4 --board arduino-uno-r3 --allow-reset"])
+        after_long_help = terminal::examples(&["fff detect", "fff detect --raw-output --timeout 10000", "fff detect --json", "fff detect --active COM4 --board arduino-uno-r3 --allow-reset"])
     )]
     Detect {
         /// Print only the unique serial port, drive path for a drive-only board, or FFF device ID.
@@ -148,6 +148,9 @@ enum Command {
         /// Explicitly request passive plug-in detection (the default).
         #[arg(long, hide = true, conflicts_with = "active")]
         identify: bool,
+        /// Port, device ID or alias to probe with --active.
+        #[arg(value_name = "TARGET", requires = "active", conflicts_with_all = ["device", "port", "alias"])]
+        target: Option<String>,
         /// Identify the selected target through its programming connection.
         #[arg(long)]
         active: bool,
@@ -206,7 +209,7 @@ enum Command {
     #[command(
         display_order = 14,
         override_usage = FLASH_USAGE,
-        after_long_help = "Examples\n  fff flash arduino-uno-r3 sketch.hex --port COM4\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --verify required\n  fff flash pico blink.uf2 --protocol uf2 --verify optional\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
+        after_long_help = "Examples\n  fff flash COM4 sketch.hex\n  fff flash workbench firmware.bin\n  fff flash pico blink.uf2 --dry-run\n  fff flash pico blink.uf2 --verify required\n  fff flash pico blink.uf2 --protocol uf2 --verify optional\n  fff flash btt-octopus-v1.1-f446 firmware.bin --wait-for-bootloader 30\n  fff flash esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin"
     )]
     Flash(Box<FlashArgs>),
     /// Erase firmware from a controller.
@@ -299,11 +302,11 @@ enum Command {
     /// Programming Port.
     #[command(
         display_order = 13,
-        after_long_help = "Examples\n  fff reset esp8266 --port COM33\n  fff reset arduino-uno-r3\n  fff reset --alias workbench"
+        after_long_help = "Examples\n  fff reset esp8266 --port COM33\n  fff reset arduino-uno-r3\n  fff reset workbench"
     )]
     Reset {
-        /// Board profile, FFF device ID, or saved alias.
-        #[arg(value_name = "BOARD")]
+        /// Board profile, port, device ID or alias.
+        #[arg(value_name = "TARGET")]
         target: Option<String>,
         #[command(flatten)]
         selector: Selector,
@@ -328,8 +331,8 @@ enum Command {
         after_long_help = "Examples\n  fff bootloader pico\n  fff bootloader COM25\n  fff bootloader arduino-due-programming --yes"
     )]
     Bootloader {
-        /// Board profile, FFF device ID, or saved alias.
-        #[arg(value_name = "BOARD")]
+        /// Board profile, port, device ID or alias.
+        #[arg(value_name = "TARGET")]
         target: Option<String>,
         #[command(flatten)]
         selector: Selector,
@@ -497,7 +500,7 @@ fn positional_target(
 #[derive(Args)]
 struct InfoArgs {
     /// Board profile, FFF device ID, saved alias, or native device path.
-    #[arg(value_name = "BOARD", conflicts_with = "probe")]
+    #[arg(value_name = "TARGET", conflicts_with = "probe")]
     target: Option<String>,
     /// Allow a clear close match, or pick the only readable device if no target is given.
     #[arg(long, conflicts_with_all = ["device", "port", "alias", "probe", "programmer"])]
@@ -531,7 +534,7 @@ struct InfoArgs {
 #[derive(Args)]
 struct EraseArgs {
     /// Board profile, native device path, FFF device ID, or saved alias.
-    #[arg(value_name = "BOARD", conflicts_with = "probe")]
+    #[arg(value_name = "TARGET", conflicts_with = "probe")]
     target: Option<String>,
     #[command(flatten)]
     selector: Selector,
@@ -597,12 +600,8 @@ impl FlashArgs {
 
 #[derive(Args)]
 struct FlashArgs {
-    /// Board selector, or the firmware path when only one argument is supplied.
-    #[arg(
-        value_name = "BOARD_OR_FIRMWARE",
-        required_unless_present = "segment",
-        conflicts_with = "segment"
-    )]
+    /// Board profile, port, device ID or alias. With one file, omit the target for auto-selection.
+    #[arg(value_name = "TARGET_OR_FIRMWARE", required_unless_present = "segment")]
     firmware: Option<PathBuf>,
     /// Local BIN, HEX, ELF, UF2, FFF backup or ESP-IDF flasher_args.json.
     #[arg(value_name = "FIRMWARE", conflicts_with = "segment")]
@@ -704,8 +703,8 @@ struct CanArgs {
 
 #[derive(Args)]
 struct MonitorArgs {
-    /// Board profile, FFF device ID, or saved alias.
-    #[arg(value_name = "BOARD")]
+    /// Board profile, port, device ID or alias.
+    #[arg(value_name = "TARGET")]
     target: Option<String>,
     #[arg(long)]
     board: Option<String>,
@@ -750,8 +749,8 @@ struct MonitorArgs {
 
 #[derive(Args)]
 struct ExtractArgs {
-    /// Board profile, FFF device ID, or saved alias.
-    #[arg(value_name = "BOARD")]
+    /// Board profile, port, device ID or alias.
+    #[arg(value_name = "TARGET")]
     target: String,
     /// Path to a new raw binary or self-contained .fff backup.
     #[arg(value_name = "OUTPUT_PATH")]
@@ -835,7 +834,7 @@ impl Topic {
                 "Run fff list to check the connection, then use the board's bootloader instructions from fff boards <PROFILE>."
             }
             Self::Monitor => {
-                "Use fff monitor --port PORT to detect the baud rate. Add --restore to reconnect automatically. Enter sends a line and Ctrl+C closes the session."
+                "Use fff monitor PORT to detect the baud rate. Add --restore to reconnect automatically. Enter sends a line and Ctrl+C closes the session."
             }
             Self::Programmers => {
                 "Use fff programmers for AVRDUDE programmer IDs. FFF reads the chip signature on an identified programmer. Use --port to select an endpoint and --board for offline previews."
@@ -1309,19 +1308,19 @@ fn dispatch(
         Command::Info(args) => info_command(args, options, progress),
         Command::Detect {
             active: true,
-            selector,
+            target,
+            mut selector,
             board,
             protocol,
             allow_reset,
             programmer,
             ..
         } => {
-            let explicit =
-                selector.device.is_some() || selector.port.is_some() || selector.alias.is_some();
-            if !explicit {
+            selector.target = target;
+            if !selector.is_explicit() {
                 return Err(Error::new(
                     2,
-                    "Active detection requires --device, --port, or --alias",
+                    "Active detection requires a port, device ID or alias. Try fff detect --active COM4.",
                 ));
             }
             let board = board
@@ -1354,14 +1353,10 @@ fn dispatch(
             let text = reports::identity(&report, &target, board, concise);
             Ok(Output::new(report, text))
         }
-        Command::Detect { selector, .. }
-            if selector.device.is_some() || selector.port.is_some() || selector.alias.is_some() =>
-        {
-            Err(Error::new(
-                2,
-                "Device selectors for detect require --active",
-            ))
-        }
+        Command::Detect { selector, .. } if selector.is_explicit() => Err(Error::new(
+            2,
+            "Device selectors for detect require --active",
+        )),
         Command::List { can, .. } if can.enabled() => katapult::list(&can),
         #[cfg(windows)]
         Command::Windows(WindowsCommand::WslBridge { .. }) => {
@@ -1707,49 +1702,31 @@ fn info_command(
     if args.bridge.mc.is_some() {
         return due::run(args, options, progress);
     }
-    if args.target.as_deref().is_some_and(due::family)
-        || args.board.as_deref().is_some_and(due::family)
-    {
-        positional_target(
-            args.target.take().as_deref(),
-            &mut args.selector,
-            &mut args.board,
-        )
-        .map_err(invalid)?;
-    }
+    positional_target(
+        args.target.as_deref().map(str::trim),
+        &mut args.selector,
+        &mut args.board,
+    )
+    .map_err(invalid)?;
     due::require_usb(
         args.board.as_deref(),
         args.probe.is_some() || args.programmer.is_some(),
     )
     .map_err(invalid)?;
     due::resolve(&mut args.selector, &mut args.board, options, false).map_err(invalid)?;
-    let explicit_board = args
+    let board = args
         .board
         .as_deref()
         .map(boards::get)
         .transpose()
         .map_err(invalid)?;
-    let target = args.target.as_deref().map(str::trim);
-    let positional_board = target.and_then(info_target::board_by_id);
-    if let (Some(first), Some(second)) = (explicit_board, positional_board)
-        && first.id != second.id
-    {
-        return Err(Error::new(2, "Conflicting board profiles"));
-    }
-    let board = explicit_board.or(positional_board);
-    let query = target.filter(|_| positional_board.is_none());
-    if query.is_some() && args.selector.is_explicit() {
-        return Err(Error::new(
-            2,
-            "Use a positional device or an explicit device selector",
-        ));
-    }
-    if query.is_none()
-        && !args.auto
-        && !args.selector.is_explicit()
-        && args.probe.is_none()
-        && board.is_none()
-    {
+    // Due resolution may already have pinned the exact physical connection.
+    let query = args
+        .selector
+        .target
+        .as_deref()
+        .filter(|_| args.selector.pinned.is_none());
+    if !args.auto && !args.selector.is_explicit() && args.probe.is_none() && board.is_none() {
         return Err(Error::new(
             2,
             "Select a board, device path, or alias, or pass --auto",
@@ -1771,8 +1748,7 @@ fn info_command(
             .protocol
             .or_else(|| args.programmer.as_ref().map(|_| Protocol::AvrProgrammer))
             .or_else(|| args.probe.as_ref().map(|_| Protocol::Swd));
-        if query.is_none()
-            && !args.selector.is_explicit()
+        if !args.selector.is_explicit()
             && args.probe.is_none()
             && let Some(board) = board
         {
@@ -2511,14 +2487,13 @@ fn flash_command(
 ) -> Result<Output, Error> {
     let explicitly_confirmed = args.yes;
     args.yes |= options.unattended;
-    if let Some(image) = args.image.take() {
-        let target = args
-            .firmware
-            .replace(image)
-            .expect("clap requires the first argument");
+    if (args.image.is_some() || !args.segment.is_empty())
+        && let Some(target) = args.firmware.take()
+    {
+        args.firmware = args.image.take();
         let target = target
             .to_str()
-            .ok_or_else(|| Error::new(2, "Invalid board selector"))?;
+            .ok_or_else(|| Error::new(2, "Invalid target selector"))?;
         positional_target(Some(target), &mut args.selector, &mut args.board)
             .map_err(|e| Error::from_anyhow(2, e))?;
         if args.probe.is_some() && args.selector.target.is_some() {
@@ -3286,6 +3261,17 @@ fn monitor_stream(
         .map(Duration::from_millis)
         .or(options.unattended.then_some(UNATTENDED_TIMEOUT));
     positional_target(args.target.as_deref(), &mut args.selector, &mut args.board)?;
+    // An unplugged serial port has no discovery record while --restore waits for it.
+    if args.restore
+        && let Some(port) = args
+            .selector
+            .target
+            .as_deref()
+            .and_then(info_target::serial_port)
+    {
+        args.selector.port = Some(port);
+        args.selector.target = None;
+    }
     due::resolve(&mut args.selector, &mut args.board, options, false)?;
     let board = args.board.as_deref().map(boards::get).transpose()?;
     let devices = devices::scan()?;

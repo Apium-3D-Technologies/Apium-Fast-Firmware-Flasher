@@ -422,7 +422,7 @@ mod tests {
         assert!(!root.contains(r"fff\-help"));
 
         let info = read("fff-info")?;
-        assert!(info.contains(r"\&fff info [OPTIONS] [BOARD]"));
+        assert!(info.contains(r"\&fff info [OPTIONS] [TARGET]"));
         let examples = info.split_once(".SH EXAMPLES\n.RS\n.nf\n").unwrap().1;
         assert!(
             examples
@@ -437,8 +437,8 @@ mod tests {
         assert!(!info.contains(r"\-\-allow\-reset"));
 
         let flash = read("fff-flash")?;
-        assert!(flash.contains(".SH SYNOPSIS\n.nf\n\\&fff flash [OPTIONS] <BOARD> <FIRMWARE>\n"));
-        assert!(flash.contains(r"\&fff flash [OPTIONS] \-\-segment <ADDRESS=FILE>..."));
+        assert!(flash.contains(".SH SYNOPSIS\n.nf\n\\&fff flash [OPTIONS] <TARGET> <FIRMWARE>\n"));
+        assert!(flash.contains(r"\&fff flash [OPTIONS] [TARGET] \-\-segment <ADDRESS=FILE>..."));
         assert!(flash.contains(r"\&fff flash pico blink.uf2 \-\-dry\-run"));
         let alias = read("fff-alias-set")?;
         assert!(alias.contains(r"\&fff alias set [OPTIONS] \-\-device <DEVICE> <NAME>"));

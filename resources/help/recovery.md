@@ -3,8 +3,8 @@
 ```sh
 fff list
 fff setup --check
-fff detect --active --device ID
-fff detect --active --device ID --board PROFILE --allow-reset
+fff detect --active ID
+fff detect --active ID --board PROFILE --allow-reset
 fff flash PROFILE image.bin --dry-run
 ```
 
@@ -28,7 +28,7 @@ to inspect host drivers and device permissions.
 To enter a supported bootloader, replace `ID` with the detected device ID. Add `--yes` for the Due, since entry can erase flash.
 
 ```sh
-fff bootloader --device ID
+fff bootloader ID
 ```
 
 **Rename USB Device** opens the USB descriptor editor. Select a controller to inspect its manufacturer, product, serial and storage. Confirm to write the supported fields. When prompted, unplug the controller and reconnect it to the same USB port. In WSL, forward it again if needed. FFF verifies the descriptors automatically. Press **Esc** to verify later. On Klipper, a product change can change the Linux serial-by-id path used in printer.cfg. Use `fff rename <target> --show` to inspect a connection and `--verify --product <expected>` to check it again.

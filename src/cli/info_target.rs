@@ -245,7 +245,21 @@ fn exact_score(query: &str, candidate: &str) -> u8 {
     }
 }
 
-fn com_port(path: &str) -> Option<&str> {
+pub(super) fn serial_port(query: &str) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return com_port(query).map(PathBuf::from);
+    }
+    let device = query.strip_prefix("/dev/")?;
+    let serial =
+        device.starts_with("tty") || device.starts_with("cu.") || device.starts_with("serial/");
+    (serial
+        && !device
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..")))
+    .then(|| query.into())
+}
+
+pub(super) fn com_port(path: &str) -> Option<&str> {
     let path = path
         .strip_prefix("\\\\.\\")
         .or_else(|| path.strip_prefix("\\\\?\\"))
@@ -454,6 +468,25 @@ mod tests {
         assert_eq!(board_by_id("ArDuInO-uNo-R3").unwrap().id, "arduino-uno-r3");
         assert!(board_by_id("arduino-uno-r2").is_none());
         assert!(board_by_id("uno-r3").is_none());
+    }
+
+    #[test]
+    fn reconnect_only_accepts_native_serial_paths_as_missing_ports() {
+        let port = if cfg!(windows) {
+            "COM21"
+        } else {
+            "/dev/ttyACM0"
+        };
+        assert_eq!(serial_port(port), Some(PathBuf::from(port)));
+        for query in [
+            "workbench",
+            "pico",
+            "usb:123",
+            "/dev/serial/../disk",
+            "COM21-extra",
+        ] {
+            assert!(serial_port(query).is_none());
+        }
     }
 
     #[test]

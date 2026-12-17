@@ -161,7 +161,12 @@ pub(super) fn route(args: &mut FlashArgs) -> Result<bool, Error> {
             .selector
             .alias
             .as_deref()
-            .or(args.selector.target.as_deref())
+            // As with local targets, a COM port takes precedence over an alias.
+            .or(args
+                .selector
+                .target
+                .as_deref()
+                .filter(|name| info_target::com_port(name).is_none()))
             && let Some(aliases::Binding::Can {
                 host,
                 interface,

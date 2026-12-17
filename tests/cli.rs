@@ -624,7 +624,7 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("fff flash [OPTIONS] <BOARD> <FIRMWARE>"));
+    assert!(help.contains("fff flash [OPTIONS] <TARGET> <FIRMWARE>"));
     assert!(help.contains("fff flash pico blink.uf2 --dry-run"));
     assert!(help.contains("--allow-unverified"));
     assert!(help.contains("--force"));
@@ -775,7 +775,7 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     assert!(setup.starts_with('╭') && setup.contains("Host setup"));
     let guide = run(&["guide", "monitor"]);
     assert!(guide.starts_with('╭') && guide.contains("Serial monitor"));
-    assert!(guide.contains("fff monitor --port COM4"));
+    assert!(guide.contains("fff monitor COM4"));
     let compact = ["Device ID", "Device", "Endpoint"];
     let mut verbose = vec![
         "Device ID",
@@ -982,6 +982,77 @@ fn serial_monitor_restore_waits_for_an_unavailable_port() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("could not connect within 200 ms"));
+}
+
+#[test]
+fn segmented_flash_accepts_a_positional_profile() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("app.bin"), [0x42; 256])?;
+    let preview = |target: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fff"))
+            .current_dir(dir.path())
+            .args(["--json", "flash"])
+            .args(target)
+            .args(["--segment", "0x10000=app.bin", "--dry-run"])
+            .output()
+    };
+    let positional = preview(&["esp32"])?;
+    let explicit = preview(&["--board", "esp32"])?;
+    assert!(
+        positional.status.success(),
+        "{}",
+        String::from_utf8_lossy(&positional.stdout)
+    );
+    assert_eq!(positional.stdout, explicit.stdout);
+    Ok(())
+}
+
+#[test]
+fn conflicting_selectors_and_mixed_verification_modes_fail_before_access() {
+    for args in [
+        &["detect", "workbench"][..],
+        &["detect", "--active", "COM4", "--alias", "workbench"],
+        &["info", "workbench", "--port", "COM4", "--dry-run"],
+        &[
+            "flash",
+            "COM4",
+            "missing.bin",
+            "--device",
+            "other",
+            "--dry-run",
+        ],
+        &[
+            "flash",
+            "missing.bin",
+            "--verify",
+            "auto",
+            "--require-verify",
+            "--dry-run",
+        ],
+        &[
+            "flash",
+            "missing.bin",
+            "--verify",
+            "required",
+            "--allow-unverified",
+            "--dry-run",
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {data}");
+        assert!(
+            !data["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Could not access"),
+            "{data}"
+        );
+    }
 }
 
 #[test]
