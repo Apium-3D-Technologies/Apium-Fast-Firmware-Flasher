@@ -48,6 +48,12 @@ Follow the guide for your operating system for prerequisites and source build in
 > task build
 > ```
 
+Run `task uninstall -- --dry-run` to preview which local commands from
+`task install` or `task dev` would be removed. Run `task uninstall` to remove them.
+Quick Install and package manager installations, settings, PATH entries and
+build outputs are kept. Older copies without an installation record must
+match a build in this checkout.
+
 
 ### License
 `Apium Fast Firmware Flasher` is licensed under the GNU General Public License, version 3 [(GPL-3.0-only)](LICENSE).

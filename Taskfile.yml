@@ -161,6 +161,17 @@ tasks:
       - cargo update --workspace --offline
       - cargo xtask install
 
+  uninstall:
+    desc: Remove local task install and task dev commands, keeping managed installations
+    summary: |
+      Remove verified local FFF commands from user installation directories.
+      Keep Quick Install, package manager installations, settings and build outputs.
+
+      task uninstall -- --dry-run
+      task uninstall
+    cmds:
+      - cargo xtask uninstall {{.CLI_ARGS}}
+
   build-firmware:
     desc: Build all blink images, or pass -- --list or -- --CONTROLLER.
     cmds:

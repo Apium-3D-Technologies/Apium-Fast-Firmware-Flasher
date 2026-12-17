@@ -82,6 +82,12 @@ enum Action {
     },
     /// Build and install the native release executable for the current user.
     Install,
+    /// Remove locally installed FFF commands from user directories.
+    Uninstall {
+        /// Show which commands would be removed without changing them.
+        #[arg(long)]
+        dry_run: bool,
+    },
     Bundle {
         #[command(flatten)]
         targets: ReleaseTargets,
@@ -276,6 +282,17 @@ impl Workspace {
                 let helper = self.prepare(&target)?;
                 let executable = self.build(&target, &helper)?;
                 self.install(&target, &executable)?;
+            }
+            Action::Uninstall { dry_run } => {
+                let target = self.target(None)?;
+                let release = self
+                    .release_outputs()
+                    .join(BundleNames::new(&target).executable);
+                let dev_dir = env::var_os("CARGO_TARGET_DIR")
+                    .map(|path| self.root.join(path))
+                    .unwrap_or_else(|| self.root.join("target"))
+                    .join(&self.host);
+                dev::uninstall(&release, &dev_dir, dry_run)?;
             }
             Action::Bundle {
                 targets,
@@ -628,6 +645,12 @@ impl Workspace {
         })
     }
 
+    fn release_outputs(&self) -> PathBuf {
+        env::var_os("CARGO_TARGET_DIR")
+            .map(|path| self.root.join(path))
+            .unwrap_or_else(|| self.work.join("build"))
+    }
+
     fn build(&self, target: &str, helper: &Helper) -> Result<PathBuf> {
         let mut cargo = Command::new("cargo");
         let windows_cross_build = self.windows_cross_build(target);
@@ -651,9 +674,7 @@ impl Workspace {
                 "-C link-arg=-Wl,-headerpad,0x1000",
             );
         }
-        let outputs = env::var_os("CARGO_TARGET_DIR")
-            .map(|path| self.root.join(path))
-            .unwrap_or_else(|| self.work.join("build"));
+        let outputs = self.release_outputs();
         cargo
             .current_dir(&self.root)
             .env("FFF_AVRDUDE_DIR", &helper.directory)
@@ -709,14 +730,11 @@ impl Workspace {
                 .with_context(|| format!("Could not create {}.", directory.display()))?;
             copy_executable(executable, &command)
                 .with_context(|| format!("Could not update {}.", command.display()))?;
-            ensure!(
-                sha(executable)? == sha(&command)?,
-                "The installed executable at {} differs from the release build.",
-                command.display()
-            );
+            dev::record_copy(executable, &command)?;
             println!("Installed FFF to {}.", command.display());
             return Ok(());
         }
+        let command = dev::installer_destination()?;
         if cfg!(windows) {
             run(Command::new("powershell.exe")
                 .args([
@@ -734,7 +752,8 @@ impl Workspace {
                 .arg(self.root.join("scripts/install.sh"))
                 .arg("--local-binary")
                 .arg(executable))
-        }
+        }?;
+        dev::record_copy(executable, &command)
     }
 
     fn smoke(&self, target: &str, executable: &Path, helper: Option<&Helper>) -> Result<()> {

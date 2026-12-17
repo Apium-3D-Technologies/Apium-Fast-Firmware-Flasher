@@ -2,10 +2,15 @@ use std::{
     env,
     ffi::OsStr,
     fs,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+
+const COMMAND: &str = if cfg!(windows) { "fff.exe" } else { "fff" };
+const MARKER: &str = ".fff-installation";
+const LOCAL: &str = "local-v1 ";
 
 pub(super) fn executable(messages: &[u8]) -> Result<PathBuf> {
     String::from_utf8_lossy(messages)
@@ -32,7 +37,7 @@ pub(super) fn install(executable: &Path) -> Result<()> {
     });
     fs::create_dir_all(&directory)
         .with_context(|| format!("Could not create {}.", directory.display()))?;
-    let command = directory.join(if cfg!(windows) { "fff.exe" } else { "fff" });
+    let command = directory.join(COMMAND);
     link(executable, &command).with_context(|| {
         format!(
             "Could not install the development command at {}.",
@@ -62,7 +67,7 @@ pub(super) fn install(executable: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn release_destination(name: &str) -> Result<Option<PathBuf>> {
+fn install_directories() -> Result<Vec<PathBuf>> {
     let home = user_home()?;
     let mut candidates = user_bins(&home).to_vec();
     // Cargo can set CARGO_HOME when it launches xtask. A default installation
@@ -75,6 +80,11 @@ pub(super) fn release_destination(name: &str) -> Result<Option<PathBuf>> {
         }
         candidates.push(home.join("AppData").join("Local").join("FFF"));
     }
+    Ok(candidates)
+}
+
+pub(super) fn release_destination(name: &str) -> Result<Option<PathBuf>> {
+    let candidates = install_directories()?;
     let path = release_path()?;
     select_release_destination(
         &path,
@@ -83,6 +93,133 @@ pub(super) fn release_destination(name: &str) -> Result<Option<PathBuf>> {
         &command_names(name),
         &env::current_dir()?,
     )
+}
+
+pub(super) fn installer_destination() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let directory =
+        PathBuf::from(env::var_os("LOCALAPPDATA").context("Missing LOCALAPPDATA")?).join("FFF");
+    #[cfg(unix)]
+    let directory = user_home()?.join(".local/bin");
+    Ok(directory.join(COMMAND))
+}
+
+// Treat unknown markers and non-regular files as managed, including broken links.
+fn marker(directory: &Path) -> Result<Option<String>> {
+    let path = directory.join(MARKER);
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+        Ok(meta) if meta.is_file() => Ok(Some(fs::read_to_string(path)?)),
+        Ok(_) => Ok(Some(String::new())),
+    }
+}
+
+pub(super) fn record_copy(source: &Path, command: &Path) -> Result<()> {
+    let digest = super::sha(source)?;
+    anyhow::ensure!(
+        super::sha(command)? == digest,
+        "The installed executable at {} differs from the local build.",
+        command.display()
+    );
+    let directory = command.parent().unwrap();
+    if marker(directory)?.is_some_and(|value| !value.starts_with(LOCAL))
+        || package_managed(directory)?
+    {
+        return Ok(());
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    writeln!(staged, "{LOCAL}{digest}")?;
+    staged.persist(directory.join(MARKER))?;
+    Ok(())
+}
+
+fn package_managed(directory: &Path) -> Result<bool> {
+    if directory.join("fff-installation-msi").try_exists()? {
+        return Ok(true);
+    }
+    // Cargo records installed binary names in both its legacy and current index.
+    if directory.ends_with("bin") {
+        for index in [".crates.toml", ".crates2.json"] {
+            match fs::read_to_string(directory.parent().unwrap().join(index)) {
+                Ok(contents) if contents.contains(&format!("\"{COMMAND}\"")) => return Ok(true),
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn uninstall(release: &Path, dev_dir: &Path, dry_run: bool) -> Result<()> {
+    let development = ["debug", "nodebug"].map(|profile| dev_dir.join(profile).join(COMMAND));
+    let mut directories = install_directories()?;
+    directories.sort();
+    directories.dedup();
+    let mut found = false;
+    for directory in directories.into_iter().filter(|path| path.is_absolute()) {
+        found |= uninstall_from(&directory, release, &development, dry_run)
+            .with_context(|| format!("Checking {}.", directory.display()))?;
+    }
+    if !found {
+        println!("No verified local FFF installation found.");
+    }
+    Ok(())
+}
+
+fn uninstall_from(
+    directory: &Path,
+    release: &Path,
+    development: &[PathBuf],
+    dry_run: bool,
+) -> Result<bool> {
+    let command = directory.join(COMMAND);
+    let meta = match command.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let receipt = marker(directory)?;
+    if receipt
+        .as_ref()
+        .is_some_and(|value| !value.starts_with(LOCAL))
+        || package_managed(directory)?
+    {
+        println!("Keeping managed installation at {}.", command.display());
+        return Ok(false);
+    }
+    let local = if meta.is_symlink() && cfg!(unix) {
+        // Compare the link itself so a cleaned development build can still be unlinked.
+        let target = fs::read_link(&command)?;
+        development.contains(&target)
+    } else if meta.is_file() {
+        let digest = super::sha(&command)?;
+        if let Some(value) = &receipt {
+            *value == format!("{LOCAL}{digest}\n")
+        } else {
+            // Older task installs have no receipt. Require a matching local build.
+            std::iter::once(release)
+                .chain(development.iter().map(PathBuf::as_path))
+                .any(|build| build.is_file() && super::sha(build).is_ok_and(|hash| hash == digest))
+        }
+    } else {
+        false
+    };
+    if !local {
+        println!("Keeping unverified command at {}.", command.display());
+        return Ok(false);
+    }
+    if dry_run {
+        println!("Would remove {}.", command.display());
+    } else {
+        fs::remove_file(&command).with_context(|| format!("Removing {}.", command.display()))?;
+        if receipt.is_some() {
+            fs::remove_file(directory.join(MARKER))?;
+        }
+        println!("Removed {}.", command.display());
+    }
+    Ok(true)
 }
 
 fn release_path() -> Result<std::ffi::OsString> {
@@ -241,7 +378,8 @@ fn link(executable: &Path, command: &Path) -> Result<()> {
 #[cfg(windows)]
 fn link(executable: &Path, command: &Path) -> Result<()> {
     // Copying an exe works without Windows' symlink privileges and preserves argv.
-    super::copy_executable(executable, command)
+    super::copy_executable(executable, command)?;
+    record_copy(executable, command)
 }
 
 #[cfg(test)]
@@ -256,6 +394,94 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+
+    #[test]
+    fn uninstall_previews_then_removes_only_the_recorded_copy() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path();
+        let source = directory.join("build");
+        let command = directory.join(COMMAND);
+        write_command(&source);
+        fs::copy(&source, &command)?;
+        record_copy(&source, &command)?;
+        fs::write(&source, "next build")?;
+        let remove = |preview| uninstall_from(directory, &source, &[], preview);
+        assert!(remove(true)?);
+        assert!(command.exists() && directory.join(MARKER).exists());
+        assert!(remove(false)?);
+        assert!(!command.exists() && !directory.join(MARKER).exists());
+        assert_eq!(fs::read_to_string(&source)?, "next build");
+        assert!(!remove(false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn uninstall_preserves_replaced_and_unverified_commands() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path();
+        let source = directory.join("build");
+        let command = directory.join(COMMAND);
+        write_command(&source);
+        write_command(&command);
+        record_copy(&source, &command)?;
+        fs::write(&command, "replacement")?;
+        assert!(!uninstall_from(directory, &source, &[], false)?);
+        fs::remove_file(directory.join(MARKER))?;
+        assert!(!uninstall_from(directory, &source, &[], false)?);
+        assert_eq!(fs::read_to_string(command)?, "replacement");
+        Ok(())
+    }
+
+    #[test]
+    fn managed_installations_take_precedence_over_matching_builds() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path().join("bin");
+        let source = temp.path().join("build");
+        let command = directory.join(COMMAND);
+        write_command(&source);
+        write_command(&command);
+        for (marker, value) in [
+            (directory.join(MARKER), "quick-install-v1\n".into()),
+            (directory.join(MARKER), "unknown\n".into()),
+            (directory.join("fff-installation-msi"), "msi-v1\n".into()),
+            (
+                temp.path().join(".crates.toml"),
+                format!("[v1]\n'fff 1.0' = [\"{COMMAND}\"]"),
+            ),
+            (
+                temp.path().join(".crates2.json"),
+                format!(r#"{{"installs":{{"fff 1.0":{{"bins":["{COMMAND}"]}}}}}}"#),
+            ),
+        ] {
+            fs::write(&marker, &value)?;
+            assert!(!uninstall_from(&directory, &source, &[], false)?);
+            assert!(command.exists());
+            assert_eq!(fs::read_to_string(&marker)?, value);
+            fs::remove_file(marker)?;
+        }
+        // Legacy copies without a marker can still be matched to the local release.
+        assert!(uninstall_from(&directory, &source, &[], false)?);
+        assert!(source.exists() && !command.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_only_unlinks_known_development_targets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path();
+        let command = directory.join(COMMAND);
+        let release = directory.join("release");
+        let development = [directory.join("debug/fff")];
+        write_command(&release);
+        link(&release, &command)?;
+        assert!(!uninstall_from(directory, &release, &development, false)?);
+        assert_eq!(fs::read_link(&command)?, release);
+        link(&development[0], &command)?;
+        assert!(uninstall_from(directory, &release, &development, false)?);
+        assert!(!command.is_symlink() && release.exists());
+        Ok(())
     }
 
     #[test]
