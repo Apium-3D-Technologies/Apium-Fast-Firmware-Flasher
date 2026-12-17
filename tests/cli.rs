@@ -908,6 +908,12 @@ fn serial_monitor_help_describes_baud_detection_and_restore() {
     let help = String::from_utf8(output.stdout).unwrap();
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("--baud <BAUD>"));
+    assert!(help.contains("--format <FORMAT>") && help.contains("8N1"));
+    assert!(help.contains("--no-dtr"));
+    assert!(!help.contains("--dtr"));
+    for flag in ["--data-bits", "--parity", "--stop-bits"] {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+    }
     assert!(help.contains("detect it from incoming text"));
     assert!(help.contains("--restore"));
     assert!(help.contains("reconnect after a reset or unplug"));

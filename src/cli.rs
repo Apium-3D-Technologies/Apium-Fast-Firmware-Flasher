@@ -290,9 +290,11 @@ enum Command {
     #[command(display_order = 22)]
     Programmers,
     /// Open a serial monitor.
+    ///
+    /// Select a port, alias or profile. Use --log to save the stream. JSON output is unavailable.
     #[command(
         display_order = 17,
-        after_long_help = "Examples\n  fff monitor arduino-uno-r3 --restore\n  fff monitor --port COM33 --baud 115200"
+        after_long_help = "Examples\n  fff monitor arduino-uno-r3 --restore\n  fff monitor COM33 --baud 115200 --format 8N1"
     )]
     Monitor(MonitorArgs),
     /// Reset a connected controller.
@@ -701,11 +703,53 @@ struct CanArgs {
     maintenance: bool,
 }
 
+#[derive(Clone, Copy)]
+struct SerialFormat {
+    data_bits: u8,
+    parity: crate::monitor::MonitorParity,
+    stop_bits: u8,
+}
+
+impl std::str::FromStr for SerialFormat {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        use crate::monitor::MonitorParity;
+        let [data @ b'5'..=b'8', parity, stop @ b'1'..=b'2'] = *value.as_bytes() else {
+            return Err(
+                "Use a format such as 8N1 or 7E2 (5-8 data bits, N/E/O parity, 1-2 stop bits)",
+            );
+        };
+        let parity = match parity.to_ascii_uppercase() {
+            b'N' => MonitorParity::None,
+            b'E' => MonitorParity::Even,
+            b'O' => MonitorParity::Odd,
+            _ => return Err("Use N (none), E (even) or O (odd) for parity"),
+        };
+        Ok(Self {
+            data_bits: data - b'0',
+            parity,
+            stop_bits: stop - b'0',
+        })
+    }
+}
+
+impl MonitorArgs {
+    fn serial_format(&self) -> SerialFormat {
+        self.format.unwrap_or(SerialFormat {
+            data_bits: self.data_bits,
+            parity: self.parity,
+            stop_bits: self.stop_bits,
+        })
+    }
+}
+
 #[derive(Args)]
 struct MonitorArgs {
     /// Board profile, port, device ID or alias.
     #[arg(value_name = "TARGET")]
     target: Option<String>,
+    /// Limit selection to a board profile.
     #[arg(long)]
     board: Option<String>,
     #[command(flatten)]
@@ -716,22 +760,27 @@ struct MonitorArgs {
     /// Keep the session open and reconnect after a reset or unplug.
     #[arg(long)]
     restore: bool,
-    #[arg(long, default_value_t=8, value_parser=clap::value_parser!(u8).range(5..=8))]
+    /// Data bits (5-8), parity (N/E/O) and stop bits (1-2). Defaults to 8N1.
+    /// The separate --data-bits, --parity and --stop-bits options also work.
+    #[arg(long, value_name = "FORMAT", conflicts_with_all = ["data_bits", "parity", "stop_bits"])]
+    format: Option<SerialFormat>,
+    #[arg(hide = true, long, default_value_t=8, value_parser=clap::value_parser!(u8).range(5..=8))]
     data_bits: u8,
-    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u8).range(1..=2))]
+    #[arg(hide = true, long, default_value_t=1, value_parser=clap::value_parser!(u8).range(1..=2))]
     stop_bits: u8,
-    #[arg(long, value_enum, default_value_t=crate::monitor::MonitorParity::None)]
+    #[arg(hide = true, long, value_enum, default_value_t=crate::monitor::MonitorParity::None)]
     parity: crate::monitor::MonitorParity,
     #[arg(long, value_enum, default_value_t=crate::monitor::LineEnding::CrLf)]
     line_ending: crate::monitor::LineEnding,
+    /// Show received bytes in hexadecimal.
     #[arg(long)]
     hex: bool,
+    /// Include timestamps in Unix epoch milliseconds.
     #[arg(long)]
     timestamps: bool,
-    /// Assert DTR on open (the default). This may reset the connected board.
-    #[arg(long, conflicts_with = "no_dtr")]
+    #[arg(hide = true, long, conflicts_with = "no_dtr")]
     dtr: bool,
-    /// Do not assert DTR when opening the serial port.
+    /// Skip the default DTR signal on open to avoid resetting the board.
     #[arg(long, conflicts_with = "dtr")]
     no_dtr: bool,
     /// Assert RTS on open.
@@ -740,7 +789,8 @@ struct MonitorArgs {
     /// Allow a temporary disconnect of the selected Linux USB port held by Klipper.
     #[arg(long)]
     allow_klipper_takeover: bool,
-    #[arg(long)]
+    /// Append received data to a file.
+    #[arg(long, value_name = "FILE")]
     log: Option<PathBuf>,
     /// End the session after this many milliseconds. Defaults to 30000 with --nqa.
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
@@ -3283,6 +3333,7 @@ fn monitor_stream(
     };
     let cancel = interruptible().map_err(|e| anyhow!(e.message))?;
     let defaults = Options::default();
+    let format = args.serial_format();
     let monitor = Monitor::start(
         target,
         Options {
@@ -3293,13 +3344,13 @@ fn monitor_stream(
             } else {
                 Reconnect::Off
             },
-            data_bits: args.data_bits,
-            stop_bits: args.stop_bits,
-            parity: args.parity,
+            data_bits: format.data_bits,
+            stop_bits: format.stop_bits,
+            parity: format.parity,
             line_ending: args.line_ending,
             hex: args.hex,
             timestamps: args.timestamps,
-            dtr: args.dtr || !args.no_dtr,
+            dtr: !args.no_dtr,
             rts: args.rts,
             allow_klipper_takeover: args.allow_klipper_takeover,
             log: args.log,
@@ -3400,6 +3451,63 @@ fn monitor_stream(
         *progress = progress::Bar::default();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+    use crate::monitor::MonitorParity;
+
+    fn monitor(args: &[&str]) -> Result<MonitorArgs, clap::Error> {
+        let cli = Cli::try_parse_from(
+            ["fff", "monitor", "COM4"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        let Some(Command::Monitor(args)) = cli.command else {
+            unreachable!()
+        };
+        Ok(args)
+    }
+
+    #[test]
+    fn monitor_format_preserves_legacy_framing_and_defaults() {
+        for args in [&[][..], &["--format", "8N1"], &["--dtr"]] {
+            let monitor = monitor(args).unwrap();
+            assert!(!monitor.no_dtr);
+            let format = monitor.serial_format();
+            assert!(matches!(format.parity, MonitorParity::None));
+            assert_eq!((format.data_bits, format.stop_bits), (8, 1));
+        }
+        for args in [
+            &["--format", "7e2"][..],
+            &["--data-bits", "7", "--parity", "even", "--stop-bits", "2"],
+        ] {
+            let format = monitor(args).unwrap().serial_format();
+            assert!(matches!(format.parity, MonitorParity::Even));
+            assert_eq!((format.data_bits, format.stop_bits), (7, 2));
+        }
+        let odd = monitor(&["--format=5O1", "--no-dtr"]).unwrap();
+        assert!(odd.no_dtr && matches!(odd.serial_format().parity, MonitorParity::Odd));
+        for format in ["9N1", "8X1", "8N3", "7N", "8N11", ""] {
+            assert!(monitor(&["--format", format]).is_err());
+        }
+        for (flag, value) in [
+            ("--data-bits", "7"),
+            ("--parity", "none"),
+            ("--stop-bits", "1"),
+        ] {
+            assert!(monitor(&["--format", "8N1", flag, value]).is_err());
+        }
+    }
+
+    #[test]
+    fn active_detection_accepts_an_explicit_positional_endpoint() {
+        let cli = Cli::try_parse_from(["fff", "detect", "--active", "COM4"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(Command::Detect {active: true, target: Some(ref t), ..}) if t == "COM4")
+        );
+    }
 }
 
 #[cfg(test)]
