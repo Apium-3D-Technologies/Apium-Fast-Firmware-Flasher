@@ -771,7 +771,7 @@ fn redirected_previews_and_diagnostics_use_plain_text_by_default() {
     assert!(serde_json::from_str::<Value>(&preview).is_err());
     let doctor = run(&["doctor"]);
     assert!(doctor.starts_with('╭') && doctor.contains("Connection diagnostics"));
-    let setup = run(&["setup", "--check", "--offline"]);
+    let setup = run(&["setup", "--check"]);
     assert!(setup.starts_with('╭') && setup.contains("Host setup"));
     let guide = run(&["guide", "monitor"]);
     assert!(guide.starts_with('╭') && guide.contains("Serial monitor"));
@@ -890,7 +890,7 @@ fn unattended_flags_bypass_confirmation_but_keep_validation_and_timeouts() {
     );
 
     let setup = Command::new(app)
-        .args(["setup", "--nqa", "--check", "--offline", "--json"])
+        .args(["setup", "--nqa", "--check", "--json"])
         .output()
         .unwrap();
     assert!(setup.status.success());
@@ -1128,9 +1128,32 @@ fn positional_commands_keep_preflight_non_destructive() {
 }
 
 #[test]
+fn downloads_are_setup_only_and_offline_is_no_longer_a_flag() {
+    for args in [
+        &["--offline", "version"][..],
+        &["setup", "--check", "--offline"],
+        &[
+            "flash",
+            "pico",
+            "blink.uf2",
+            "--dry-run",
+            "--allow-download",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fff"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("unexpected argument"), "{error}");
+    }
+}
+
+#[test]
 fn setup_check_emits_one_json_report() {
     let output = Command::new(env!("CARGO_BIN_EXE_fff"))
-        .args(["setup", "--check", "--offline", "--json"])
+        .args(["setup", "--check", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -2034,7 +2057,7 @@ fn transfer_baud_accepts_auto_and_positive_rates_and_rejects_zero() {
         assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
     }
     let output = Command::new(env!("CARGO_BIN_EXE_fff"))
-        .args(["setup", "--check", "--offline", "--json"])
+        .args(["setup", "--check", "--json"])
         .output()
         .unwrap();
     assert!(output.status.success());

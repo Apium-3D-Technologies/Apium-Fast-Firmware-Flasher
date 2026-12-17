@@ -5,10 +5,10 @@ Apple Silicon, and Linux amd64, ARM64 and ARMv7. The Windows MSI puts
 `fff` on the system PATH. The install scripts update the user's PATH.
 Raspberry Pi OS Lite is a Linux host configuration.
 
-`fff setup --check --offline` inspects the host. The first launch in a
-terminal offers the same setup as `fff setup`. Admin approval is requested
-for driver or permission changes. Device commands continue to run offline
-with the user's normal permissions after setup.
+`fff setup --check` inspects the host. The first launch in a
+terminal offers local setup. Driver and permission changes can require
+administrator approval. Only `fff update` and `fff setup --allow-download`
+can download files. Device commands use local packages even with `--nqa`.
 
 FFF generates its manual pages on the first launch, whether opened without
 arguments or started with a command. On Linux, startup ensures the user manual
@@ -61,7 +61,7 @@ The default catalog offers the exact Silicon Labs CP210x and WCH CH340 CABs
 from the Microsoft Update Catalog. The application pins their SHA-256
 hashes and checks the Windows catalog signatures before requesting UAC.
 For an offline setup, supply the matching CAB with
-`fff setup --offline --package cp210x=PATH --yes` or `--package ch340=PATH`.
+`fff setup --package cp210x=PATH --yes` or `--package ch340=PATH`.
 
 When the publisher has redistribution rights for an exact CAB, set
 `FFF_REDISTRIBUTE_CP210X` or `FFF_REDISTRIBUTE_CH340` to `true` in the

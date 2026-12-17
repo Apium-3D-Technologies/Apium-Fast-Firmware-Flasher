@@ -79,9 +79,6 @@ pub struct Cli {
     /// Terminate processes holding the selected serial port without asking. Required to do so with --nqa.
     #[arg(long, visible_alias = "kp", global = true)]
     kill_process: bool,
-    /// Use embedded and local driver packages only; never download during access repair.
-    #[arg(long, global = true)]
-    offline: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -190,6 +187,7 @@ enum Command {
     },
     /// Flash a firmware file to a connected board.
     ///
+    /// FFF uses local firmware and drivers. For missing drivers, see fff guide permissions.
     /// Use fff flash due <FIRMWARE> for either Arduino Due USB port.
     /// Start with fff flash <FIRMWARE> for a single detected board.
     /// Use --dry-run to preview writes and erases. For an offline preview,
@@ -266,12 +264,11 @@ enum Command {
     },
     /// Configure host drivers and device permissions.
     ///
-    /// Use --check to preview setup. Use --offline to restrict setup to
-    /// packages already available locally. Setup may request administrator
-    /// approval for driver or permission changes.
+    /// Use --check to preview setup. Only --allow-download lets setup fetch
+    /// missing drivers. Driver or permission changes may require administrator approval.
     #[command(
         display_order = 0,
-        after_long_help = "Examples\n  fff setup --check --offline\n  fff setup\n  fff setup --yes --allow-download"
+        after_long_help = "Examples\n  fff setup --check\n  fff setup\n  fff setup --yes --allow-download"
     )]
     Setup(crate::setup::Options),
     /// Diagnose USB, serial ports, debug probes, and embedded programmer availability.
@@ -869,7 +866,6 @@ struct RunOptions {
     json: Option<JsonFormat>,
     concise: bool,
     unattended: bool,
-    offline: bool,
 }
 
 impl RunOptions {
@@ -955,7 +951,6 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
             concise: concise_requested,
             no_questions_asked: false,
             kill_process: false,
-            offline: false,
             command: Some(Command::Version),
         },
         Err(error) if error.kind() == ErrorKind::DisplayHelp || json_requested.is_none() => {
@@ -977,7 +972,6 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         json: JsonFormat::from_flags(cli.json, cli.json_pretty),
         concise: cli.concise,
         unattended: cli.no_questions_asked,
-        offline: cli.offline,
     };
     let policy = if cli.kill_process {
         crate::access::PortPolicy::Terminate
@@ -989,10 +983,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> u8 {
         crate::access::PortPolicy::Keep
     };
     let _port_policy = policy.install();
-    crate::setup::set_access_policy(crate::setup::AccessPolicy {
-        interactive: options.can_prompt(),
-        offline: options.offline,
-    });
+    crate::setup::set_interactive_repair(options.can_prompt());
     let Some(command) = cli.command else {
         return if !options.plain()
             && !options.unattended
@@ -1467,16 +1458,8 @@ fn dispatch(
             progress,
         ),
         Command::Setup(mut setup_options) => {
-            setup_options.offline = options.offline;
-            if setup_options.offline && setup_options.allow_download {
-                return Err(Error::new(2, "--offline conflicts with --allow-download"));
-            }
             setup_options.unattended = !options.can_prompt();
-            if options.unattended {
-                setup_options.unattended = true;
-                setup_options.yes = !setup_options.check;
-                setup_options.allow_download = !setup_options.offline;
-            }
+            setup_options.yes |= options.unattended && !setup_options.check;
             let report = crate::setup::run(setup_options, options.can_prompt(), progress)
                 .map_err(|e| Error::from_anyhow(1, e))?;
             let plain = report.text(concise);

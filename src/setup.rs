@@ -28,23 +28,38 @@ pub(crate) struct Options {
     /// Show the setup plan without configuring the host.
     #[arg(long, conflicts_with = "yes")]
     pub check: bool,
-    /// Use embedded and local packages only.
-    #[arg(skip)]
-    pub offline: bool,
     /// Confirm the setup plan in scripts.
     #[arg(long)]
     pub yes: bool,
-    /// Permit listed official driver downloads in a non-interactive setup.
+    /// Allow setup to download missing official drivers. By default, use local packages only.
+    #[cfg_attr(not(any(windows, target_os = "macos")), arg(hide_short_help = true))]
     #[arg(long)]
-    pub allow_download: bool,
+    allow_download: bool,
     /// Supply a validated local Windows driver package as ID=PATH.
+    #[cfg_attr(not(windows), arg(hide_short_help = true))]
     #[arg(long = "package", value_name = "ID=PATH", value_parser = local_package)]
     pub packages: Vec<(String, PathBuf)>,
     /// Account to provision when running Linux setup as root.
+    #[cfg_attr(not(target_os = "linux"), arg(hide_short_help = true))]
     #[arg(long, value_name = "ACCOUNT")]
     pub user: Option<String>,
     #[arg(skip)]
     pub unattended: bool,
+}
+
+impl Options {
+    fn for_repair(interactive: bool) -> Self {
+        Self {
+            yes: true,
+            unattended: !interactive,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn downloads_allowed(&self) -> bool {
+        self.allow_download && !self.check
+    }
 }
 
 fn local_package(value: &str) -> Result<(String, PathBuf), String> {
@@ -236,14 +251,10 @@ pub(crate) fn offer() -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct AccessPolicy {
-    pub interactive: bool,
-    pub offline: bool,
-}
-static ACCESS_POLICY: std::sync::OnceLock<AccessPolicy> = std::sync::OnceLock::new();
-pub(crate) fn set_access_policy(policy: AccessPolicy) {
-    let _ = ACCESS_POLICY.set(policy);
+static INTERACTIVE_REPAIR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn set_interactive_repair(interactive: bool) {
+    let _ = INTERACTIVE_REPAIR.set(interactive);
 }
 
 /// Active operations alone may repair host access. Discovery and previews never call this.
@@ -274,41 +285,32 @@ pub(crate) fn prepare_active(device: &Device) -> Result<Device> {
 
 fn repair_active(device: &Device) -> Result<Device> {
     use crate::devices::AccessReason;
-    let policy = ACCESS_POLICY.get().copied().unwrap_or(AccessPolicy {
-        interactive: io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && io::stderr().is_terminal(),
-        offline: false,
+    let interactive = INTERACTIVE_REPAIR.get().copied().unwrap_or_else(|| {
+        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
     });
     let progress = Bar::default();
-    let options = Options {
-        yes: true,
-        allow_download: !policy.offline,
-        offline: policy.offline,
-        unattended: !policy.interactive,
-        ..Options::default()
-    };
+    let options = Options::for_repair(interactive);
     #[cfg(target_os = "windows")]
     let steps = windows::configure(
         &options,
-        policy.interactive,
+        interactive,
         std::slice::from_ref(device),
         &progress,
     )?;
     #[cfg(target_os = "linux")]
     let steps = {
         ensure!(
-            policy.interactive || unsafe { libc::geteuid() } == 0,
+            interactive || unsafe { libc::geteuid() } == 0,
             "USB access needs setup. Run: sudo fff setup --yes --user $(id -un). Then repeat this command."
         );
-        let steps = linux::configure(&options, policy.interactive, &progress)?;
-        linux::resume_with_groups(device, policy.interactive)?;
+        let steps = linux::configure(&options, interactive, &progress)?;
+        linux::resume_with_groups(device, interactive)?;
         steps
     };
     #[cfg(target_os = "macos")]
     let steps = macos::configure(
         &options,
-        policy.interactive,
+        interactive,
         std::slice::from_ref(device),
         &progress,
     )?;
@@ -385,5 +387,28 @@ pub(crate) fn has_winusb_helper() -> bool {
     #[cfg(not(target_os = "windows"))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_setup_can_download_drivers() {
+        assert!(!Options::default().downloads_allowed());
+        for interactive in [true, false] {
+            assert!(!Options::for_repair(interactive).downloads_allowed());
+        }
+        let mut setup = Options {
+            yes: true,
+            unattended: true,
+            ..Options::default()
+        };
+        assert!(!setup.downloads_allowed());
+        setup.allow_download = true;
+        assert!(setup.downloads_allowed());
+        setup.check = true;
+        assert!(!setup.downloads_allowed());
     }
 }

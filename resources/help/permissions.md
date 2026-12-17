@@ -3,13 +3,19 @@
 Start with `fff list` to see connected devices, their endpoints, and any access problems.
 To identify a particular board, run `fff detect` and plug it in or reconnect it.
 `fff list --json` exposes the same access evidence for scripts.
-Run `fff setup --check --offline` to inspect the host. Run `fff setup` to grant
-the requested permissions or stage approved driver packages. The first launch
-in a terminal also offers setup. Active commands prepare known missing access automatically and then resume the selected operation. Add global `--offline` to use embedded or cached driver packages only. Passive list/detect, setup --check and dry-run never change host configuration.
+Run `fff setup --check` to inspect the host. Run `fff setup` to grant
+permissions or install local driver packages. The first terminal launch
+also offers local setup. Active commands can repair access using installed,
+embedded or cached drivers. Passive discovery, setup checks and dry runs
+leave the host configuration unchanged.
+
+Only `fff update` and `fff setup --allow-download` can download files.
+Use the latter for missing Windows or macOS drivers. Neither `--yes` nor
+`--nqa` grants download permission.
 
 | OS | What to check |
 | --- | --- |
-| Windows | Setup finds installed driver packages and can stage verified CP210x and CH340 archives from the Microsoft Update Catalog. Approve the download and UAC prompt when offered. Official Windows builds embed an offline WinUSB installer for RP2040/RP2350 Picoboot and STM32 ROM DFU. It binds only the selected driverless interface. Custom builds can also supply a trusted signed catalog. Picoboot uses interface 1. The BOOTSEL drive uses its own storage driver. |
+| Windows | Setup finds installed driver packages and can stage verified CP210x and CH340 archives from the Microsoft Update Catalog. Use `--allow-download` for catalog packages and approve the UAC prompt when offered. Official Windows builds embed an offline WinUSB installer for RP2040/RP2350 Picoboot and STM32 ROM DFU. It binds only the selected driverless interface. Custom builds can also supply a trusted signed catalog. Picoboot uses interface 1. The BOOTSEL drive uses its own storage driver. |
 | Linux | Setup installs scoped udev rules and configures access for your account. Setup applies scoped udev rules to supported attached devices. Active CLI operations can resume under the original user with refreshed groups; a TUI session needs a fresh login after group changes. Picoboot uses direct USB. UF2 drive uploads require a writable mounted BOOTSEL volume. |
 | macOS | Use the `/dev/cu.*` serial endpoint. Approve USB accessories if prompted. Mounted BOOTSEL drives appear under `/Volumes`. For a missing serial endpoint, FFF prepares the reviewed, signed WCH or Silicon Labs package. Extension and accessory approval still happens in macOS System Settings. |
 
@@ -21,8 +27,8 @@ Try the board's ROM bootloader or the known working programming connector
 before looking for a USB driver package.
 
 ```sh
-fff setup --offline --package cp210x=cp210x.cab --yes
-fff setup --offline --package winusb=fff-winusb.inf --yes
+fff setup --package cp210x=cp210x.cab --yes
+fff setup --package winusb=fff-winusb.inf --yes
 ```
 
 For a Pico without a Picoboot binding, an official Windows build installs WinUSB
@@ -33,7 +39,7 @@ in Zadig, check **2E8A:0003 MI_01**, bind WinUSB and run `fff setup --check`.
 The storage interface continues to serve the UF2 drive. [Zadig](https://zadig.akeo.ie/)
 
 In JSON, concise, non-TTY and `--nqa` modes, FFF never opens privilege dialogs.
-Use an Administrator PowerShell for `fff setup --yes --offline`, or
+Use an Administrator PowerShell for `fff setup --yes`, or
 `fff setup --yes --allow-download` for a missing bridge package. On Linux use
 `sudo fff setup --yes --user ACCOUNT`; on macOS use
 `sudo fff setup --yes --allow-download`, then approve any required extension.

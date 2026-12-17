@@ -450,11 +450,12 @@ pub(super) fn configure(
                     || (options.prepare_all && (driver.cab.is_some() || driver.embedded())))
         })
         .collect();
+    let download = options.downloads_allowed();
     let setup_needed = drivers.iter().any(|(driver, in_store, instances, local)| {
         if *in_store {
             !instances.is_empty()
         } else {
-            local.is_some() || driver.embedded() || (!options.offline && driver.cab.is_some())
+            local.is_some() || driver.embedded() || (download && driver.cab.is_some())
         }
     });
     let description = drivers
@@ -477,21 +478,9 @@ pub(super) fn configure(
     if approved && options.unattended {
         ensure!(
             unsafe { IsUserAnAdmin() } != 0,
-            "Driver setup requires an administrator terminal in this output mode. Run PowerShell as Administrator: fff setup --yes --allow-download. Offline: fff setup --yes --offline. https://zadig.akeo.ie/"
+            "Driver setup requires an administrator terminal in this output mode. Run PowerShell as Administrator: fff setup --yes. Add --allow-download for missing bridge drivers. https://zadig.akeo.ie/"
         );
     }
-    let needs_download = approved
-        && !options.offline
-        && drivers.iter().any(|(driver, in_store, _, local)| {
-            !in_store && local.is_none() && !driver.embedded() && driver.cab.is_some()
-        });
-    let download = needs_download
-        && (options.allow_download
-            || (interactive
-                && progress.suspend(|| ask(
-                    "The Silicon Labs CP210x and WCH CH340 packages are available from the Microsoft Update Catalog.",
-                    "Allow official driver downloads during setup",
-                ))?));
     let directory = if approved {
         Some(tempfile::tempdir()?)
     } else {
@@ -565,7 +554,7 @@ pub(super) fn configure(
                     if local.is_some() || driver.embedded() {
                         "an offline package"
                     } else {
-                        "the Microsoft Update Catalog, or a matching local CAB with --package"
+                        "the Microsoft Update Catalog with fff setup --allow-download, or a matching local CAB with --package"
                     }
                 ),
             )
@@ -671,7 +660,7 @@ fn configure_winusb(options: &Options, interactive: bool, devices: &[Device]) ->
     let admin = unsafe { IsUserAnAdmin() } != 0;
     ensure!(
         admin || (interactive && !options.unattended),
-        "WinUSB is missing. In an Administrator PowerShell run: fff setup --yes --offline. Then repeat this command. Manual fallback: https://zadig.akeo.ie/"
+        "WinUSB is missing. In an Administrator PowerShell run: fff setup --yes. Then repeat this command. Manual fallback: https://zadig.akeo.ie/"
     );
     let directory = tempfile::tempdir()?;
     let executable = directory.path().join("fff-winusb.exe");

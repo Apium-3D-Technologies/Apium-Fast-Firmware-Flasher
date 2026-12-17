@@ -60,14 +60,14 @@ fn find(root: &Path, name: &str) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn archive(id: &str, offline: bool) -> Result<PathBuf> {
+fn archive(id: &str, allow_download: bool) -> Result<PathBuf> {
     let directory = crate::aliases::configuration_root()?.join("fff/driver-cache");
     fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{id}-macos.zip"));
     if !path.is_file() {
         ensure!(
-            !offline,
-            "Offline driver package missing: {}. Re-run fff setup online, or place the official archive here.",
+            allow_download,
+            "Local driver package missing: {}. Run fff setup --allow-download or place the official archive here.",
             path.display()
         );
         let download = tempfile::NamedTempFile::new_in(&directory)?;
@@ -129,7 +129,7 @@ pub(super) fn configure(
             steps.push(Step::new(
                 id,
                 "setup_available",
-                "Official signed macOS driver can be prepared by fff setup",
+                "Use fff setup for a cached driver or fff setup --allow-download to fetch the official driver",
             ));
             continue;
         }
@@ -141,10 +141,7 @@ pub(super) fn configure(
             options.yes || interactive,
             "Run fff setup --yes to configure drivers"
         );
-        let archive = archive(
-            id,
-            options.offline || (!options.allow_download && !interactive),
-        )?;
+        let archive = archive(id, options.downloads_allowed())?;
         let directory = tempfile::tempdir()?;
         run(
             Command::new("/usr/bin/tar")

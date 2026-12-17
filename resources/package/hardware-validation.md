@@ -44,7 +44,7 @@ This macOS run covered Programming USB. The Windows workbench results below incl
 
 For each advertised combination, record the board profile, actual USB
 adapter and interface, transport, host OS and architecture, FFF version,
-operation and result. Run through `fff list`, `fff setup --check --offline`,
+operation and result. Run through `fff list`, `fff setup --check`,
 the applicable setup and the device operation. Repeat the operation without
 network access or elevated privileges after setup.
 
