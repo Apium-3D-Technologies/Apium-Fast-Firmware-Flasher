@@ -24,10 +24,9 @@ The JSON result includes `port_usage` for each device. Each entry has a `port`, 
 | `--can-interface` | SocketCAN interface or USB adapter ID | `--can-interface can0` | Select an exact CAN interface or adapter. IDs appear in `fff list --can`. |
 | `--can-bitrate` | Integer, 10000–1000000 bits/s | `--can-bitrate 1000000` | Set the actual bus bitrate for a directly attached USB-CAN adapter. |
 | `--maintenance` | — | `--maintenance` | Confirm Klipper is stopped for direct desktop CAN maintenance. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff list --help` | Print command help. |
 
 ## Examples

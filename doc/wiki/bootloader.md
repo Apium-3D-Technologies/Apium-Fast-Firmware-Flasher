@@ -1,7 +1,7 @@
 # `fff bootloader`
 
 ```sh
-fff bootloader <board>
+fff bootloader <target>
 ```
 
 Switch a connected board into its supported bootloader or onboard programming mode.
@@ -10,7 +10,7 @@ Switch a connected board into its supported bootloader or onboard programming mo
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `[BOARD]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
+| `[TARGET]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
 
 ## Flags
 
@@ -22,11 +22,10 @@ Switch a connected board into its supported bootloader or onboard programming mo
 | `--board` | Board profile ID | `--board pico` | Use a specific profile from `fff boards`. |
 | `--yes` | — | `--yes` | Confirm entry on Arduino Due, where the operation can erase firmware. |
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff bootloader --help` | Print command help. |
 
 ## Examples

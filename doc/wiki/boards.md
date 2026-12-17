@@ -17,10 +17,9 @@ List profiles with their MCU and default upload protocol. Pass one profile ID to
 | Flag | Value / type | Example | Description |
 | --- | --- | --- | --- |
 | `-s`, `--search` | One or more words | `--search "stm32 dfu"` | Find profiles by ID, name, MCU or supported protocol. All words must match. Matching ignores case. Omit the positional profile ID when searching. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff boards --help` | Print command help. |
 
 ## Examples

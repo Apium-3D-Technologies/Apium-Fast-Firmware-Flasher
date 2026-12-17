@@ -18,10 +18,9 @@ Restore a saved boot region to the original board while it is connected locally 
 | --- | --- | --- | --- |
 | `--device` | Exact ROM DFU device ID | `--device DEVICE_ID` | Select the original board if several DFU devices are connected. |
 | `--yes` | — | `--yes` | Confirm Klipper is stopped and approve overwriting the boot region. Required without interactive prompts. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended. Also pass `--yes` to approve the restore. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended. Also pass `--yes` to approve the restore. |
 | `-h`, `--help` | — | `fff can-restore --help` | Print command help. |
 
 ## Examples

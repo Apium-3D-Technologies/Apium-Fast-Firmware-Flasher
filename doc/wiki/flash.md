@@ -1,16 +1,43 @@
 # `fff flash`
 
 ```sh
-fff flash [board] <firmware>
+fff flash [target] <firmware>
 ```
 
 With one recognized device, start with `fff flash firmware.bin --dry-run`. Check the board, addresses and erase ranges. Remove `--dry-run` to upload. A live upload can reset a device during identification.
 
+Flashing uses local files only. If a driver is missing, see [host setup](setup.md).
+
 If the connection does not identify a unique flash layout, run `fff boards --search <MCU>` and choose the exact profile. Use `fff flash pico blink.uf2 --dry-run` to preview a file offline. With multiple boards, add an exact ID or port from `fff list`.
+
+## Print the serial path after flashing
+
+Add `--show-device-path` (alias `--sdp`) to print the serial path on its own
+line after the upload summary.
+
+| Platform | Example output |
+| --- | --- |
+| Linux | `/dev/serial/by-id/usb-Klipper_sam3x8e_0123-if00` |
+| macOS | `/dev/cu.usbmodem1101` or `/dev/tty.usbmodem1101` if no callout path exists |
+| Windows | `COM4` |
+
+```sh
+fff flash pico klipper.uf2 --show-device-path
+device_path=$(fff flash pico klipper.uf2 --sdp --concise)
+```
+
+FFF waits up to 10 seconds for a unique serial path at the same physical
+USB port. The application can have a different port name from the bootloader.
+If the upload succeeds but no unique path appears, FFF exits with code 3
+and explains the missing path on stderr. Check `fff list` before flashing again.
+JSON output and saved reports use `result.device_path` on success.
+
+This option requires a live, direct USB upload. Dry runs, CAN targets,
+external programmers and debug probes cannot provide the requested link.
 
 ## Automatic selection
 
-FFF checks the current connection and firmware for each command. It does not remember a previously selected board. Use `--device`, `--port` or `--alias` to select a physical target. Use `--board` for the layout and `--protocol` to restrict the connection.
+FFF checks the current connection and firmware for each command. It does not remember a previously selected board. Put a port, device ID or alias before the file, as in `fff flash COM4 sketch.hex`. The explicit selectors `--device`, `--port` and `--alias` also work. Use `--board` for the layout and `--protocol` to restrict the connection.
 
 | Evidence | What FFF can use |
 | --- | --- |
@@ -28,8 +55,8 @@ Live identification can interrupt a running application. On an unknown serial po
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `[BOARD]` | Board profile, device ID, alias, or port | `pico` | In the two-argument form, select the target before the firmware path. |
-| `<FIRMWARE>` | Local file path | `blink.uf2` | Use a supported BIN, HEX, ELF, UF2, FFF backup, or ESP-IDF flasher_args.json. Omit the positional arguments with `--segment`. |
+| `[TARGET]` | Board profile, device ID, alias, or port | `pico` | In the two-argument form, select the target before the firmware path. |
+| `<FIRMWARE>` | Local file path | `blink.uf2` | Use a supported BIN, HEX, ELF, UF2, FFF backup, or ESP-IDF flasher_args.json. With `--segment`, omit the firmware path and optionally supply a target. |
 
 ## Flags
 
@@ -44,14 +71,14 @@ Live identification can interrupt a running application. On an unknown serial po
 | `--probe` | VID:PID:SERIAL | `--probe 0d28:0204:ABC123` | Select a debug probe reported by `fff list`. |
 | `--dry-run` | — | `--dry-run` | Validate the image and preview the write and erase ranges without opening the programming connection. |
 | `--report` | New JSON file path | `--report result.json` | Save the operation report. |
+| `--show-device-path`, `--sdp` | — | `--sdp --concise` | Print the [serial path](#print-the-serial-path-after-flashing) last after upload. |
 | `--baud` | `auto` or positive integer (baud) | `--baud 115200` | Set the transfer speed. The default is `auto`. |
 | `--offset` | 32-bit decimal or hex address | `--offset 0x08008000` | Set the absolute address for a raw BIN. Conflicts with `--segment`. |
-| `--segment` | 32-bit decimal or hex address=file (repeatable) | `--segment 0x1000=boot.bin` | Supply separate ESP image files. Use `--board`. |
+| `--segment` | 32-bit decimal or hex address=file (repeatable) | `--segment 0x1000=boot.bin` | Supply separate ESP image files with a positional target or `--board`. |
 | `--manifest` | Backup JSON file path | `--manifest backup.json` | Load a raw backup's board, MCU, address, and checksum. |
 | `--erase` | `page` or `chip` | `--erase chip` | Erase touched pages or sectors, or request full-chip erase. |
 | `--yes` | — | `--yes` | Confirm full-chip erase or a Katapult bootloader installation. |
-| `--allow-unverified` | — | `--allow-unverified` | Allow a transport without immediate readback, such as a UF2 drive or Arduino DFU. Interactive uploads can ask for confirmation. Previews need no confirmation. |
-| `--require-verify` | — | `--require-verify` | Require device verification. Conflicts with `--allow-unverified`. |
+| `--verify` | `auto`, `required`, `optional` | `--verify required` | Choose the readback policy. The default is `auto`. Aliases are `--require-verify` for `required` and `--allow-unverified` for `optional`. |
 | `--allow-klipper-takeover` | — | `--allow-klipper-takeover` | Allow temporary release of the selected Linux USB port held by Klipper. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. Required for unattended process termination. |
 | `--wait-for-bootloader` | Integer, 1–600 seconds | `--wait-for-bootloader 30` | Wait for the target to enter bootloader mode. |
@@ -65,33 +92,39 @@ Live identification can interrupt a running application. On an unknown serial po
 | `--install-katapult` | Bootloader image path | `--install-katapult katapult.bin` | Install Katapult via STM32 ROM DFU before writing Klipper. Use `--device` if several DFU targets are present. |
 | `--katapult-config` | Build .config path | `--katapult-config .config` | Supply the configuration for `--install-katapult`. |
 | `--allow-unconfirmed-build` | — | `--allow-unconfirmed-build` | Permit Katapult installation without build configuration. Requires `--install-katapult` and `--yes`. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended. Allows unverified uploads unless `--require-verify` is set. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended. Allows unverified uploads unless `--verify required` is set. |
 | `-h`, `--help` | — | `fff flash --help` | Print command help. |
 
 ## Examples
 
 ```sh
 fff flash pico blink.uf2 --dry-run
-fff flash arduino-uno-r3 sketch.hex --port COM4
-fff flash blink.uf2 --board pico --require-verify
-fff flash --board esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin
+fff flash COM4 sketch.hex
+fff flash workbench firmware.bin
+fff flash pico blink.uf2 --verify required
+fff flash esp32 --segment 0x1000=boot.bin --segment 0x10000=app.bin
 fff flash backup.fff
 fff flash backup.bin --manifest backup.json
 fff flash klipper.bin --can --host printer
 ```
 
+## Verification
+
+- `auto` asks before uploading without readback in an interactive terminal. A preview or `--nqa` permits this automatically. For a non-interactive upload with an explicitly selected unverified transport, use `optional` or `--nqa`.
+- `required` rejects any transport without readback, even with `--nqa`.
+- `optional` allows transfers without readback, such as a UF2 drive upload. FFF still verifies the upload when the transport supports it.
+
 ## Notes
 
-The terminal preview groups adjacent erase sectors. JSON retains each individual sector. Use `--require-verify` to reject any upload without readback, including in previews.
+The terminal preview groups adjacent erase sectors. JSON retains each individual sector.
 
 Use [`fff flash due firmware.bin`](due.md) for either Arduino Due USB port. If both are connected, choose the port or supply `--port`. SAM-BA uploads erase both banks. A request for `--erase page` is rejected. External AVR programmers require a full-controller profile and confirmation of chip erase.
 
 A firmware-only invocation can use `--board`, a detected device with a known profile, or the metadata in a `.fff` backup. Explicit board and offset settings must agree with backup metadata. For a Katapult dry run, specify the profile with `--board`.
 
-FFF requests [Pico BOOTSEL](bootloader.md#pico-bootsel) automatically when supported. Use `--require-verify` to prevent Pico uploads from falling back to a BOOTSEL drive.
+FFF requests [Pico BOOTSEL](bootloader.md#pico-bootsel) automatically when supported. Use `--verify required` to prevent Pico uploads from falling back to a BOOTSEL drive.
 
 See [firmware backup and restore](extract.md#backup-and-restore), the [offsets guide](../../resources/help/offsets.md), and the [Katapult guide](../../resources/help/katapult.md).
 

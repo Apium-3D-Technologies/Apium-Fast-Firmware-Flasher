@@ -1,7 +1,7 @@
 # `fff info`
 
 ```sh
-fff info <board>
+fff info <target>
 ```
 
 Read MCU information from a connected target.
@@ -34,7 +34,7 @@ Only pass `--yes` after checking the physical target.
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `[BOARD]` | Board profile, device ID, alias, or native path | `pico` | Select a target by exact ID or unique path suffix. Matching ignores case when unique. |
+| `[TARGET]` | Board profile, device ID, alias, or native path | `pico` | Select a target by exact ID or unique path suffix. Matching ignores case when unique. |
 
 ## Flags
 
@@ -51,11 +51,10 @@ Only pass `--yes` after checking the physical target.
 | `--dry-run` | — | `--dry-run` | Preview the selected operation without opening the programming interface. |
 | `--no-reset` | — | `--no-reset` | Skip resets and temporary probes. Connect in Pico BOOTSEL or STM32 DFU first. |
 | `--allow-reset` | — | `--allow-reset` | Explicit spelling for the default reset behavior. Conflicts with `--no-reset`. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff info --help` | Print command help. |
 
 ## Examples

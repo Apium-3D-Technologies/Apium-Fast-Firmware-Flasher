@@ -8,6 +8,10 @@ fff help flash
 
 Run `fff` in a terminal to open the interactive interface, or choose a command below. FFF runs on Windows, macOS, and Linux. See the [installation instructions](../../README.md#quick-install).
 
+Use `fff flash -h` for common options and `fff flash --help` for the full list and examples.
+
+FFF uses local files for device operations. Only `fff update` and [`fff setup --allow-download`](setup.md) can download files.
+
 ## Get started
 
 | Command | Use it to |
@@ -44,7 +48,7 @@ Run `fff` in a terminal to open the interactive interface, or choose a command b
 
 When an operation needs a serial port on Windows, Linux, or macOS, FFF lists the visible processes holding that port by name and PID. In an interactive terminal or the TUI, confirm to terminate the listed processes and continue the same operation. Declining stops the operation.
 
-Use the global `--kill-process` flag (alias `--kp`) to authorize termination without a prompt. With `--nqa` alone, FFF reports the occupied port and exits. For example, `fff reset --port COM4 --board arduino-uno-r3 --nqa --kp` authorizes termination for that reset. Passive discovery and dry runs leave port owners running.
+Use the global `--kill-process` flag (alias `--kp`) to authorize termination without a prompt. With `--nqa` alone, FFF reports the occupied port and exits. For example, `fff reset COM4 --board arduino-uno-r3 --nqa --kp` authorizes termination for that reset. Passive discovery and dry runs leave port owners running.
 
 ## Manage device names
 
@@ -70,11 +74,39 @@ Use the global `--kill-process` flag (alias `--kp`) to authorize termination wit
 
 ## Command notation
 
-Replace `<board>`, `<port>`, and similar placeholders with your own values. Square brackets in argument tables indicate optional arguments. Quote a file path that contains spaces.
+Replace `<target>`, `<port>`, and similar placeholders with your own values. Square brackets in argument tables indicate optional arguments. Quote a file path that contains spaces.
 
-Use one of `--device`, `--port`, and `--alias` where supported. Select the physical device with an ID or port from `fff list`. Use `--board` to specify the board profile when FFF needs one. Run `fff help <command>` for the full option list and aliases.
+Put the target directly after the command. Use a board profile, port, device ID or saved alias. For active detection, use a physical device selector such as `fff detect --active COM4`.
 
-Where supported, use `--json` for compact JSON and `--json-pretty` for indented JSON with syntax highlighting in a color terminal. Redirected output stays valid JSON. Run `fff list --json-pretty` to inspect the device list. The [version](version.md), [serial monitor](monitor.md), and [WSL bridge](wsl-bridge.md) pages describe their output formats.
+```sh
+fff info COM4
+fff flash workbench firmware.bin
+fff erase pico --dry-run
+fff monitor COM4 --format 8N1
+fff reset workbench
+```
+
+A profile selects the board layout. Combine it with a physical selector when needed, as in `fff flash COM4 firmware.bin --board esp32`. If an alias has the same name as a profile, use `--alias NAME` to select the alias. Use only one physical selector per command. Run `fff help <command>` for explicit selectors and advanced options.
+
+Where supported, use `--json` for compact JSON and `--json=pretty` for indented JSON with syntax highlighting in a color terminal. Redirected output stays valid JSON. Run `fff list --json=pretty` to inspect the device list. The [version](version.md), [serial monitor](monitor.md), and [WSL bridge](wsl-bridge.md) pages describe their output formats.
+
+## Existing scripts
+
+Older spellings still work. Use one spelling per setting.
+
+| Preferred form | Compatible spelling |
+| --- | --- |
+| `--json=pretty` | `--json-pretty` |
+| `--kill-process` | `--kp` |
+| `list --verbose` | `--v` |
+| `flash --show-device-path` | `--sdp` |
+| `info --mc Due` | `--micro-controller Due` |
+| `info --mc Due --update FILE` | `--restore FILE` |
+| `--concise` | `--c` or `--compact` |
+| `--nqa` | `--no-questions-asked` or `--force` |
+| `flash --verify required` | `--require-verify` |
+| `flash --verify optional` | `--allow-unverified` |
+| `monitor --format 7E2` | `--data-bits 7 --parity even --stop-bits 2` |
 
 ## Protocol values
 

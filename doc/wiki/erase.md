@@ -1,7 +1,7 @@
 # `fff erase`
 
 ```sh
-fff erase <board>
+fff erase <target>
 ```
 
 Erase firmware on a connected controller. Preview the intended range with `--dry-run`.
@@ -10,7 +10,7 @@ Erase firmware on a connected controller. Preview the intended range with `--dry
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `[BOARD]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
+| `[TARGET]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
 
 ## Flags
 
@@ -31,11 +31,10 @@ Erase firmware on a connected controller. Preview the intended range with `--dry
 | `--report` | New JSON file path | `--report result.json` | Save the operation report. |
 | `--baud` | `auto` or positive integer (baud) | `--baud 115200` | Set the transfer speed. The default is `auto`. |
 | `--wait-for-bootloader` | Integer, 1–600 seconds | `--wait-for-bootloader 30` | Wait for the target to enter bootloader mode. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff erase --help` | Print command help. |
 
 ## Examples

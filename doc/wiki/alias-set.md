@@ -18,10 +18,9 @@ Save a name for a USB, serial, or CAN target.
 | --- | --- | --- | --- |
 | `--device` | Exact device ID (required) | `--device DEVICE_ID` | Select the ID from `fff list`, `fff detect`, or `fff list --can`. |
 | `--host` | SSH host alias or user@hostname | `--host printer` | Scope a CAN alias to the specified Linux printer host. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff alias set --help` | Print command help. |
 
 ## Examples

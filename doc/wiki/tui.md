@@ -12,10 +12,9 @@ Open the interactive terminal interface on Windows, macOS, or Linux.
 | --- | --- | --- | --- |
 | `-h`, `--help` | — | `fff --help` | Show the command list. |
 | `-V`, `--version` | — | `fff --version` | Print the installed version. |
-| `--json` | — | `fff list --json` | Use JSON output with commands that support it. Supply a command to use this flag. |
-| `--concise` | — | `fff list --concise` | Use brief plain text. Supply a command to use this flag. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `fff detect --nqa` | Run a command unattended and accept supported confirmations. |
-| `--offline` | — | `fff --offline` | Use embedded or local driver packages during device access repair. |
+| `--json[=pretty]`, `--json-pretty` | — | `fff list --json` | Use JSON output with commands that support it. Supply a command to use this flag. |
+| `--concise`, `--c`, `--compact` | — | `fff list --concise` | Use brief plain text. Supply a command to use this flag. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `fff detect --nqa` | Run a command unattended and accept supported confirmations. |
 
 ## Navigate the menus
 

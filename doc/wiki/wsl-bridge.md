@@ -45,7 +45,7 @@ adapters, and devices that advertise CDC-ACM or DFU. It handles devices already
 connected when it starts and watches for later connections and reconnects.
 The terminal shows local timestamps for connections, successful forwarding,
 disconnections, and errors. The bridge retries individual failures while it
-keeps watching. The live log does not support `--json` or `--json-pretty`.
+keeps watching. The live log does not support `--json` or `--json=pretty`.
 
 To include hardware with a custom USB ID, repeat `--vid-pid` for each ID. Use
 `usbipd list` to see the IDs, including the bootloader ID if it changes.

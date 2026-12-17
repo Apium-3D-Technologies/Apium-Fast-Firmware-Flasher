@@ -1,7 +1,7 @@
 # `fff reset`
 
 ```sh
-fff reset <board>
+fff reset <target>
 ```
 
 Reset a connected controller using the method supported by its board and connection.
@@ -10,7 +10,7 @@ Reset a connected controller using the method supported by its board and connect
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `[BOARD]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
+| `[TARGET]` | Board profile, device ID, alias, or port | `pico` | Select the target or leave selection to FFF. |
 
 ## Flags
 
@@ -22,11 +22,10 @@ Reset a connected controller using the method supported by its board and connect
 | `--board` | Board profile ID | `--board pico` | Use a specific profile from `fff boards`. |
 | `--programmer` | AVRDUDE programmer ID | `--programmer usbasp` | Reset through a supported ISP programmer. Use `--board` and `--port` to select the profile and endpoint. |
 | `--dry-run` | — | `--dry-run` | Preview the reset without opening the programming interface. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff reset --help` | Print command help. |
 
 ## Examples
@@ -34,7 +33,7 @@ Reset a connected controller using the method supported by its board and connect
 ```sh
 fff reset arduino-uno-r3
 fff reset esp8266 --port COM4
-fff reset --alias workbench
+fff reset workbench
 ```
 
 ## Notes

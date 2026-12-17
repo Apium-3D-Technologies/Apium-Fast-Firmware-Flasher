@@ -1,7 +1,7 @@
 # `fff extract`
 
 ```sh
-fff extract <board> <output>
+fff extract <target> <output>
 ```
 
 Read firmware from a target that supports readback and save it to a new file.
@@ -10,7 +10,7 @@ Read firmware from a target that supports readback and save it to a new file.
 
 | Argument | Value / type | Example | Description |
 | --- | --- | --- | --- |
-| `<BOARD>` | Board profile, device ID, alias, or port | `pico` | Select the device to read. |
+| `<TARGET>` | Board profile, device ID, alias, or port | `pico` | Select the device to read. |
 | `<OUTPUT_PATH>` | New file path | `backup.fff` | Save a raw `.bin` or self-contained `.fff` backup in an existing directory. |
 
 ## Flags
@@ -27,11 +27,10 @@ Read firmware from a target that supports readback and save it to a new file.
 | `--programmer` | AVRDUDE programmer ID | `--programmer usbasp` | Read through an external AVR programmer. Requires `--port`. |
 | `--probe` | VID:PID:SERIAL | `--probe 0d28:0204:ABC123` | Select a debug probe reported by `fff list`. |
 | `--dry-run` | — | `--dry-run` | Preview the extraction without opening the programming interface or writing a backup. |
-| `--json` | — | `--json` | Write one JSON result to standard output. |
-| `--concise` | — | `--concise` | Use brief plain text and hide the progress bar. |
+| `--json[=pretty]`, `--json-pretty` | — | `--json=pretty` | Write one JSON result. Use `--json` for compact output. |
+| `--concise`, `--c`, `--compact` | — | `--concise` | Use brief plain text and hide the progress bar. |
 | `--kill-process`, `--kp` | — | `--nqa --kp` | Terminate visible owners of the selected serial port and continue. |
-| `--no-questions-asked`, `--nqa`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
-| `--offline` | — | `--offline` | Use embedded or local driver packages during access repair. |
+| `--nqa`, `--no-questions-asked`, `--force` | — | `--nqa` | Run unattended and accept supported confirmations. |
 | `-h`, `--help` | — | `fff extract --help` | Print command help. |
 
 ## Backup and restore
