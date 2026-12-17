@@ -626,12 +626,48 @@ fn cli_reports_the_cargo_version_and_provides_flash_help() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("fff flash [OPTIONS] <TARGET> <FIRMWARE>"));
     assert!(help.contains("fff flash pico blink.uf2 --dry-run"));
-    assert!(help.contains("--allow-unverified"));
-    assert!(help.contains("--force"));
+    assert!(help.contains("--show-device-path") && help.contains("--sdp"));
+    for flag in [
+        "--verify",
+        "--nqa",
+        "--concise",
+        "--json=pretty",
+        "--report",
+    ] {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+    }
+    for alias in [
+        "--force",
+        "--no-questions-asked",
+        "--json-pretty",
+        "--compact",
+        "--allow-unverified",
+        "--require-verify",
+    ] {
+        assert!(help.contains(alias), "{alias} missing from {help}");
+    }
     assert!(help.contains("jtag2updi"));
     assert!(help.contains("fff guide offsets"));
     assert!(help.contains("Klipper CAN and Katapult:"));
     assert!(help.contains("Erase and verification:"));
+}
+
+#[test]
+fn flash_device_path_requires_a_live_usb_upload() {
+    let app = env!("CARGO_BIN_EXE_fff");
+    for flag in ["--sdp", "--show-device-path"] {
+        let out = Command::new(app)
+            .args(["flash", "pico", "blink.uf2", flag, "--c", "--dry-run"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("--show-device-path") && error.contains("--dry-run"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod detect;
+mod device_path;
 pub(crate) mod due;
 mod info_target;
 mod katapult;
@@ -611,6 +612,9 @@ struct FlashArgs {
     /// Validate the image and preview writes and erases without opening hardware.
     #[arg(long)]
     dry_run: bool,
+    /// Print the serial path last after upload (Linux by-id, macOS /dev/cu.*, Windows COM).
+    #[arg(long, visible_alias = "sdp", conflicts_with_all = ["dry_run", "probe", "programmer"])]
+    show_device_path: bool,
     /// Save the final JSON report to a new file.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -2559,6 +2563,9 @@ fn flash_command(
     )
     .map_err(|e| Error::from_anyhow(2, e))?;
     if katapult::route(&mut args)? {
+        if args.show_device_path {
+            return Err(Error::new(2, "CAN targets have no local USB serial path."));
+        }
         return katapult::flash(args, explicitly_confirmed, options, progress);
     }
     if let Some(path) = &args.firmware
@@ -2687,6 +2694,21 @@ fn flash_command(
         let text = reports::flash_preview(&check, options.concise);
         return Ok(Output::new(check, text));
     }
+    let selected = if args.show_device_path {
+        if matches!(
+            plan.protocol,
+            Protocol::Swd | Protocol::Jtag | Protocol::AvrProgrammer
+        ) || plan.device.as_ref().is_some_and(|d| d.location.is_none())
+        {
+            return Err(Error::new(
+                2,
+                "--show-device-path requires a direct USB connection with a known physical port.",
+            ));
+        }
+        plan.device.clone()
+    } else {
+        None
+    };
     let report_file = args
         .report
         .as_ref()
@@ -2728,12 +2750,24 @@ fn flash_command(
         )?;
     }
     let outcome = flash::execute(plan, &cancel, |p| progress.update(p));
-    let document = match &outcome {
+    let mut document = match &outcome {
         Ok(report) => json!({"schema_version":2,"status":"ok","result":report}),
         Err(error) => {
             json!({"schema_version":2,"status":"error","preflight":preflight,"error":error})
         }
     };
+    let mut device_path = None;
+    if args.show_device_path
+        && let Ok(report) = &outcome
+    {
+        progress.update(flash::Progress {
+            stage: flash::Stage::WaitingForReconnect,
+            message: "Waiting for the USB serial path".into(),
+            fraction: None,
+        });
+        device_path = device_path::wait(&report.device, selected.as_ref(), &cancel);
+        document["result"]["device_path"] = json!(device_path);
+    }
     if let (Some(mut file), Some(path)) = (report_file, args.report) {
         let export = (|| -> Result<()> {
             serde_json::to_writer_pretty(file.as_file_mut(), &document)?;
@@ -2782,24 +2816,55 @@ fn flash_command(
         Verification::Verified => "Uploaded and verified",
         Verification::Unverified => "Transferred without flash readback",
     };
-    let text = if options.concise {
-        format!(
-            "{status}: {} -> {} ({} bytes)",
-            report.firmware, board.name, report.bytes_written
-        )
-    } else {
-        reports::fields(
-            status,
-            &[
-                ("Firmware", report.firmware.as_str()),
-                ("Board profile", &board.id),
-                ("Device ID", &report.device),
-                ("Protocol", report.protocol.name()),
-                ("Bytes written", &report.bytes_written.to_string()),
-            ],
-        )
-    };
-    Ok(Output::new(report, text))
+    if args.show_device_path && device_path.is_none() {
+        let reason = if cancel.requested() {
+            "device path lookup cancelled"
+        } else {
+            "no unique serial path appeared at the selected USB port"
+        };
+        return Err(Error {
+            code: if cancel.requested() { 130 } else { 3 },
+            message: format!("{status}, but {reason}. Check fff list before retrying."),
+            details: Some(document),
+        });
+    }
+    let text = flash_summary(&report, board, status, options.concise, device_path);
+    Ok(Output {
+        data: document["result"].take(),
+        text,
+    })
+}
+
+fn flash_summary(
+    report: &flash::Report,
+    board: &Board,
+    status: &str,
+    concise: bool,
+    device_path: Option<String>,
+) -> String {
+    if concise {
+        return device_path.unwrap_or_else(|| {
+            format!(
+                "{status}: {} -> {} ({} bytes)",
+                report.firmware, board.name, report.bytes_written
+            )
+        });
+    }
+    let mut text = reports::fields(
+        status,
+        &[
+            ("Firmware", report.firmware.as_str()),
+            ("Board profile", &board.id),
+            ("Device ID", &report.device),
+            ("Protocol", report.protocol.name()),
+            ("Bytes written", &report.bytes_written.to_string()),
+        ],
+    );
+    if let Some(path) = device_path {
+        text.push('\n');
+        text.push_str(&path);
+    }
+    text
 }
 
 fn preview_operation(
