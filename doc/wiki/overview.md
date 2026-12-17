@@ -20,6 +20,7 @@ FFF uses local files for device operations. Only `fff update` and [`fff setup --
 | [`fff setup`](setup.md) | Configure drivers and device permissions. |
 | [`fff help`](help.md) | Show command syntax and options. |
 | [`fff version`](version.md) | Print the installed version. |
+| [`fff update`](version.md#fff-update) | Check for a release and choose whether to install it. |
 | [`fff guide`](guide.md) | Read a built-in reference topic. |
 | [`fff wsl-bridge`](wsl-bridge.md) | Forward USB devices from Windows to WSL 2. |
 
